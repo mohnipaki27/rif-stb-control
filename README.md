@@ -4,7 +4,7 @@
 
 # RR STB Control
 
-**Aplikasi desktop Linux native untuk kontrol & manajemen banyak STB Android TV — lewat LAN maupun lintas kota pakai Tailscale.**
+**Aplikasi desktop Linux native untuk kontrol & manajemen banyak STB Android TV — lewat Wi-Fi, Hotspot HP, kabel LAN, maupun lintas kota pakai Tailscale.**
 
 *Developed by **Ruang Rifai***
 
@@ -93,8 +93,8 @@ makepkg -si
 flowchart LR
     A["1. ./install.sh<br/>Auto-install dependensi"] --> B["2. Buka RR STB Control<br/>Halaman Daftar STB"]
     B --> C{"Pakai di mana?"}
-    C -- "1 Rumah / LAN Lokal" --> D["Klik Scan LAN<br/>Langsung kontrol STB"]
-    C -- "Lintas Kota / Klien" --> E["Setup STB Baru 1-Klik<br/>Pasang Tailscale + Magisk"]
+    C -- "1 Jaringan (Wi-Fi / Hotspot / LAN)" --> D["Klik Scan LAN<br/>Langsung kontrol STB"]
+    C -- "Lintas Kota / Klien" --> E["Setup STB Baru 1-Klik<br/>Pasang Tailscale + Boot Magisk"]
     E --> F["STB Otomatis Masuk Fleet<br/>Siap Remote Dari Mana Saja"]
 ```
 
@@ -126,8 +126,10 @@ sudo tailscale up
    - Centang **Tags** → pilih `tag:stb`
 3. Simpan Auth Key (`tskey-auth-...`) di tempat aman milikmu sendiri.
 
-### 3. Provisioning STB Klien (1 Klik per STB)
-1. Colok STB klien di Wi-Fi/LAN lokal yang sama dengan laptop kamu *(pastikan ADB TCP 5555 aktif; untuk auto-start Tailscale saat boot diperlukan Root Magisk)*.
+### 3. Provisioning STB Klien (1 Klik per STB — Tanpa Wajib Kabel LAN!)
+1. Sambungkan laptop teknisi dan STB klien ke **jaringan lokal yang sama** — bebas pakai **Wi-Fi yang sama**, **Hotspot HP teknisi**, ataupun kabel LAN ke router yang sama.
+   - Pastikan **ADB TCP port 5555** aktif di STB.
+   - Fitur **1-Klik Tailscale Auto-Start saat Boot** memerlukan STB yang sudah memiliki **Root Magisk** (firmware komunitas seperti RRDroid / ATV Mod / Box Project umumnya sudah pre-rooted Magisk & ADB aktif). Untuk STB non-root, kontrol lokal & aplikasi tetap bisa digunakan.
 2. Buka menu **Setup STB Baru (1-Klik)** → klik **Scan LAN** → klik **Cek Kesiapan STB**.
 3. Isi **Nama Klien**, **Grup**, **Hostname** (mis. `stb-pak-budi`), isi Tag `tag:stb`, lalu tempel **Auth Key**.
 4. Klik **Pasang Tailscale di STB (1-Klik)**. Tunggu ~15 detik sampai IP `100.x.x.x` muncul dan otomatis masuk ke **Daftar STB**.

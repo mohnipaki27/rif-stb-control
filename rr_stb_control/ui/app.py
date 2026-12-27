@@ -80,6 +80,7 @@ class RrStbControlWindow(Adw.ApplicationWindow):
         self._fleet_selected_ids: set[str] = set()
         self._fleet_group_filter: str = "Semua"
         self._updating_switcher = False
+        self._updating_group_filter = False
 
         self.status = StbStatus()
         self._probing = False
@@ -507,21 +508,29 @@ class RrStbControlWindow(Adw.ApplicationWindow):
         return root
 
     def _on_fleet_group_changed(self, *_) -> None:
+        if self._updating_group_filter:
+            return
         item = self.fleet_group_dropdown.get_selected_item()
         if item:
             val = item.get_string()
-            self._fleet_group_filter = "Semua" if val == "Semua Grup" else val
-            self._render_fleet_list()
+            new_filter = "Semua" if val == "Semua Grup" else val
+            if new_filter != self._fleet_group_filter:
+                self._fleet_group_filter = new_filter
+                self._render_fleet_list()
 
     def _refresh_group_filter_model(self) -> None:
         groups = ["Semua Grup"] + self.fleet.groups()
         cur = self._fleet_group_filter
-        self.fleet_group_dropdown.set_model(Gtk.StringList.new(groups))
-        if cur in groups:
-            self.fleet_group_dropdown.set_selected(groups.index(cur))
-        else:
-            self._fleet_group_filter = "Semua"
-            self.fleet_group_dropdown.set_selected(0)
+        self._updating_group_filter = True
+        try:
+            self.fleet_group_dropdown.set_model(Gtk.StringList.new(groups))
+            if cur in groups:
+                self.fleet_group_dropdown.set_selected(groups.index(cur))
+            else:
+                self._fleet_group_filter = "Semua"
+                self.fleet_group_dropdown.set_selected(0)
+        finally:
+            self._updating_group_filter = False
 
     def _filtered_fleet_devices(self) -> list[StbDevice]:
         q = self.fleet_search_entry.get_text().strip().lower() if hasattr(self, "fleet_search_entry") else ""
