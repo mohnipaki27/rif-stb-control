@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Panduan & FAQ (Wiki)
+    url: https://github.com/mohnipaki27/rif-stb-control/wiki
+    about: Baca panduan instalasi, setup Tailscale 1-klik, dan jawaban pertanyaan umum sebelum membuka issue.
+  - name: Download Rilis Terbaru (Windows .exe & Linux)
+    url: https://github.com/mohnipaki27/rif-stb-control/releases/latest
+    about: Pastikan kamu sudah mencoba versi terbaru sebelum melaporkan bug.

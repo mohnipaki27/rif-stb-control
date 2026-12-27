@@ -1,0 +1,32 @@
+name: Usulan Fitur
+description: Punya ide fitur baru untuk kebutuhan teknisi, sewa STB, atau penggunaan harian?
+title: "[Fitur]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Kebutuhan / Masalah di Lapangan
+      description: Ceritakan situasi atau kendala yang ingin diselesaikan fitur ini.
+      placeholder: "mis. Saat pegang 30 STB sewa, saya ingin bisa..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: solution
+    attributes:
+      label: Solusi / Cara Kerja yang Diharapkan
+      description: Bayangan tampilan atau alur kerjanya seperti apa?
+    validations:
+      required: true
+
+  - type: dropdown
+    id: target_os
+    attributes:
+      label: Platform yang Dipakai
+      options:
+        - Keduanya (Linux & Windows)
+        - Windows (.exe)
+        - Linux
+    validations:
+      required: false

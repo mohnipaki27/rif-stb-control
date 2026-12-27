@@ -1,0 +1,65 @@
+name: Laporan Bug
+description: Laporkan error, crash, atau fitur yang tidak berjalan sebagaimana mestinya
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Terima kasih sudah melapor! Isi detail singkat di bawah supaya masalahnya lebih cepat ditelusuri.
+        **Penting:** Jangan cantumkan Auth Key Tailscale (`tskey-auth-...`) atau IP publik pribadi di laporan ini.
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: Sistem Operasi Komputer
+      options:
+        - Windows 11 (64-bit)
+        - Windows 10 (64-bit)
+        - Linux — Arch / CachyOS / Manjaro
+        - Linux — Ubuntu / Debian / Mint
+        - Linux — Fedora / Nobara
+        - Linux — Lainnya / WSL2
+    validations:
+      required: true
+
+  - type: input
+    id: app_version
+    attributes:
+      label: Versi RIF STB Control
+      placeholder: "mis. v6.4.0"
+    validations:
+      required: true
+
+  - type: input
+    id: stb_info
+    attributes:
+      label: Model STB, Firmware & Versi Android
+      placeholder: "mis. ZTE B860H V2, Android 9 (Root Magisk)"
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: Apa yang terjadi?
+      description: Jelaskan error atau perilaku aneh yang kamu temui.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Langkah Reproduksi
+      placeholder: |
+        1. Buka menu ...
+        2. Klik tombol ...
+        3. Muncul error ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Log Aktivitas / Screenshot (Opsional)
+      description: Tempel isi Log Aktivitas di Dashboard atau tarik screenshot ke sini (sensor IP pribadi jika perlu).
