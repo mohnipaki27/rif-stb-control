@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# RR STB Control — Clean Uninstaller (Developed by Ruang Rifai)
+# RIF STB Control — Clean Uninstaller (Developed by Ruang Rifai)
 set -euo pipefail
 
-APP_SLUG="rr-stb-control"
+APP_SLUG="rif-stb-control"
 INSTALL_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/$APP_SLUG"
 BIN_FILE="$HOME/.local/bin/$APP_SLUG"
 DESKTOP_FILE="${XDG_DATA_HOME:-$HOME/.local/share}/applications/$APP_SLUG.desktop"
@@ -10,7 +10,7 @@ ICON_BASE="${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor"
 CONFIG_DIR="$HOME/.config/$APP_SLUG"
 CACHE_DIR="$HOME/.cache/$APP_SLUG"
 
-echo "Menghapus RR STB Control..."
+echo "Menghapus RIF STB Control..."
 rm -rf "$INSTALL_DIR" "$BIN_FILE" "$DESKTOP_FILE"
 for sz in 48 64 128 256 512; do
   rm -f "$ICON_BASE/${sz}x${sz}/apps/$APP_SLUG.png"
@@ -30,4 +30,4 @@ if [[ -d "$CONFIG_DIR" || -d "$CACHE_DIR" ]]; then
   fi
 fi
 
-echo "RR STB Control berhasil di-uninstall."
+echo "RIF STB Control berhasil di-uninstall."

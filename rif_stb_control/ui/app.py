@@ -75,10 +75,10 @@ from .style import APP_CSS
 from .widgets import HeroWaveCanvas, LiveActivityBars, StudioGauge
 
 ASSETS_DIR = Path(__file__).resolve().parent.parent.parent / "assets"
-ICON_PNG = ASSETS_DIR / "rr-stb-control-256.png"
+ICON_PNG = ASSETS_DIR / "rif-stb-control-256.png"
 
 
-class RrStbControlWindow(Adw.ApplicationWindow):
+class RifStbControlWindow(Adw.ApplicationWindow):
     def __init__(self, app: Adw.Application) -> None:
         super().__init__(application=app, title=__app_name__)
         self.set_default_size(1220, 790)
@@ -912,7 +912,7 @@ class RrStbControlWindow(Adw.ApplicationWindow):
         threading.Thread(target=worker, daemon=True).start()
 
     def _on_export_fleet(self, *_) -> None:
-        dialog = Gtk.FileDialog(title="Simpan Backup Daftar STB (JSON)", initial_name="rr-stb-fleet-backup.json")
+        dialog = Gtk.FileDialog(title="Simpan Backup Daftar STB (JSON)", initial_name="rif-stb-fleet-backup.json")
 
         def on_save(dlg: Gtk.FileDialog, res: Gio.AsyncResult) -> None:
             try:
@@ -1252,7 +1252,7 @@ class RrStbControlWindow(Adw.ApplicationWindow):
             "   • Tidak menyentuh partisi /system (100% aman dari bootloop).\n"
             "   • Auth Key hanya dipakai sekali di RAM & tidak pernah disimpan ke disk.\n"
         )
-        self._show_text_dialog("Panduan Setup Tailscale — RR STB Control", guide)
+        self._show_text_dialog("Panduan Setup Tailscale — RIF STB Control", guide)
 
     def _on_prov_remove_ts(self, *_) -> None:
         ip = self.prov_ip_entry.get_text().strip()
@@ -2967,7 +2967,7 @@ class RrStbControlWindow(Adw.ApplicationWindow):
         dev = self._active_device()
         if not serial or not dev:
             return
-        vid_dir = Path.home() / "Videos" / "RR-STB-Control"
+        vid_dir = Path.home() / "Videos" / "RIF-STB-Control"
         vid_dir.mkdir(parents=True, exist_ok=True)
         out_path = str(vid_dir / f"stb-{datetime.now().strftime('%Y%m%d-%H%M%S')}.mkv")
         try:
@@ -2985,7 +2985,7 @@ class RrStbControlWindow(Adw.ApplicationWindow):
             self._record_proc = None
             GLib.idle_add(self._set_record_running, False)
             GLib.idle_add(self._log, f"Rekaman tersimpan: {out_path}")
-            GLib.idle_add(self._toast, "Rekaman tersimpan di ~/Videos/RR-STB-Control/")
+            GLib.idle_add(self._toast, "Rekaman tersimpan di ~/Videos/RIF-STB-Control/")
 
         threading.Thread(target=run_rec, daemon=True).start()
 
@@ -3322,10 +3322,10 @@ class RrStbControlWindow(Adw.ApplicationWindow):
         self.toast_overlay.add_toast(Adw.Toast(title=message, timeout=3))
 
 
-class RrStbControlApp(Adw.Application):
+class RifStbControlApp(Adw.Application):
     def __init__(self) -> None:
         super().__init__(application_id=__app_id__)
-        GLib.set_prgname("rr-stb-control")
+        GLib.set_prgname("rif-stb-control")
         GLib.set_application_name(__app_name__)
 
     def do_activate(self) -> None:
@@ -3342,9 +3342,9 @@ class RrStbControlApp(Adw.Application):
 
         win = self.props.active_window
         if not win:
-            win = RrStbControlWindow(self)
+            win = RifStbControlWindow(self)
         win.present()
 
 
 def main() -> int:
-    return RrStbControlApp().run(None)
+    return RifStbControlApp().run(None)

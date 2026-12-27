@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
-"""RR STB Control — Multi-STB Fleet & Remote Control Center (Developed by Ruang Rifai)."""
+"""RIF STB Control — Multi-STB Fleet & Remote Control Center (Developed by Ruang Rifai)."""
 
 import sys
 
 
 def main() -> int:
     if sys.platform == "win32":
-        from rr_stb_control.ui_qt.app import main as win_main
+        from rif_stb_control.ui_qt.app import main as win_main
 
         return win_main()
-    from rr_stb_control.ui.app import main as linux_main
+    from rif_stb_control.ui.app import main as linux_main
 
     return linux_main()
 

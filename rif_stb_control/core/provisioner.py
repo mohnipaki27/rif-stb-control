@@ -128,7 +128,7 @@ def ensure_tailscale_binaries(
 ) -> tuple[bool, Path, Path, str]:
     """
     Ensures static official Tailscale binaries (`tailscale`, `tailscaled`) for `arch`
-    are cached locally under `~/.cache/rr-stb-control/tailscale-<arch>/`.
+    are cached locally under `~/.cache/rif-stb-control/tailscale-<arch>/`.
     Downloaded ONCE per technician machine and reused instantly for all 10-100+ STBs!
     """
     cache_arch_dir = CACHE_DIR / f"tailscale-{arch}"
@@ -146,7 +146,7 @@ def ensure_tailscale_binaries(
 
     tarball_name = ""
     try:
-        req = urllib.request.Request(TAILSCALE_STABLE_JSON, headers={"User-Agent": "RR-STB-Control/5.0"})
+        req = urllib.request.Request(TAILSCALE_STABLE_JSON, headers={"User-Agent": "RIF-STB-Control/5.0"})
         with urllib.request.urlopen(req, timeout=15) as resp:
             meta = json.loads(resp.read().decode("utf-8"))
         tarball_name = (meta.get("Tarballs") or {}).get(arch, "")
@@ -155,7 +155,7 @@ def ensure_tailscale_binaries(
 
     if not tarball_name:
         try:
-            req = urllib.request.Request(TAILSCALE_STABLE_BASE, headers={"User-Agent": "RR-STB-Control/5.0"})
+            req = urllib.request.Request(TAILSCALE_STABLE_BASE, headers={"User-Agent": "RIF-STB-Control/5.0"})
             with urllib.request.urlopen(req, timeout=15) as resp:
                 html = resp.read().decode("utf-8", errors="ignore")
             m = re.search(rf'href="(tailscale_[\d.]+_{re.escape(arch)}\.tgz)"', html)
@@ -174,7 +174,7 @@ def ensure_tailscale_binaries(
     try:
         with tempfile.TemporaryDirectory() as tmpd:
             tgz_path = Path(tmpd) / tarball_name
-            req = urllib.request.Request(url, headers={"User-Agent": "RR-STB-Control/5.0"})
+            req = urllib.request.Request(url, headers={"User-Agent": "RIF-STB-Control/5.0"})
             with urllib.request.urlopen(req, timeout=120) as resp, open(tgz_path, "wb") as out_f:
                 total = int(resp.headers.get("Content-Length") or 0)
                 read_bytes = 0
@@ -218,7 +218,7 @@ def _sanitize_hostname(name: str) -> str:
 def _build_boot_script(has_tun: bool) -> str:
     tun_flag = "" if has_tun else "--tun=userspace-networking "
     return f"""#!/system/bin/sh
-# RR STB Control — Auto-Start Tailscale Daemon (Anti-Bootloop: Zero /system edits)
+# RIF STB Control — Auto-Start Tailscale Daemon (Anti-Bootloop: Zero /system edits)
 TS_DIR="/data/adb/tailscale"
 SOCK="$TS_DIR/tailscaled.sock"
 STATE="$TS_DIR/tailscaled.state"
@@ -312,13 +312,13 @@ def provision_tailscale_on_stb(
     # 2. Prepare /data/adb/tailscale & /data/adb/service.d + Magisk helper self-check
     prep_cmd = (
         "su -c '"
-        "mkdir -p /data/adb/tailscale /data/adb/service.d /data/local/tmp/rr_ts; "
+        "mkdir -p /data/adb/tailscale /data/adb/service.d /data/local/tmp/rif_ts; "
         "if [ ! -x /data/adb/magisk/busybox ]; then "
         "  APK=$(pm path com.topjohnwu.magisk 2>/dev/null | head -n 1 | cut -d: -f2); "
         "  if [ -n \"$APK\" ] && [ -f \"$APK\" ]; then "
         "    mkdir -p /data/adb/magisk; "
-        "    unzip -o \"$APK\" \"lib/*/libbusybox.so\" -d /data/local/tmp/rr_ts >/dev/null 2>&1 || true; "
-        "    BB=$(find /data/local/tmp/rr_ts -name libbusybox.so 2>/dev/null | head -n 1); "
+        "    unzip -o \"$APK\" \"lib/*/libbusybox.so\" -d /data/local/tmp/rif_ts >/dev/null 2>&1 || true; "
+        "    BB=$(find /data/local/tmp/rif_ts -name libbusybox.so 2>/dev/null | head -n 1); "
         "    if [ -n \"$BB\" ]; then cp \"$BB\" /data/adb/magisk/busybox && chmod 755 /data/adb/magisk/busybox; fi; "
         "  fi; "
         "fi'"
@@ -327,12 +327,12 @@ def provision_tailscale_on_stb(
 
     # 3. Push binaries safely to /data/local/tmp then move via root
     emit(0.55, "Mengirim binary tailscaled ke STB...")
-    rc1, _, err1 = _run([adb, "-s", serial, "push", str(tsd_bin), "/data/local/tmp/rr_ts/tailscaled"], timeout=120.0)
+    rc1, _, err1 = _run([adb, "-s", serial, "push", str(tsd_bin), "/data/local/tmp/rif_ts/tailscaled"], timeout=120.0)
     if rc1 != 0:
         return ProvisionResult(False, f"Gagal mengirim tailscaled: {err1}")
 
     emit(0.68, "Mengirim binary tailscale CLI ke STB...")
-    rc2, _, err2 = _run([adb, "-s", serial, "push", str(ts_bin), "/data/local/tmp/rr_ts/tailscale"], timeout=120.0)
+    rc2, _, err2 = _run([adb, "-s", serial, "push", str(ts_bin), "/data/local/tmp/rif_ts/tailscale"], timeout=120.0)
     if rc2 != 0:
         return ProvisionResult(False, f"Gagal mengirim tailscale CLI: {err2}")
 
@@ -342,7 +342,7 @@ def provision_tailscale_on_stb(
         tf.write(boot_script)
         local_boot_path = tf.name
     try:
-        rc3, _, err3 = _run([adb, "-s", serial, "push", local_boot_path, "/data/local/tmp/rr_ts/tailscale.sh"], timeout=20.0)
+        rc3, _, err3 = _run([adb, "-s", serial, "push", local_boot_path, "/data/local/tmp/rif_ts/tailscale.sh"], timeout=20.0)
         if rc3 != 0:
             return ProvisionResult(False, f"Gagal mengirim script boot: {err3}")
     finally:
@@ -351,11 +351,11 @@ def provision_tailscale_on_stb(
     install_cmd = (
         "su -c '"
         "pkill -f /data/adb/tailscale/tailscaled 2>/dev/null || true; sleep 1; "
-        "mv /data/local/tmp/rr_ts/tailscaled /data/adb/tailscale/tailscaled && "
-        "mv /data/local/tmp/rr_ts/tailscale /data/adb/tailscale/tailscale && "
-        "mv /data/local/tmp/rr_ts/tailscale.sh /data/adb/service.d/tailscale.sh && "
+        "mv /data/local/tmp/rif_ts/tailscaled /data/adb/tailscale/tailscaled && "
+        "mv /data/local/tmp/rif_ts/tailscale /data/adb/tailscale/tailscale && "
+        "mv /data/local/tmp/rif_ts/tailscale.sh /data/adb/service.d/tailscale.sh && "
         "chmod 755 /data/adb/tailscale/tailscaled /data/adb/tailscale/tailscale /data/adb/service.d/tailscale.sh && "
-        "rm -rf /data/local/tmp/rr_ts'"
+        "rm -rf /data/local/tmp/rif_ts'"
     )
     rc_i, _, err_i = _run([adb, "-s", serial, "shell", install_cmd], timeout=20.0)
     if rc_i != 0:
@@ -429,7 +429,7 @@ def provision_tailscale_on_stb(
 
 
 def remove_tailscale_from_stb(serial: str) -> tuple[bool, str]:
-    """Cleanly removes RR STB Control Tailscale installation without touching /system."""
+    """Cleanly removes RIF STB Control Tailscale installation without touching /system."""
     adb = get_adb_bin()
     if not adb:
         return False, "ADB tidak ditemukan."

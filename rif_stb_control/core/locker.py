@@ -9,8 +9,8 @@ from typing import Optional
 
 from .adb_engine import _run, get_adb_bin
 
-LOCK_DIR = "/data/adb/rr-stb-lock"
-SCHEDULE_SCRIPT = "/data/adb/service.d/rr-schedule.sh"
+LOCK_DIR = "/data/adb/rif-stb-lock"
+SCHEDULE_SCRIPT = "/data/adb/service.d/rif-schedule.sh"
 
 # Packages that MUST NEVER be disabled when locking an STB (guarantees remote unlock & zero bootloop!)
 PROTECTED_KEYWORDS = (
@@ -135,7 +135,7 @@ def lock_stb(
         local_list = tf.name
 
     try:
-        _run([adb, "-s", serial, "push", local_list, "/data/local/tmp/_rr_lock_pkgs.txt"], timeout=12.0)
+        _run([adb, "-s", serial, "push", local_list, "/data/local/tmp/_rif_lock_pkgs.txt"], timeout=12.0)
     finally:
         Path(local_list).unlink(missing_ok=True)
 
@@ -143,12 +143,12 @@ def lock_stb(
         f"su -c '"
         f"mkdir -p {LOCK_DIR}; "
         f"if [ ! -f {LOCK_DIR}/disabled_pkgs.txt ] || [ ! -s {LOCK_DIR}/disabled_pkgs.txt ]; then "
-        f"  cp /data/local/tmp/_rr_lock_pkgs.txt {LOCK_DIR}/disabled_pkgs.txt; "
+        f"  cp /data/local/tmp/_rif_lock_pkgs.txt {LOCK_DIR}/disabled_pkgs.txt; "
         f"else "
-        f"  cat /data/local/tmp/_rr_lock_pkgs.txt >> {LOCK_DIR}/disabled_pkgs.txt; "
+        f"  cat /data/local/tmp/_rif_lock_pkgs.txt >> {LOCK_DIR}/disabled_pkgs.txt; "
         f"  sort -u {LOCK_DIR}/disabled_pkgs.txt -o {LOCK_DIR}/disabled_pkgs.txt; "
         f"fi; "
-        f"rm -f /data/local/tmp/_rr_lock_pkgs.txt; "
+        f"rm -f /data/local/tmp/_rif_lock_pkgs.txt; "
         f"for p in $(cat {LOCK_DIR}/disabled_pkgs.txt); do "
         f"  am force-stop \"$p\" >/dev/null 2>&1; "
         f"  pm disable-user --user 0 \"$p\" >/dev/null 2>&1; "
@@ -253,7 +253,7 @@ rm -f {LOCK_DIR}/timer.pid {LOCK_DIR}/timer.desc
         local_sh = tf.name
 
     try:
-        rc_p, _, err_p = _run([adb, "-s", serial, "push", local_sh, "/data/local/tmp/_rr_timer.sh"], timeout=12.0)
+        rc_p, _, err_p = _run([adb, "-s", serial, "push", local_sh, "/data/local/tmp/_rif_timer.sh"], timeout=12.0)
         if rc_p != 0:
             return False, f"Gagal mengirim script timer: {err_p}"
     finally:
@@ -263,7 +263,7 @@ rm -f {LOCK_DIR}/timer.pid {LOCK_DIR}/timer.desc
         f"su -c '"
         f"mkdir -p {LOCK_DIR}; "
         f"OLD=$(cat {LOCK_DIR}/timer.pid 2>/dev/null); [ -n \"$OLD\" ] && kill \"$OLD\" 2>/dev/null || true; "
-        f"mv /data/local/tmp/_rr_timer.sh {LOCK_DIR}/timer.sh && chmod 755 {LOCK_DIR}/timer.sh; "
+        f"mv /data/local/tmp/_rif_timer.sh {LOCK_DIR}/timer.sh && chmod 755 {LOCK_DIR}/timer.sh; "
         f"echo {shlex.quote(desc)} > {LOCK_DIR}/timer.desc; "
         f"nohup sh {LOCK_DIR}/timer.sh >/dev/null 2>&1 & echo $! > {LOCK_DIR}/timer.pid; "
         f"echo TIMER_OK'"
@@ -293,7 +293,7 @@ def cancel_countdown_timer(serial: str) -> tuple[bool, str]:
 def set_night_schedule(serial: str, enabled: bool, lock_time: str = "22:00", unlock_time: str = "06:00") -> tuple[bool, str]:
     """
     Configures an ultra-lightweight daily parental/curfew schedule directly on the STB
-    via `/data/adb/service.d/rr-schedule.sh` (0% /system edits, survives reboot, ~0% CPU).
+    via `/data/adb/service.d/rif-schedule.sh` (0% /system edits, survives reboot, ~0% CPU).
     """
     adb = get_adb_bin()
     if not adb:
@@ -314,7 +314,7 @@ def set_night_schedule(serial: str, enabled: bool, lock_time: str = "22:00", unl
 
     conf_content = f"SCHED_ENABLED=1\nLOCK_TIME={lock_time}\nUNLOCK_TIME={unlock_time}\n"
     sched_script = f"""#!/system/bin/sh
-# RR STB Control — Daily Curfew / Parental Lock Scheduler (0% /system edits)
+# RIF STB Control — Daily Curfew / Parental Lock Scheduler (0% /system edits)
 LOCK_DIR="{LOCK_DIR}"
 CONF="$LOCK_DIR/schedule.conf"
 LAST_MIN=""
@@ -355,8 +355,8 @@ done
         local_sh = tf2.name
 
     try:
-        _run([adb, "-s", serial, "push", local_conf, "/data/local/tmp/_rr_sched.conf"], timeout=10.0)
-        _run([adb, "-s", serial, "push", local_sh, "/data/local/tmp/_rr_sched.sh"], timeout=10.0)
+        _run([adb, "-s", serial, "push", local_conf, "/data/local/tmp/_rif_sched.conf"], timeout=10.0)
+        _run([adb, "-s", serial, "push", local_sh, "/data/local/tmp/_rif_sched.sh"], timeout=10.0)
     finally:
         Path(local_conf).unlink(missing_ok=True)
         Path(local_sh).unlink(missing_ok=True)
@@ -365,8 +365,8 @@ done
         f"su -c '"
         f"mkdir -p {LOCK_DIR} /data/adb/service.d; "
         f"pkill -f \"{SCHEDULE_SCRIPT}\" 2>/dev/null || true; "
-        f"mv /data/local/tmp/_rr_sched.conf {LOCK_DIR}/schedule.conf && "
-        f"mv /data/local/tmp/_rr_sched.sh {SCHEDULE_SCRIPT} && "
+        f"mv /data/local/tmp/_rif_sched.conf {LOCK_DIR}/schedule.conf && "
+        f"mv /data/local/tmp/_rif_sched.sh {SCHEDULE_SCRIPT} && "
         f"chmod 755 {SCHEDULE_SCRIPT} && "
         f"nohup sh {SCHEDULE_SCRIPT} >/dev/null 2>&1 & echo SCHED_OK'"
     )

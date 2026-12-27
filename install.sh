@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # ==============================================================================
-#  RR STB Control — Modern Universal Linux Installer
+#  RIF STB Control — Modern Universal Linux Installer
 #  Developed by Ruang Rifai (MIT License)
 #  Supports: Arch / CachyOS / Manjaro, Ubuntu / Debian / Mint, Fedora, openSUSE, WSL2
 # ==============================================================================
 set -euo pipefail
 
-APP_SLUG="rr-stb-control"
-APP_NAME="RR STB Control"
-APP_VER="6.1.0"
+APP_SLUG="rif-stb-control"
+APP_NAME="RIF STB Control"
+APP_VER="6.2.0"
 SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 INSTALL_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/$APP_SLUG"
 BIN_DIR="$HOME/.local/bin"
@@ -53,7 +53,7 @@ clear_if_tty() { [[ -t 1 ]] && printf '\n' || true; }
 
 clear_if_tty
 printf '%s╭──────────────────────────────────────────────────────────────╮%s\n' "$SKY" "$RST"
-printf '%s│%s  %s%s%s %sv%s%s  %s•%s  %sUniversal Linux Installer%s         %s│%s\n' \
+printf '%s│%s  %s%s%s %sv%s%s  %s•%s  %sUniversal Linux Installer%s        %s│%s\n' \
   "$SKY" "$RST" "$WHT$BOLD" "$APP_NAME" "$RST" "$TEAL" "$APP_VER" "$RST" "$DIM" "$RST" "$SKY" "$RST" "$SKY" "$RST"
 printf '%s│%s  %sDeveloped by Ruang Rifai • Multi-STB • Tailscale • Scrcpy%s   %s│%s\n' \
   "$SKY" "$RST" "$DIM" "$RST" "$SKY" "$RST"
@@ -176,12 +176,12 @@ fi
 # ------------------------------------------------------------------------------
 # [3/5] Install Application Files & Launcher
 # ------------------------------------------------------------------------------
-step_hdr "3/5" "Memasang Aplikasi RR STB Control"
+step_hdr "3/5" "Memasang Aplikasi RIF STB Control"
 
 rm -rf "$INSTALL_DIR"
 mkdir -p "$INSTALL_DIR" "$BIN_DIR" "$APP_DIR"
-cp -r "$SRC_DIR/main.py" "$SRC_DIR/rr_stb_control" "$SRC_DIR/assets" "$INSTALL_DIR/"
-chmod +x "$INSTALL_DIR/main.py" "$INSTALL_DIR/rr_stb_control/scripts/stb-shell.sh"
+cp -r "$SRC_DIR/main.py" "$SRC_DIR/rif_stb_control" "$SRC_DIR/assets" "$INSTALL_DIR/"
+chmod +x "$INSTALL_DIR/main.py" "$INSTALL_DIR/rif_stb_control/scripts/stb-shell.sh"
 ui_ok "File aplikasi disalin ke ${DIM}${INSTALL_DIR}${RST}"
 
 cat > "$BIN_DIR/$APP_SLUG" <<EOF
@@ -197,29 +197,29 @@ ui_ok "Perintah CLI dipasang di ${DIM}${BIN_DIR}/${APP_SLUG}${RST}"
 step_hdr "4/5" "Memasang Ikon & Menu Aplikasi"
 
 for sz in 48 64 128 256 512; do
-  if [[ -f "$INSTALL_DIR/assets/rr-stb-control-${sz}.png" ]]; then
+  if [[ -f "$INSTALL_DIR/assets/rif-stb-control-${sz}.png" ]]; then
     mkdir -p "$ICON_BASE/${sz}x${sz}/apps"
-    cp "$INSTALL_DIR/assets/rr-stb-control-${sz}.png" "$ICON_BASE/${sz}x${sz}/apps/$APP_SLUG.png"
+    cp "$INSTALL_DIR/assets/rif-stb-control-${sz}.png" "$ICON_BASE/${sz}x${sz}/apps/$APP_SLUG.png"
   fi
 done
-if [[ -f "$INSTALL_DIR/assets/rr-stb-control.svg" ]]; then
+if [[ -f "$INSTALL_DIR/assets/rif-stb-control.svg" ]]; then
   mkdir -p "$ICON_BASE/scalable/apps"
-  cp "$INSTALL_DIR/assets/rr-stb-control.svg" "$ICON_BASE/scalable/apps/$APP_SLUG.svg"
+  cp "$INSTALL_DIR/assets/rif-stb-control.svg" "$ICON_BASE/scalable/apps/$APP_SLUG.svg"
 fi
 
 cat > "$APP_DIR/$APP_SLUG.desktop" <<EOF
 [Desktop Entry]
 Type=Application
-Name=RR STB Control
+Name=RIF STB Control
 GenericName=Multi-STB Fleet Manager
 Comment=Kontrol & Manajemen Multi-STB Android TV (Tailscale, Scrcpy, APK, Terminal) • Developed by Ruang Rifai
 Exec=$BIN_DIR/$APP_SLUG
 Icon=$APP_SLUG
 Terminal=false
 Categories=Utility;Network;AudioVideo;System;
-Keywords=rr stb control;ruang rifai;stb;b860;hg680;akari;scrcpy;adb;tailscale;remote;tv;android;
+Keywords=rif stb control;ruang rifai;stb;b860;hg680;akari;scrcpy;adb;tailscale;remote;tv;android;
 StartupNotify=true
-StartupWMClass=id.ruangrifai.RrStbControl
+StartupWMClass=id.ruangrifai.RifStbControl
 EOF
 
 command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$APP_DIR" 2>/dev/null || true
@@ -253,12 +253,12 @@ check_row "Tailscale (Remote Jauh)"    "$(has_ts && echo 1 || echo 0)"
 check_row "Terminal Emulator"          "$(has_terminal && echo 1 || echo 0)"
 
 printf '\n%s╭──────────────────────────────────────────────────────────────╮%s\n' "$GRN" "$RST"
-printf '%s│%s  %s✔ Instalasi %s selesai & siap dipakai!%s          %s│%s\n' \
+printf '%s│%s  %s✔ Instalasi %s selesai & siap dipakai!%s         %s│%s\n' \
   "$GRN" "$RST" "$GRN$BOLD" "$APP_NAME" "$RST" "$GRN" "$RST"
 printf '%s├──────────────────────────────────────────────────────────────┤%s\n' "$GRN" "$RST"
-printf '%s│%s  %sBuka dari Menu Aplikasi :%s %s%s%s                    %s│%s\n' \
+printf '%s│%s  %sBuka dari Menu Aplikasi :%s %s%s%s                   %s│%s\n' \
   "$GRN" "$RST" "$DIM" "$RST" "$WHT$BOLD" "$APP_NAME" "$RST" "$GRN" "$RST"
-printf '%s│%s  %sAtau lewat Terminal     :%s %srr-stb-control%s                    %s│%s\n' \
+printf '%s│%s  %sAtau lewat Terminal     :%s %srif-stb-control%s                   %s│%s\n' \
   "$GRN" "$RST" "$DIM" "$RST" "$SKY$BOLD" "$RST" "$GRN" "$RST"
 printf '%s╰──────────────────────────────────────────────────────────────╯%s\n' "$GRN" "$RST"
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Pre-Push Privacy & Secret Audit for RR STB Control
+# Pre-Push Privacy & Secret Audit for RIF STB Control
 # Ensures ZERO private Tailscale auth keys, personal IPs, or personal paths exist in the repository.
 set -euo pipefail
 

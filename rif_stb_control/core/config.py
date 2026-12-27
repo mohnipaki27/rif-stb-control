@@ -9,11 +9,11 @@ from pathlib import Path
 from typing import Optional
 
 if sys.platform == "win32":
-    CONFIG_DIR = Path(os.environ.get("APPDATA") or (Path.home() / "AppData" / "Roaming")) / "RR-STB-Control"
-    CACHE_DIR = Path(os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local")) / "RR-STB-Control" / "cache"
+    CONFIG_DIR = Path(os.environ.get("APPDATA") or (Path.home() / "AppData" / "Roaming")) / "RIF-STB-Control"
+    CACHE_DIR = Path(os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local")) / "RIF-STB-Control" / "cache"
 else:
-    CONFIG_DIR = Path.home() / ".config" / "rr-stb-control"
-    CACHE_DIR = Path.home() / ".cache" / "rr-stb-control"
+    CONFIG_DIR = Path.home() / ".config" / "rif-stb-control"
+    CACHE_DIR = Path.home() / ".cache" / "rif-stb-control"
 
 CONFIG_FILE = CONFIG_DIR / "config.json"
 DEVICES_FILE = CONFIG_DIR / "devices.json"
@@ -167,7 +167,7 @@ class FleetStore:
 
     def export_json(self, dest_path: Path) -> None:
         payload = {
-            "app": "RR STB Control",
+            "app": "RIF STB Control",
             "format_version": 1,
             "devices": [asdict(d) for d in self.devices],
         }

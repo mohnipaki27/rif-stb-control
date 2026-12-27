@@ -154,7 +154,7 @@ class UiBridge(QObject):
     log = Signal(str)
 
 
-class RrStbControlWindow(QMainWindow):
+class RifStbControlWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
         self.setWindowTitle(f"{__app_name__} — {__developer__}")
@@ -162,8 +162,8 @@ class RrStbControlWindow(QMainWindow):
         self.setMinimumSize(860, 600)
 
         assets = app_base_dir() / "assets"
-        self._icon_png = assets / "rr-stb-control-256.png"
-        ico_file = assets / "rr-stb-control.ico"
+        self._icon_png = assets / "rif-stb-control-256.png"
+        ico_file = assets / "rif-stb-control.ico"
         if ico_file.exists():
             self.setWindowIcon(QIcon(str(ico_file)))
         elif self._icon_png.exists():
@@ -914,7 +914,7 @@ class RrStbControlWindow(QMainWindow):
         threading.Thread(target=worker, daemon=True).start()
 
     def _on_export_fleet(self) -> None:
-        path, _ = QFileDialog.getSaveFileName(self, "Simpan Backup Daftar STB", "rr-stb-fleet-backup.json", "JSON (*.json)")
+        path, _ = QFileDialog.getSaveFileName(self, "Simpan Backup Daftar STB", "rif-stb-fleet-backup.json", "JSON (*.json)")
         if path:
             self.fleet.export_json(Path(path))
             self._toast("Daftar STB berhasil diekspor.")
@@ -1109,7 +1109,7 @@ class RrStbControlWindow(QMainWindow):
             "   • Tidak menyentuh partisi /system (100% aman dari bootloop).\n"
             "   • Auth Key hanya dipakai sekali di RAM & tidak pernah disimpan ke disk.\n"
         )
-        TextViewerDialog(self, "Panduan Setup Tailscale — RR STB Control", guide).exec()
+        TextViewerDialog(self, "Panduan Setup Tailscale — RIF STB Control", guide).exec()
 
     def _on_prov_scan_lan(self) -> None:
         def on_pick(ip: str, model: str) -> None:
@@ -2573,7 +2573,7 @@ class RrStbControlWindow(QMainWindow):
         dev = self._active_device()
         if not serial or not dev:
             return
-        vid_dir = Path.home() / "Videos" / "RR-STB-Control"
+        vid_dir = Path.home() / "Videos" / "RIF-STB-Control"
         vid_dir.mkdir(parents=True, exist_ok=True)
         out_path = str(vid_dir / f"stb-{datetime.now().strftime('%Y%m%d-%H%M%S')}.mkv")
         try:
@@ -2819,7 +2819,7 @@ def main() -> int:
     app.setApplicationName(__app_name__)
     app.setOrganizationName("Ruang Rifai")
     app.setStyleSheet(APP_QSS)
-    win = RrStbControlWindow()
+    win = RifStbControlWindow()
     if smoke:
         # Verify every single page switches & lays out cleanly without exceptions
         for key in ("fleet", "provision", "dashboard", "apps", "apk", "remote", "lock", "files", "settings"):

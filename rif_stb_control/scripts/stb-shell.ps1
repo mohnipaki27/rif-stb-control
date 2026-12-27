@@ -5,11 +5,11 @@
     [string]$AdbBin = "adb"
 )
 
-$Host.UI.RawUI.WindowTitle = "RR STB Control — $DeviceName ($Serial)"
+$Host.UI.RawUI.WindowTitle = "RIF STB Control — $DeviceName ($Serial)"
 Clear-Host
 
 Write-Host "──────────────────────────────────────────────────────────────────" -ForegroundColor DarkGray
-Write-Host -NoNewline "  RR STB Control" -ForegroundColor White
+Write-Host -NoNewline "  RIF STB Control" -ForegroundColor White
 Write-Host -NoNewline "  •  " -ForegroundColor DarkGray
 Write-Host "Developed by Ruang Rifai" -ForegroundColor Cyan
 Write-Host -NoNewline "  Perangkat: " -ForegroundColor DarkGray
@@ -46,23 +46,23 @@ if [ -x /data/adb/tailscale/tailscale ]; then
 fi
 ESC=$(printf "\033")
 if [ "$(id -u)" = "0" ]; then
-  PS1="${ESC}[1;37mrr-stb${ESC}[90m:${ESC}[1;36m\$PWD ${ESC}[1;32m# ${ESC}[0m"
+  PS1="${ESC}[1;37mrif-stb${ESC}[90m:${ESC}[1;36m\$PWD ${ESC}[1;32m# ${ESC}[0m"
 else
-  PS1="${ESC}[1;37mrr-stb${ESC}[90m:${ESC}[1;36m\$PWD ${ESC}[90m\$ ${ESC}[0m"
+  PS1="${ESC}[1;37mrif-stb${ESC}[90m:${ESC}[1;36m\$PWD ${ESC}[90m\$ ${ESC}[0m"
 fi
 '@
 
 $b64 = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes(($mkshrc -replace "`r`n", "`n")))
-& $AdbBin -s $Serial shell "echo '$b64' | base64 -d > /data/local/tmp/.rr_mkshrc" *> $null
+& $AdbBin -s $Serial shell "echo '$b64' | base64 -d > /data/local/tmp/.rif_mkshrc" *> $null
 
 if ($useRoot) {
     Write-Host "[ROOT Magisk aktif]" -ForegroundColor Green
     Write-Host ""
-    & $AdbBin -s $Serial shell -t 'su -c "ENV=/data/local/tmp/.rr_mkshrc TERM=xterm-256color /system/bin/sh -i"'
+    & $AdbBin -s $Serial shell -t 'su -c "ENV=/data/local/tmp/.rif_mkshrc TERM=xterm-256color /system/bin/sh -i"'
 } else {
     Write-Host "[Shell User]" -ForegroundColor Cyan
     Write-Host ""
-    & $AdbBin -s $Serial shell -t 'ENV=/data/local/tmp/.rr_mkshrc TERM=xterm-256color /system/bin/sh -i'
+    & $AdbBin -s $Serial shell -t 'ENV=/data/local/tmp/.rif_mkshrc TERM=xterm-256color /system/bin/sh -i'
 }
 
 Write-Host ""

@@ -26,7 +26,7 @@ fi
 
 clear
 printf '\033[90m──────────────────────────────────────────────────────────────────\033[0m\n'
-printf '  \033[1;37mRR STB Control\033[0m  \033[90m•\033[0m  \033[36mDeveloped by Ruang Rifai\033[0m\n'
+printf '  \033[1;37mRIF STB Control\033[0m  \033[90m•\033[0m  \033[36mDeveloped by Ruang Rifai\033[0m\n'
 printf '  \033[90mPerangkat:\033[0m \033[1;37m%s\033[0m  \033[90m│\033[0m  \033[36m%s\033[0m\n' "$DEVICE_NAME" "$SERIAL"
 printf '  \033[90mPerintah cepat: ll  •  ts status  •  df -h  •  top  •  exit\033[0m\n'
 printf '\033[90m──────────────────────────────────────────────────────────────────\033[0m\n\n'
@@ -48,7 +48,7 @@ if [[ "$MODE" == "root" || "$MODE" == "auto" ]]; then
   fi
 fi
 
-"$ADB_BIN" -s "$SERIAL" shell 'cat << "EOF" > /data/local/tmp/.rr_mkshrc
+"$ADB_BIN" -s "$SERIAL" shell 'cat << "EOF" > /data/local/tmp/.rif_mkshrc
 export TERM=xterm-256color
 export HOME=/data/local/tmp
 alias ll="ls -la"
@@ -57,18 +57,18 @@ if [ -x /data/adb/tailscale/tailscale ]; then
 fi
 ESC=$(printf "\033")
 if [ "$(id -u)" = "0" ]; then
-  PS1="${ESC}[1;37mrr-stb${ESC}[90m:${ESC}[1;36m\$PWD ${ESC}[1;32m# ${ESC}[0m"
+  PS1="${ESC}[1;37mrif-stb${ESC}[90m:${ESC}[1;36m\$PWD ${ESC}[1;32m# ${ESC}[0m"
 else
-  PS1="${ESC}[1;37mrr-stb${ESC}[90m:${ESC}[1;36m\$PWD ${ESC}[90m\$ ${ESC}[0m"
+  PS1="${ESC}[1;37mrif-stb${ESC}[90m:${ESC}[1;36m\$PWD ${ESC}[90m\$ ${ESC}[0m"
 fi
 EOF' >/dev/null 2>&1
 
 if [[ "$USE_ROOT" == "1" ]]; then
   printf '\033[1;32m[ROOT Magisk aktif]\033[0m\n\n'
-  "$ADB_BIN" -s "$SERIAL" shell -t 'su -c "ENV=/data/local/tmp/.rr_mkshrc TERM=xterm-256color /system/bin/sh -i"'
+  "$ADB_BIN" -s "$SERIAL" shell -t 'su -c "ENV=/data/local/tmp/.rif_mkshrc TERM=xterm-256color /system/bin/sh -i"'
 else
   printf '\033[1;36m[Shell User]\033[0m\n\n'
-  "$ADB_BIN" -s "$SERIAL" shell -t 'ENV=/data/local/tmp/.rr_mkshrc TERM=xterm-256color /system/bin/sh -i'
+  "$ADB_BIN" -s "$SERIAL" shell -t 'ENV=/data/local/tmp/.rif_mkshrc TERM=xterm-256color /system/bin/sh -i'
 fi
 
 printf '\n\033[90mSesi berakhir. Tekan Enter untuk menutup...\033[0m'

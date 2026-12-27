@@ -524,7 +524,7 @@ def build_scrcpy_command(
     cmd = [
         scrcpy,
         "-s", serial,
-        "--window-title", f"RR STB Control — {device_name} ({serial})",
+        "--window-title", f"RIF STB Control — {device_name} ({serial})",
         "--video-bit-rate", cfg.scrcpy_bitrate,
         "--max-fps", cfg.scrcpy_max_fps,
     ]
@@ -567,10 +567,10 @@ def launch_terminal_shell(cfg: AppConfig, serial: str, device_name: str) -> tupl
         return False, "ADB tidak ditemukan."
 
     mode = "root" if cfg.terminal_root else "user"
-    title = f"RR STB Control — {device_name} ({serial})"
+    title = f"RIF STB Control — {device_name} ({serial})"
 
     if IS_WINDOWS:
-        ps_helper = app_base_dir() / "rr_stb_control" / "scripts" / "stb-shell.ps1"
+        ps_helper = app_base_dir() / "rif_stb_control" / "scripts" / "stb-shell.ps1"
         if not ps_helper.exists():
             ps_helper = Path(__file__).resolve().parent.parent / "scripts" / "stb-shell.ps1"
         wt = find_binary("wt.exe")
@@ -735,7 +735,7 @@ def install_apk_silent_streaming(
             return True, f"{p.name} berhasil diinstall/diperbarui di STB."
         return False, (err or out or "Install APK gagal (non-root).")
 
-    remote_tmp = "/data/local/tmp/_rr_install.apk"
+    remote_tmp = "/data/local/tmp/_rif_install.apk"
     emit(0.05, f"Mengunggah {p.name} ke STB...")
 
     # Stream adb push progress
@@ -821,7 +821,7 @@ def open_android_settings(serial: str) -> tuple[bool, str]:
 
 def take_screenshot(serial: str, device_slug: str = "stb") -> tuple[bool, str, bool]:
     adb = get_adb_bin()
-    out_dir = Path.home() / "Pictures" / "RR-STB-Control"
+    out_dir = Path.home() / "Pictures" / "RIF-STB-Control"
     out_dir.mkdir(parents=True, exist_ok=True)
     safe_slug = re.sub(r"[^a-zA-Z0-9_-]+", "-", device_slug).strip("-") or "stb"
     out_file = out_dir / f"{safe_slug}-{datetime.now().strftime('%Y%m%d-%H%M%S')}.png"
@@ -883,7 +883,7 @@ def push_file(serial: str, local_path: str, remote_dir: str = "/sdcard/Download"
 
 def pull_file(serial: str, remote_path: str) -> tuple[bool, str]:
     adb = get_adb_bin()
-    dl_dir = Path.home() / "Downloads" / "RR-STB-Control"
+    dl_dir = Path.home() / "Downloads" / "RIF-STB-Control"
     dl_dir.mkdir(parents=True, exist_ok=True)
     dest = dl_dir / Path(remote_path).name
     rc, out, err = _run([adb, "-s", serial, "pull", remote_path, str(dest)], timeout=120.0)
