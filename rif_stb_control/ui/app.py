@@ -105,6 +105,8 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         self._current_remote_dir: str = "/sdcard/Download"
         self._last_screenshot_path: Optional[str] = None
         self._nav_buttons: dict[str, Gtk.Button] = {}
+        self._ctrl_nav_dots: dict[str, Gtk.Label] = {}
+        self._dash_ctrl_widgets: list[Gtk.Widget] = []
 
         self.connect("close-request", self._on_close_request)
 
@@ -260,10 +262,24 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         ]:
             rail.append(self._make_nav_button(key, label, icon_name))
 
-        # Section 2: Kontrol STB Aktif
+        # Section 2: Kontrol STB Aktif + Live Siap/Offline Pill
+        s1_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        s1_row.set_margin_top(10)
+        s1_row.set_margin_bottom(4)
+        s1_row.set_margin_end(4)
         s1 = Gtk.Label(label="KONTROL STB AKTIF", xalign=0)
         s1.add_css_class("sidebar-section-label")
-        rail.append(s1)
+        s1.set_margin_top(0)
+        s1.set_margin_bottom(0)
+        s1.set_hexpand(True)
+        s1_row.append(s1)
+
+        self.sidebar_ctrl_pill = Gtk.Label(label="● Cek...")
+        self.sidebar_ctrl_pill.add_css_class("nav-pill-checking")
+        self.sidebar_ctrl_pill.set_valign(Gtk.Align.CENTER)
+        s1_row.append(self.sidebar_ctrl_pill)
+        rail.append(s1_row)
+
         for key, label, icon_name in [
             ("dashboard", "Dashboard", "view-grid-symbolic"),
             ("apps", "Aplikasi Terinstall", "application-x-executable-symbolic"),
@@ -272,7 +288,7 @@ class RifStbControlWindow(Adw.ApplicationWindow):
             ("lock", "Kunci & Jadwal", "changes-prevent-symbolic"),
             ("files", "File & Sistem", "folder-symbolic"),
         ]:
-            rail.append(self._make_nav_button(key, label, icon_name))
+            rail.append(self._make_nav_button(key, label, icon_name, track_status=True))
 
         # Section 3: Aplikasi
         s2 = Gtk.Label(label="APLIKASI", xalign=0)
@@ -314,12 +330,20 @@ class RifStbControlWindow(Adw.ApplicationWindow):
 
         return rail
 
-    def _make_nav_button(self, key: str, label: str, icon_name: str) -> Gtk.Button:
+    def _make_nav_button(self, key: str, label: str, icon_name: str, track_status: bool = False) -> Gtk.Button:
         btn = Gtk.Button()
         btn.add_css_class("nav-btn")
         row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
         row.append(Gtk.Image.new_from_icon_name(icon_name))
-        row.append(Gtk.Label(label=label, xalign=0))
+        lbl = Gtk.Label(label=label, xalign=0)
+        lbl.set_hexpand(True)
+        row.append(lbl)
+        if track_status:
+            dot = Gtk.Label(label="●")
+            dot.add_css_class("nav-dot-checking")
+            dot.set_valign(Gtk.Align.CENTER)
+            row.append(dot)
+            self._ctrl_nav_dots[key] = dot
         btn.set_child(row)
         btn.connect("clicked", lambda _, k=key: self._switch_page(k))
         self._nav_buttons[key] = btn
@@ -349,6 +373,16 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         elif page_key == "lock" and self.status.connected:
             self._load_lock_state()
 
+    def _device_dropdown_label(self, dev: StbDevice) -> str:
+        st = self._fleet_statuses.get(dev.id)
+        if st is None:
+            tag = "○ [Belum dicek]"
+        elif st.connected:
+            tag = "● [Online]"
+        else:
+            tag = "● [Offline]"
+        return f"{tag} {dev.name} ({dev.preferred_ip() or '-'})"
+
     def _refresh_device_switcher(self) -> None:
         self._updating_switcher = True
         try:
@@ -356,7 +390,7 @@ class RifStbControlWindow(Adw.ApplicationWindow):
                 self.device_switcher.set_model(Gtk.StringList.new(["Belum ada STB"]))
                 self.device_switcher.set_selected(0)
                 return
-            labels = [f"{d.name} ({d.preferred_ip() or '-'})" for d in self.fleet.devices]
+            labels = [self._device_dropdown_label(d) for d in self.fleet.devices]
             self.device_switcher.set_model(Gtk.StringList.new(labels))
             active = self._active_device()
             idx = 0
@@ -859,6 +893,7 @@ class RifStbControlWindow(Adw.ApplicationWindow):
                     dev.last_abi = st.abi
                     dev.last_rooted = st.is_rooted
                 GLib.idle_add(self._render_fleet_list)
+                GLib.idle_add(self._refresh_device_switcher)
 
             results = probe_fleet_parallel(list(self.fleet.devices), max_workers=8, on_each=on_each)
             self.fleet.save()
@@ -1352,9 +1387,10 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         root.set_margin_end(22)
 
         # Row 1: Animated Hero Banner
-        hero_shell = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        hero_shell.add_css_class("hero-shell")
-        hero_shell.set_overflow(Gtk.Overflow.HIDDEN)
+        self.hero_shell = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self.hero_shell.add_css_class("hero-shell")
+        self.hero_shell.set_overflow(Gtk.Overflow.HIDDEN)
+        hero_shell = self.hero_shell
 
         hero_overlay = Gtk.Overlay()
         self.hero_wave = HeroWaveCanvas()
@@ -1438,6 +1474,35 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         hero_shell.append(hero_overlay)
         root.append(hero_shell)
 
+        self._dash_ctrl_widgets.extend([self.scrcpy_btn, self.term_btn])
+
+        # Row 1B: Offline Highlight Banner (visible only when STB is offline)
+        self.offline_banner = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        self.offline_banner.add_css_class("offline-banner")
+        self.offline_banner.set_visible(False)
+        self.offline_banner.append(self._make_icon_badge("dialog-warning-symbolic", "ico-coral"))
+
+        ob_txt = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        ob_txt.set_hexpand(True)
+        ob_txt.set_valign(Gtk.Align.CENTER)
+        self.offline_banner_title = Gtk.Label(label="STB Sedang Mati / Offline", xalign=0)
+        self.offline_banner_title.add_css_class("offline-banner-title")
+        self.offline_banner_sub = Gtk.Label(
+            label="Tombol kontrol dinonaktifkan sementara hingga STB kembali tersambung. Pastikan STB menyala dan koneksi Wi-Fi / LAN / Tailscale aktif.",
+            xalign=0,
+            wrap=True,
+        )
+        self.offline_banner_sub.add_css_class("offline-banner-sub")
+        ob_txt.append(self.offline_banner_title)
+        ob_txt.append(self.offline_banner_sub)
+        self.offline_banner.append(ob_txt)
+
+        b_retry = self._make_btn("Coba Sambungkan Ulang", "view-refresh-symbolic", primary=True)
+        b_retry.set_valign(Gtk.Align.CENTER)
+        b_retry.connect("clicked", lambda *_: self.refresh_status(manual=True))
+        self.offline_banner.append(b_retry)
+        root.append(self.offline_banner)
+
         # Row 2: Active TV App + Hardware Gauges
         mid_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=14)
 
@@ -1480,15 +1545,16 @@ class RifStbControlWindow(Adw.ApplicationWindow):
 
         now_btns = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         now_btns.set_margin_top(4)
-        b_home = self._make_btn("Ke Home TV", "go-home-symbolic")
-        b_home.connect("clicked", lambda *_: self._send_key("KEYCODE_HOME"))
+        self.btn_home_now = self._make_btn("Ke Home TV", "go-home-symbolic")
+        self.btn_home_now.connect("clicked", lambda *_: self._send_key("KEYCODE_HOME"))
         self.btn_stop_now = self._make_btn("Hentikan App", "process-stop-symbolic", danger=True)
         self.btn_stop_now.connect("clicked", self._on_stop_foreground_app)
         self.record_btn = self._make_btn("Rekam Layar", "media-record-symbolic")
         self.record_btn.connect("clicked", self._on_record_clicked)
-        now_btns.append(b_home)
+        now_btns.append(self.btn_home_now)
         now_btns.append(self.btn_stop_now)
         now_btns.append(self.record_btn)
+        self._dash_ctrl_widgets.extend([self.btn_home_now, self.btn_stop_now, self.record_btn])
         now_card.append(now_btns)
 
         self.recent_apps_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
@@ -1574,6 +1640,7 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         ]:
             btn = self._make_tile_btn(title, sub, icon, badge_cls, danger=danger)
             btn.connect("clicked", cb)
+            self._dash_ctrl_widgets.append(btn)
             c_flow.append(btn)
         ctrl_card.append(c_flow)
         root.append(ctrl_card)
@@ -2847,6 +2914,7 @@ class RifStbControlWindow(Adw.ApplicationWindow):
                 self.gauge_ram.set_value(st.ram_percent, f"{int(st.ram_percent * 100)}%", f"{st.ram_used_mb}/{st.ram_total_mb} MB")
             self.gauge_disk.set_value(st.storage_percent, f"{int(st.storage_percent * 100)}%", f"{st.storage_used}/{st.storage_total}")
             self._update_mode_labels()
+            self._refresh_device_switcher()
             self._render_fleet_list()
 
             self._log(f"Tersambung ke {dev.name} ({st.serial}, {st.via_label}, {ping_str}) — Layar: {st.foreground_name}")
@@ -2854,6 +2922,10 @@ class RifStbControlWindow(Adw.ApplicationWindow):
                 self._toast(f"{dev.name} tersambung ({ping_str})")
         else:
             self._set_status_state("offline", "Terputus")
+            self.offline_banner_title.set_label(f"{dev.name} Sedang Mati / Offline")
+            self.offline_banner_sub.set_label(
+                f"{st.error or 'STB tidak merespons.'} Semua tombol kontrol di Dashboard dinonaktifkan sementara."
+            )
             self.live_bars.set_mode("offline")
             for c in ("ico-sky", "ico-emerald", "ico-amber"):
                 self.now_icon_badge.remove_css_class(c)
@@ -2872,6 +2944,7 @@ class RifStbControlWindow(Adw.ApplicationWindow):
             self.gauge_temp.set_value(0.0, "—", "Offline")
             self.gauge_ram.set_value(0.0, "—", "Offline")
             self.gauge_disk.set_value(0.0, "—", "Offline")
+            self._refresh_device_switcher()
             self._render_fleet_list()
             self._log(f"{dev.name} offline: {st.error}")
             if manual:
@@ -2887,6 +2960,42 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         for cls in ("dot-online", "dot-offline", "dot-checking"):
             self.side_dot.remove_css_class(cls)
         self.side_dot.add_css_class(f"dot-{state}")
+
+        # Sidebar Control Section live pill (Siap / Offline / Cek...) & per-item dots
+        for cls in ("nav-pill-ready", "nav-pill-offline", "nav-pill-checking"):
+            self.sidebar_ctrl_pill.remove_css_class(cls)
+        if state == "online":
+            self.sidebar_ctrl_pill.set_label("● Siap")
+            self.sidebar_ctrl_pill.add_css_class("nav-pill-ready")
+        elif state == "checking":
+            self.sidebar_ctrl_pill.set_label("● Cek...")
+            self.sidebar_ctrl_pill.add_css_class("nav-pill-checking")
+        else:
+            self.sidebar_ctrl_pill.set_label("● Offline")
+            self.sidebar_ctrl_pill.add_css_class("nav-pill-offline")
+
+        for k, dot in self._ctrl_nav_dots.items():
+            for cls in ("nav-dot-online", "nav-dot-offline", "nav-dot-checking"):
+                dot.remove_css_class(cls)
+            dot.add_css_class(f"nav-dot-{state}")
+            btn = self._nav_buttons.get(k)
+            if btn:
+                if state == "offline":
+                    btn.add_css_class("nav-btn-offline")
+                else:
+                    btn.remove_css_class("nav-btn-offline")
+
+        # Hero offline highlight + Offline banner + Disable/Enable Dashboard control buttons
+        is_online = state == "online"
+        if hasattr(self, "hero_shell"):
+            if state == "offline":
+                self.hero_shell.add_css_class("hero-shell-offline")
+            else:
+                self.hero_shell.remove_css_class("hero-shell-offline")
+        if hasattr(self, "offline_banner"):
+            self.offline_banner.set_visible(state == "offline")
+        for w in self._dash_ctrl_widgets:
+            w.set_sensitive(is_online)
 
     def _active_serial(self) -> str:
         if self.status.connected and self.status.serial:

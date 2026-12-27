@@ -91,6 +91,55 @@ headerbar {
     color: #ffffff;
 }
 
+.nav-btn-offline {
+    color: #64748b;
+}
+
+.nav-pill-ready {
+    background-color: rgba(16, 185, 129, 0.15);
+    border: 1px solid rgba(16, 185, 129, 0.40);
+    color: #34d399;
+    border-radius: 999px;
+    padding: 2px 8px;
+    font-size: 10px;
+    font-weight: 700;
+}
+
+.nav-pill-offline {
+    background-color: rgba(244, 63, 94, 0.14);
+    border: 1px solid rgba(244, 63, 94, 0.38);
+    color: #fb7185;
+    border-radius: 999px;
+    padding: 2px 8px;
+    font-size: 10px;
+    font-weight: 700;
+}
+
+.nav-pill-checking {
+    background-color: rgba(245, 158, 11, 0.14);
+    border: 1px solid rgba(245, 158, 11, 0.36);
+    color: #fbbf24;
+    border-radius: 999px;
+    padding: 2px 8px;
+    font-size: 10px;
+    font-weight: 700;
+}
+
+.nav-dot-online {
+    color: #10b981;
+    font-size: 9px;
+}
+
+.nav-dot-offline {
+    color: #f43f5e;
+    font-size: 9px;
+}
+
+.nav-dot-checking {
+    color: #f59e0b;
+    font-size: 9px;
+}
+
 .sidebar-footer {
     background: linear-gradient(180deg, #131b29 0%, #0f1520 100%);
     border: 1px solid rgba(148, 163, 184, 0.14);
@@ -117,6 +166,33 @@ headerbar {
     border: 1px solid rgba(56, 189, 248, 0.24);
     border-radius: 18px;
     box-shadow: 0 12px 30px rgba(0, 0, 0, 0.38);
+}
+
+.hero-shell-offline {
+    border-color: rgba(244, 63, 94, 0.48);
+    background: linear-gradient(135deg, #1b131d 0%, #14121b 55%, #11131c 100%);
+}
+
+.offline-banner {
+    background: linear-gradient(90deg, rgba(244, 63, 94, 0.18) 0%, rgba(190, 18, 60, 0.10) 100%);
+    border: 1px solid rgba(244, 63, 94, 0.44);
+    border-radius: 14px;
+    padding: 12px 16px;
+}
+
+.offline-banner-title {
+    font-size: 13.5px;
+    font-weight: 800;
+    color: #fda4af;
+}
+
+.offline-banner-sub {
+    font-size: 12px;
+    color: #cbd5e1;
+}
+
+button:disabled {
+    opacity: 0.40;
 }
 
 .hero-content {

@@ -104,6 +104,7 @@ from .widgets import (
     LiveActivityBarsWidget,
     StudioGaugeWidget,
     TileButton,
+    make_status_dot_icon,
 )
 
 
@@ -192,6 +193,11 @@ class RifStbControlWindow(QMainWindow):
         self._current_remote_dir: str = "/sdcard/Download"
         self._last_screenshot_path: Optional[str] = None
         self._nav_buttons: dict[str, QPushButton] = {}
+        self._ctrl_nav_dots: dict[str, QLabel] = {}
+        self._ctrl_nav_lbls: dict[str, QLabel] = {}
+        self._dash_ctrl_widgets: list[QWidget] = []
+        self._active_page_key: str = "dashboard"
+        self._nav_state: str = "checking"
         self._page_index: dict[str, int] = {}
 
         if self.fleet.devices and not self.fleet.get(self.cfg.active_device_id):
@@ -231,6 +237,7 @@ class RifStbControlWindow(QMainWindow):
         b = self.bridge
         b.status_ready.connect(self._on_status_updated)
         b.fleet_row_ready.connect(self._render_fleet_list)
+        b.fleet_row_ready.connect(self._refresh_device_switcher)
         b.fleet_probe_done.connect(lambda on, tot: self._toast(f"Pemeriksaan selesai: {on}/{tot} STB online."))
         b.apps_loaded.connect(self._on_installed_apps_loaded)
         b.apk_progress.connect(self._update_apk_progress)
@@ -401,26 +408,62 @@ class RifStbControlWindow(QMainWindow):
             lbl.setObjectName("SectionLabel")
             lay.addWidget(lbl)
 
-        def add_nav(key: str, label: str) -> None:
-            btn = QPushButton(label)
+        def add_nav(key: str, label: str, is_ctrl: bool = False) -> None:
+            if not is_ctrl:
+                btn = QPushButton(label)
+                btn.setProperty("navBtn", True)
+                btn.setProperty("active", False)
+                btn.setCursor(Qt.CursorShape.PointingHandCursor)
+                btn.clicked.connect(lambda _=False, k=key: self._switch_page(k))
+                self._nav_buttons[key] = btn
+                lay.addWidget(btn)
+                return
+
+            btn = QPushButton()
             btn.setProperty("navBtn", True)
             btn.setProperty("active", False)
+            btn.setProperty("offlineNav", False)
+            btn.setMinimumHeight(36)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            bl = QHBoxLayout(btn)
+            bl.setContentsMargins(12, 0, 10, 0)
+            bl.setSpacing(6)
+            nl = QLabel(label)
+            nl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+            nl.setStyleSheet("font-size: 13px; font-weight: 600; color: #94a3b8; background: transparent;")
+            dot = QLabel("●")
+            dot.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+            dot.setStyleSheet("font-size: 9px; color: #fbbf24; background: transparent;")
+            bl.addWidget(nl, 1)
+            bl.addWidget(dot)
             btn.clicked.connect(lambda _=False, k=key: self._switch_page(k))
             self._nav_buttons[key] = btn
+            self._ctrl_nav_lbls[key] = nl
+            self._ctrl_nav_dots[key] = dot
             lay.addWidget(btn)
 
         add_sec("ARMADA STB")
         add_nav("fleet", "Daftar STB (Multi-STB)")
         add_nav("provision", "Setup STB Baru (1-Klik)")
 
-        add_sec("KONTROL STB AKTIF")
-        add_nav("dashboard", "Dashboard")
-        add_nav("apps", "Aplikasi Terinstall")
-        add_nav("apk", "Install / Update APK")
-        add_nav("remote", "Remote TV")
-        add_nav("lock", "Kunci & Jadwal")
-        add_nav("files", "File & Sistem")
+        ctrl_hdr = QHBoxLayout()
+        ctrl_hdr.setContentsMargins(0, 8, 4, 2)
+        ctrl_hdr.setSpacing(6)
+        ctrl_sec_lbl = QLabel("KONTROL STB AKTIF")
+        ctrl_sec_lbl.setObjectName("SectionLabel")
+        ctrl_sec_lbl.setStyleSheet("padding-top: 0px;")
+        self.sidebar_ctrl_pill = QLabel("● Cek...")
+        self.sidebar_ctrl_pill.setProperty("navPill", "checking")
+        ctrl_hdr.addWidget(ctrl_sec_lbl, 1)
+        ctrl_hdr.addWidget(self.sidebar_ctrl_pill)
+        lay.addLayout(ctrl_hdr)
+
+        add_nav("dashboard", "Dashboard", is_ctrl=True)
+        add_nav("apps", "Aplikasi Terinstall", is_ctrl=True)
+        add_nav("apk", "Install / Update APK", is_ctrl=True)
+        add_nav("remote", "Remote TV", is_ctrl=True)
+        add_nav("lock", "Kunci & Jadwal", is_ctrl=True)
+        add_nav("files", "File & Sistem", is_ctrl=True)
 
         add_sec("APLIKASI")
         add_nav("settings", "Pengaturan")
@@ -462,18 +505,34 @@ class RifStbControlWindow(QMainWindow):
             "files": "File & Sistem",
             "settings": "Pengaturan",
         }
+        self._active_page_key = page_key
         self.page_stack.setCurrentIndex(self._page_index[page_key])
         self.header_title_lbl.setText(titles.get(page_key, __app_name__))
         for k, btn in self._nav_buttons.items():
-            btn.setProperty("active", k == page_key)
+            is_act = k == page_key
+            btn.setProperty("active", is_act)
             _repolish(btn)
+            lbl = self._ctrl_nav_lbls.get(k)
+            if lbl is not None:
+                c = "#ffffff" if is_act else ("#64748b" if self._nav_state == "offline" else "#94a3b8")
+                lbl.setStyleSheet(f"font-size: 13px; font-weight: 600; color: {c}; background: transparent;")
         if page_key == "apps" and not self._installed_apps and self.status.connected:
             self._load_installed_apps()
         elif page_key == "lock" and self.status.connected:
             self._load_lock_state()
 
+    def _device_dropdown_entry(self, dev: StbDevice) -> tuple[QIcon, str]:
+        ip = dev.preferred_ip() or "-"
+        st = self._fleet_statuses.get(dev.id)
+        if st is not None:
+            if st.connected:
+                return make_status_dot_icon("#34d399"), f"[Online] {dev.name} ({ip})"
+            return make_status_dot_icon("#fb7185"), f"[Offline] {dev.name} ({ip})"
+        return make_status_dot_icon("#64748b"), f"[Belum dicek] {dev.name} ({ip})"
+
     def _refresh_device_switcher(self) -> None:
         self._updating_switcher = True
+        self.device_switcher.blockSignals(True)
         try:
             self.device_switcher.clear()
             if not self.fleet.devices:
@@ -482,11 +541,13 @@ class RifStbControlWindow(QMainWindow):
             active = self._active_device()
             active_idx = 0
             for i, d in enumerate(self.fleet.devices):
-                self.device_switcher.addItem(f"{d.name} ({d.preferred_ip() or '-'})", d.id)
+                ico, text = self._device_dropdown_entry(d)
+                self.device_switcher.addItem(ico, text, d.id)
                 if active and d.id == active.id:
                     active_idx = i
             self.device_switcher.setCurrentIndex(active_idx)
         finally:
+            self.device_switcher.blockSignals(False)
             self._updating_switcher = False
 
     def _on_switcher_changed(self, idx: int) -> None:
@@ -1272,9 +1333,9 @@ class RifStbControlWindow(QMainWindow):
         root.setSpacing(14)
 
         # Hero Banner with live animated HeroWaveWidget underneath
-        hero = QFrame()
-        hero.setProperty("card", "hero")
-        hero_grid = QGridLayout(hero)
+        self.hero_frame = QFrame()
+        self.hero_frame.setProperty("card", "hero")
+        hero_grid = QGridLayout(self.hero_frame)
         hero_grid.setContentsMargins(0, 0, 0, 0)
 
         self.hero_wave = HeroWaveWidget()
@@ -1331,9 +1392,35 @@ class RifStbControlWindow(QMainWindow):
         self.term_btn.clicked.connect(self._on_terminal_clicked)
         hl.addWidget(self.scrcpy_btn)
         hl.addWidget(self.term_btn)
+        self._dash_ctrl_widgets.extend([self.scrcpy_btn, self.term_btn])
 
         hero_grid.addWidget(hero_fg, 0, 0)
-        root.addWidget(hero)
+        root.addWidget(self.hero_frame)
+
+        # Offline Highlight Warning Banner (shown automatically when active STB is offline)
+        self.offline_banner = QFrame()
+        self.offline_banner.setProperty("card", "offlineBanner")
+        self.offline_banner.hide()
+        obl = QHBoxLayout(self.offline_banner)
+        obl.setContentsMargins(16, 12, 16, 12)
+        obl.setSpacing(12)
+        obl.addWidget(IconBadge("warn", "coral"))
+        ob_txt = QVBoxLayout()
+        ob_txt.setSpacing(2)
+        self.offline_banner_title = QLabel("STB Sedang Mati / Offline")
+        self.offline_banner_title.setProperty("role", "offlineTitle")
+        self.offline_banner_sub = QLabel(
+            "Tombol kontrol di Dashboard dinonaktifkan otomatis agar tidak error. Nyalakan STB atau periksa Wi-Fi/LAN/Tailscale."
+        )
+        self.offline_banner_sub.setProperty("role", "offlineSub")
+        self.offline_banner_sub.setWordWrap(True)
+        ob_txt.addWidget(self.offline_banner_title)
+        ob_txt.addWidget(self.offline_banner_sub)
+        obl.addLayout(ob_txt, 1)
+        b_retry = _make_btn("Coba Sambungkan Ulang", "danger")
+        b_retry.clicked.connect(lambda: self.refresh_status(manual=True))
+        obl.addWidget(b_retry)
+        root.addWidget(self.offline_banner)
 
         # Row 2: Active TV App + Hardware Gauges
         mid = QHBoxLayout()
@@ -1377,16 +1464,17 @@ class RifStbControlWindow(QMainWindow):
 
         nb = QHBoxLayout()
         nb.setSpacing(8)
-        b_home = _make_btn("Ke Home TV", "secondary")
-        b_home.clicked.connect(lambda: self._send_key("KEYCODE_HOME"))
+        self.btn_home_now = _make_btn("Ke Home TV", "secondary")
+        self.btn_home_now.clicked.connect(lambda: self._send_key("KEYCODE_HOME"))
         self.btn_stop_now = _make_btn("Hentikan App", "danger")
         self.btn_stop_now.clicked.connect(self._on_stop_foreground_app)
         self.record_btn = _make_btn("Rekam Layar", "secondary")
         self.record_btn.clicked.connect(self._on_record_clicked)
-        nb.addWidget(b_home)
+        nb.addWidget(self.btn_home_now)
         nb.addWidget(self.btn_stop_now)
         nb.addWidget(self.record_btn)
         nb.addStretch(1)
+        self._dash_ctrl_widgets.extend([self.btn_home_now, self.btn_stop_now, self.record_btn])
         nl.addLayout(nb)
 
         self.recent_apps_lay = QHBoxLayout()
@@ -1464,6 +1552,7 @@ class RifStbControlWindow(QMainWindow):
         for idx, (title, sub, glyph, tone, cb, danger) in enumerate(tiles):
             tb = TileButton(title, sub, glyph, tone, danger=danger)
             tb.clicked.connect(cb)
+            self._dash_ctrl_widgets.append(tb)
             tgrid.addWidget(tb, idx // 4, idx % 4)
         cl.addLayout(tgrid)
         root.addWidget(ctrl)
@@ -2483,12 +2572,17 @@ class RifStbControlWindow(QMainWindow):
                 self.gauge_ram.set_value(st.ram_percent, f"{int(st.ram_percent * 100)}%", f"{st.ram_used_mb}/{st.ram_total_mb} MB")
             self.gauge_disk.set_value(st.storage_percent, f"{int(st.storage_percent * 100)}%", f"{st.storage_used}/{st.storage_total}")
             self._update_mode_labels()
+            self._refresh_device_switcher()
             self._render_fleet_list()
             self._log(f"Tersambung ke {dev.name} ({st.serial}, {st.via_label}, {ps}) — Layar: {st.foreground_name}")
             if manual:
                 self._toast(f"{dev.name} tersambung ({ps})")
         else:
             self._set_status_state("offline", "Terputus")
+            self.offline_banner_title.setText(f"{dev.name} Sedang Mati / Offline")
+            self.offline_banner_sub.setText(
+                f"{st.error or 'STB tidak merespons.'} Semua tombol kontrol di Dashboard dinonaktifkan sementara."
+            )
             self.live_bars.set_mode("offline")
             self.now_icon_badge.set_tone("sky")
             self.hero_subtitle.setText(dev.endpoint_summary())
@@ -2505,12 +2599,14 @@ class RifStbControlWindow(QMainWindow):
             self.gauge_temp.set_value(0.0, "—", "Offline")
             self.gauge_ram.set_value(0.0, "—", "Offline")
             self.gauge_disk.set_value(0.0, "—", "Offline")
+            self._refresh_device_switcher()
             self._render_fleet_list()
             self._log(f"{dev.name} offline: {st.error}")
             if manual:
                 self._toast(f"{dev.name} tidak tersambung")
 
     def _set_status_state(self, state: str, label: str) -> None:
+        self._nav_state = state
         self.status_badge.setText(label)
         self.status_badge.setProperty("badge", state)
         _repolish(self.status_badge)
@@ -2518,6 +2614,40 @@ class RifStbControlWindow(QMainWindow):
         col = "#34d399" if state == "online" else ("#fbbf24" if state == "checking" else "#fb7185")
         self.side_status_lbl.setText(f"● {label}")
         self.side_status_lbl.setStyleSheet(f"font-size: 12.5px; font-weight: 700; color: {col};")
+
+        # Sidebar Control Section live pill (Siap / Offline / Cek...) & per-item dots
+        if state == "online":
+            self.sidebar_ctrl_pill.setText("● Siap")
+            self.sidebar_ctrl_pill.setProperty("navPill", "ready")
+        elif state == "checking":
+            self.sidebar_ctrl_pill.setText("● Cek...")
+            self.sidebar_ctrl_pill.setProperty("navPill", "checking")
+        else:
+            self.sidebar_ctrl_pill.setText("● Offline")
+            self.sidebar_ctrl_pill.setProperty("navPill", "offline")
+        _repolish(self.sidebar_ctrl_pill)
+
+        for k, dot in self._ctrl_nav_dots.items():
+            dot.setStyleSheet(f"font-size: 9px; color: {col}; background: transparent;")
+            btn = self._nav_buttons.get(k)
+            if btn is not None:
+                btn.setProperty("offlineNav", state == "offline")
+                _repolish(btn)
+            lbl = self._ctrl_nav_lbls.get(k)
+            if lbl is not None:
+                is_act = k == self._active_page_key
+                tc = "#ffffff" if is_act else ("#64748b" if state == "offline" else "#94a3b8")
+                lbl.setStyleSheet(f"font-size: 13px; font-weight: 600; color: {tc}; background: transparent;")
+
+        # Hero offline highlight + Offline banner + Disable/Enable Dashboard control buttons
+        is_online = state == "online"
+        if hasattr(self, "hero_frame"):
+            self.hero_frame.setProperty("card", "heroOffline" if state == "offline" else "hero")
+            _repolish(self.hero_frame)
+        if hasattr(self, "offline_banner"):
+            self.offline_banner.setVisible(state == "offline")
+        for w in self._dash_ctrl_widgets:
+            w.setEnabled(is_online)
 
     # ------------------------------------------------------------------
     # APK, Scrcpy, Terminal & Actions

@@ -2,14 +2,16 @@ from __future__ import annotations
 
 import math
 
-from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
+from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, QTimer
 from PySide6.QtGui import (
     QColor,
     QFont,
+    QIcon,
     QLinearGradient,
     QPainter,
     QPainterPath,
     QPen,
+    QPixmap,
     QRadialGradient,
 )
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
@@ -43,6 +45,8 @@ class IconBadge(QWidget):
     def paintEvent(self, _ev) -> None:
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        if not self.isEnabled():
+            p.setOpacity(0.36)
         bg, bd, fg = BADGE_PALETTES.get(self._tone, BADGE_PALETTES["sky"])
         r = 8.0 if self._small else 10.0
         rect = QRectF(0.75, 0.75, self.width() - 1.5, self.height() - 1.5)
@@ -141,8 +145,30 @@ class IconBadge(QWidget):
             p.drawEllipse(QPointF(cx - s * 0.35, cy), s * 0.36, s * 0.36)
             p.drawLine(QPointF(cx + s * 0.02, cy), QPointF(cx + s * 0.82, cy))
             p.drawLine(QPointF(cx + s * 0.55, cy), QPointF(cx + s * 0.55, cy + s * 0.32))
+        elif g == "warn":
+            path = QPainterPath()
+            path.moveTo(cx, cy - s * 0.85)
+            path.lineTo(cx + s * 0.90, cy + s * 0.72)
+            path.lineTo(cx - s * 0.90, cy + s * 0.72)
+            path.closeSubpath()
+            p.drawPath(path)
+            p.drawLine(QPointF(cx, cy - s * 0.28), QPointF(cx, cy + s * 0.22))
+            p.drawEllipse(QPointF(cx, cy + s * 0.46), 0.9, 0.9)
         else:
             p.drawEllipse(QPointF(cx, cy), s * 0.6, s * 0.6)
+
+
+def make_status_dot_icon(color_hex: str) -> QIcon:
+    """Create a crisp 10x10 antialiased colored dot icon for dropdown items."""
+    pm = QPixmap(12, 12)
+    pm.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QColor(color_hex))
+    p.drawEllipse(QRectF(2.0, 2.0, 8.0, 8.0))
+    p.end()
+    return QIcon(pm)
 
 
 class TileButton(QPushButton):
@@ -157,18 +183,34 @@ class TileButton(QPushButton):
         lay = QHBoxLayout(self)
         lay.setContentsMargins(10, 8, 10, 8)
         lay.setSpacing(10)
-        lay.addWidget(IconBadge(glyph, tone, small=False))
+        self._badge = IconBadge(glyph, tone, small=False)
+        lay.addWidget(self._badge)
 
         col = QVBoxLayout()
         col.setSpacing(1)
         col.setContentsMargins(0, 0, 0, 0)
-        t = QLabel(title)
-        t.setStyleSheet("font-size: 12.5px; font-weight: 700; color: #f1f5f9; background: transparent;")
-        s = QLabel(subtitle)
-        s.setStyleSheet("font-size: 10.5px; color: #7c8ca3; background: transparent;")
-        col.addWidget(t)
-        col.addWidget(s)
+        self._title_lbl = QLabel(title)
+        self._sub_lbl = QLabel(subtitle)
+        col.addWidget(self._title_lbl)
+        col.addWidget(self._sub_lbl)
         lay.addLayout(col, 1)
+        self._sync_enabled_style()
+
+    def _sync_enabled_style(self) -> None:
+        if self.isEnabled():
+            self.setCursor(Qt.CursorShape.PointingHandCursor)
+            self._title_lbl.setStyleSheet("font-size: 12.5px; font-weight: 700; color: #f1f5f9; background: transparent;")
+            self._sub_lbl.setStyleSheet("font-size: 10.5px; color: #7c8ca3; background: transparent;")
+        else:
+            self.setCursor(Qt.CursorShape.ArrowCursor)
+            self._title_lbl.setStyleSheet("font-size: 12.5px; font-weight: 700; color: #475569; background: transparent;")
+            self._sub_lbl.setStyleSheet("font-size: 10.5px; color: #334155; background: transparent;")
+        self._badge.update()
+
+    def changeEvent(self, ev) -> None:
+        super().changeEvent(ev)
+        if ev.type() == QEvent.Type.EnabledChange:
+            self._sync_enabled_style()
 
 
 class HeroWaveWidget(QWidget):

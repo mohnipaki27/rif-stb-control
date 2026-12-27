@@ -100,6 +100,40 @@ QPushButton[navBtn="true"][active="true"] {
     border-left: 3px solid #38bdf8;
     color: #ffffff;
 }
+QPushButton[navBtn="true"][offlineNav="true"] {
+    color: #64748b;
+}
+QPushButton[navBtn="true"][offlineNav="true"]:hover {
+    color: #cbd5e1;
+}
+
+QLabel[navPill="ready"] {
+    background-color: rgba(16, 185, 129, 0.16);
+    border: 1px solid rgba(16, 185, 129, 0.42);
+    color: #34d399;
+    border-radius: 9px;
+    padding: 1px 7px;
+    font-size: 10px;
+    font-weight: 700;
+}
+QLabel[navPill="offline"] {
+    background-color: rgba(244, 63, 94, 0.16);
+    border: 1px solid rgba(244, 63, 94, 0.42);
+    color: #fb7185;
+    border-radius: 9px;
+    padding: 1px 7px;
+    font-size: 10px;
+    font-weight: 700;
+}
+QLabel[navPill="checking"] {
+    background-color: rgba(245, 158, 11, 0.15);
+    border: 1px solid rgba(245, 158, 11, 0.38);
+    color: #fbbf24;
+    border-radius: 9px;
+    padding: 1px 7px;
+    font-size: 10px;
+    font-weight: 700;
+}
 
 /* Cards */
 QFrame[card="surface"] {
@@ -111,6 +145,25 @@ QFrame[card="hero"] {
     background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #121a29, stop:0.6 #0f1623, stop:1 #0c1522);
     border: 1px solid rgba(56, 189, 248, 0.28);
     border-radius: 17px;
+}
+QFrame[card="heroOffline"] {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #1b121c, stop:0.6 #15111b, stop:1 #121118);
+    border: 1px solid rgba(244, 63, 94, 0.48);
+    border-radius: 17px;
+}
+QFrame[card="offlineBanner"] {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 rgba(244, 63, 94, 0.18), stop:1 rgba(190, 18, 60, 0.10));
+    border: 1px solid rgba(244, 63, 94, 0.44);
+    border-radius: 14px;
+}
+QLabel[role="offlineTitle"] {
+    font-size: 13.5px;
+    font-weight: 800;
+    color: #fda4af;
+}
+QLabel[role="offlineSub"] {
+    font-size: 12px;
+    color: #cbd5e1;
 }
 QFrame[card="batch"] {
     background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 rgba(37, 99, 235, 0.20), stop:1 rgba(13, 148, 136, 0.16));
@@ -303,6 +356,15 @@ QPushButton[btn="dangerSolid"] {
     padding: 8px 15px;
     border: none;
 }
+QPushButton[btn="primary"]:disabled,
+QPushButton[btn="emerald"]:disabled,
+QPushButton[btn="secondary"]:disabled,
+QPushButton[btn="danger"]:disabled,
+QPushButton[btn="dangerSolid"]:disabled {
+    background: #121926;
+    color: #475569;
+    border: 1px solid rgba(148, 163, 184, 0.10);
+}
 
 /* Segmented Buttons */
 QPushButton[seg="true"] {
@@ -339,6 +401,11 @@ QPushButton[tile="danger"] {
 QPushButton[tile="danger"]:hover {
     background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 rgba(244, 63, 94, 0.24), stop:1 rgba(190, 18, 60, 0.16));
     border-color: rgba(244, 63, 94, 0.55);
+}
+QPushButton[tile="normal"]:disabled,
+QPushButton[tile="danger"]:disabled {
+    background: #0f1520;
+    border: 1px solid rgba(148, 163, 184, 0.08);
 }
 
 /* D-Pad */

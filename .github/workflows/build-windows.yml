@@ -52,8 +52,8 @@ jobs:
             *Developed by **Ruang Rifai***
 
             ### 🪟 Windows 10 / 11 (64-bit) — Langsung Pakai!
-            - **`RIF-STB-Control-v6.3.0-Windows-Setup.exe`** — Installer modern (sudah **include Python, `adb.exe`, & `scrcpy.exe`** — tinggal klik Next → Install → Finish!).
-            - **`RIF-STB-Control-v6.3.0-Windows-Portable.zip`** — Versi portable tanpa install.
+            - **`RIF-STB-Control-v6.4.0-Windows-Setup.exe`** — Installer modern (sudah **include Python, `adb.exe`, & `scrcpy.exe`** — tinggal klik Next → Install → Finish!).
+            - **`RIF-STB-Control-v6.4.0-Windows-Portable.zip`** — Versi portable tanpa install.
             - **`SHA256SUMS.txt`** — Checksum SHA-256 resmi untuk verifikasi keaslian file.
 
             ### 🐧 Linux (Arch/CachyOS, Ubuntu/Debian/Mint, Fedora, openSUSE)
@@ -67,14 +67,13 @@ jobs:
             - File `.exe` dan `.zip` ini dibangun **100% otomatis dari source code publik** oleh server GitHub Actions (bukan di-compile di komputer pribadi) dan dilengkapi **GitHub Build Provenance Attestation** serta **`SHA256SUMS.txt`**.
             - Jika Windows SmartScreen muncul saat pertama kali menjalankan `.exe` (*karena proyek open-source indie belum memakai sertifikat komersial berbayar*), klik **More info → Run anyway** — atau verifikasi hash-nya dulu di PowerShell:
               ```powershell
-              Get-FileHash RIF-STB-Control-v6.3.0-Windows-Setup.exe -Algorithm SHA256
+              Get-FileHash RIF-STB-Control-v6.4.0-Windows-Setup.exe -Algorithm SHA256
               ```
 
-            ### ✨ Yang Baru di v6.3.0
-            - **🔍 Searchable STB Switcher:** Dropdown pemilih STB aktif di sidebar kini dilengkapi kolom pencarian langsung (cocok untuk teknisi yang pegang puluhan/ratusan STB).
-            - **✏️ Rename STB 1-Klik:** Ubah nama STB yang tersimpan langsung dari sidebar, Hero Dashboard, atau Daftar STB.
-            - **💾 Export & Import JSON (Backup / Restore):** Tombol **Export JSON** & **Import JSON** kini tampil jelas di Daftar STB dan Pengaturan untuk backup sebelum install ulang atau pindah PC (aman tanpa kunci rahasia).
-            - **🔒 Kunci STB & Jadwal:** Kunci/Buka Kunci aplikasi hiburan jarak jauh, Batch Kunci/Buka, Tanggal Jatuh Tempo Sewa, Timer Tidur Mandiri, & Jadwal Jam Malam Otomatis.
+            ### ✨ Yang Baru di v6.4.0
+            - **🛑 Highlight Offline & Proteksi Tombol Dashboard:** Jika STB aktif sedang mati/offline, Dashboard menampilkan highlight merah + banner peringatan *"STB Sedang Mati / Offline"* lengkap dengan tombol **Coba Sambungkan Ulang**, dan seluruh tombol aksi di Dashboard dinonaktifkan otomatis agar tidak salah klik.
+            - **🟢🔴 Indikator Live Sidebar (`Siap` / `Offline`):** Bagian sidebar **Kontrol STB Aktif** (`Dashboard` s/d `File & Sistem`) kini menampilkan status real-time — dot hijau + badge **`Siap`** saat terhubung, atau dot merah + badge **`Offline`** saat STB mati.
+            - **📋 Status Online/Offline di Dropdown Switcher:** Pilihan STB pada dropdown **STB Aktif Saat Ini** langsung menampilkan status koneksi tiap STB (`Online` / `Offline` / `Belum dicek`) sehingga teknisi yang mengelola banyak STB bisa langsung tahu mana yang aktif.
           files: |
             release_out/*.exe
             release_out/*.zip
