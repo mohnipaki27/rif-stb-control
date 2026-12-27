@@ -99,7 +99,7 @@ if [[ "$SKIP_DEPS" -eq 0 ]]; then
         PKGS=(python3 python3-gi python3-gi-cairo gir1.2-gtk-4.0 gir1.2-adw-1 adb scrcpy curl tar)
         has_any_terminal || PKGS+=(kitty)
         sudo apt-get update
-        sudo apt-get install -y "${PKGS[@]}"
+        sudo DEBIAN_FRONTEND=noninteractive apt-get install -y "${PKGS[@]}"
         if ! command -v tailscale >/dev/null 2>&1; then
           c_info "Memasang Tailscale resmi dari tailscale.com..."
           curl -fsSL https://tailscale.com/install.sh | sh
