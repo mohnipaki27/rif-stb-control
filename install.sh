@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # ==============================================================================
-#  RR STB Control — Universal 1-Click Linux Installer
+#  RR STB Control — Modern Universal Linux Installer
 #  Developed by Ruang Rifai (MIT License)
-#  Supports: Arch / CachyOS / Manjaro, Ubuntu / Debian / Mint, Fedora, openSUSE
+#  Supports: Arch / CachyOS / Manjaro, Ubuntu / Debian / Mint, Fedora, openSUSE, WSL2
 # ==============================================================================
 set -euo pipefail
 
 APP_SLUG="rr-stb-control"
 APP_NAME="RR STB Control"
+APP_VER="5.0.0"
 SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 INSTALL_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/$APP_SLUG"
 BIN_DIR="$HOME/.local/bin"
@@ -27,25 +28,53 @@ for arg in "$@"; do
   esac
 done
 
-c_info() { printf '\033[1;36m[INFO]\033[0m %s\n' "$*"; }
-c_ok()   { printf '\033[1;32m[ OK ]\033[0m %s\n' "$*"; }
-c_warn() { printf '\033[1;33m[WARN]\033[0m %s\n' "$*"; }
-c_err()  { printf '\033[1;31m[ERR ]\033[0m %s\n' "$*" >&2; }
+# Modern color palette (gracefully disabled if non-TTY)
+if [[ -t 1 ]]; then
+  RST=$'\033[0m'
+  BOLD=$'\033[1m'
+  DIM=$'\033[90m'
+  SKY=$'\033[38;5;75m'
+  TEAL=$'\033[38;5;43m'
+  GRN=$'\033[38;5;78m'
+  AMB=$'\033[38;5;214m'
+  RED=$'\033[38;5;203m'
+  WHT=$'\033[97m'
+else
+  RST=""; BOLD=""; DIM=""; SKY=""; TEAL=""; GRN=""; AMB=""; RED=""; WHT=""
+fi
 
-printf '\n\033[1;37m══════════════════════════════════════════════════════════════\033[0m\n'
-printf '  \033[1;36m%s\033[0m  •  Universal Linux Installer\n' "$APP_NAME"
-printf '  \033[90mDeveloped by Ruang Rifai  (Multi-STB • Tailscale • Scrcpy)\033[0m\n'
-printf '\033[1;37m══════════════════════════════════════════════════════════════\033[0m\n\n'
+step_hdr() { printf '\n%s[%s]%s %s%s%s\n' "$SKY$BOLD" "$1" "$RST" "$WHT$BOLD" "$2" "$RST"; }
+ui_ok()    { printf '  %s✔%s  %s\n' "$GRN$BOLD" "$RST" "$*"; }
+ui_info()  { printf '  %s•%s  %s\n' "$SKY" "$RST" "$*"; }
+ui_warn()  { printf '  %s!%s  %s%s%s\n' "$AMB$BOLD" "$RST" "$AMB" "$*" "$RST"; }
+ui_err()   { printf '  %s✖%s  %s%s%s\n' "$RED$BOLD" "$RST" "$RED" "$*" "$RST" >&2; }
 
-# 1. Detect Linux distribution
+clear_if_tty() { [[ -t 1 ]] && printf '\n' || true; }
+
+clear_if_tty
+printf '%s╭──────────────────────────────────────────────────────────────╮%s\n' "$SKY" "$RST"
+printf '%s│%s  %s%s%s %sv%s%s  %s•%s  %sUniversal Linux Installer%s         %s│%s\n' \
+  "$SKY" "$RST" "$WHT$BOLD" "$APP_NAME" "$RST" "$TEAL" "$APP_VER" "$RST" "$DIM" "$RST" "$SKY" "$RST" "$SKY" "$RST"
+printf '%s│%s  %sDeveloped by Ruang Rifai • Multi-STB • Tailscale • Scrcpy%s   %s│%s\n' \
+  "$SKY" "$RST" "$DIM" "$RST" "$SKY" "$RST"
+printf '%s╰──────────────────────────────────────────────────────────────╯%s\n' "$SKY" "$RST"
+
+# ------------------------------------------------------------------------------
+# [1/5] Detect Linux Distribution & Environment
+# ------------------------------------------------------------------------------
+step_hdr "1/5" "Mendeteksi Sistem & Distro Linux"
+
+DISTRO_NAME="Linux"
 DISTRO_ID="unknown"
-DISTRO_LIKE=""
 if [[ -r /etc/os-release ]]; then
   # shellcheck disable=SC1091
   source /etc/os-release
   DISTRO_ID="${ID:-unknown}"
-  DISTRO_LIKE="${ID_LIKE:-}"
+  DISTRO_NAME="${PRETTY_NAME:-$DISTRO_ID}"
 fi
+
+IS_WSL=0
+grep -qiE 'microsoft|wsl' /proc/version 2>/dev/null && IS_WSL=1
 
 PKG_MGR="unknown"
 if command -v pacman >/dev/null 2>&1; then
@@ -57,9 +86,16 @@ elif command -v dnf >/dev/null 2>&1; then
 elif command -v zypper >/dev/null 2>&1; then
   PKG_MGR="zypper"
 fi
-c_info "Distro terdeteksi: ${DISTRO_ID} (package manager: ${PKG_MGR})"
 
-# 2. Check & install missing dependencies automatically
+ui_ok "Distro      : ${WHT}${DISTRO_NAME}${RST}"
+ui_info "Package Mgr : ${TEAL}${PKG_MGR}${RST}"
+[[ "$IS_WSL" -eq 1 ]] && ui_info "Lingkungan  : ${AMB}WSL2 (Windows Subsystem for Linux)${RST}"
+
+# ------------------------------------------------------------------------------
+# [2/5] Check & Install Required Dependencies Automatically
+# ------------------------------------------------------------------------------
+step_hdr "2/5" "Memeriksa & Memasang Dependensi"
+
 check_python_gtk() {
   python3 - <<'PY' >/dev/null 2>&1
 import gi, cairo
@@ -69,85 +105,97 @@ from gi.repository import Gtk, Adw
 PY
 }
 
-has_any_terminal() {
+has_adb()      { command -v adb >/dev/null 2>&1 || [[ -x /opt/android-sdk/platform-tools/adb ]]; }
+has_scrcpy()   { command -v scrcpy >/dev/null 2>&1; }
+has_ts()       { command -v tailscale >/dev/null 2>&1; }
+has_terminal() {
   for t in kitty alacritty ghostty wezterm konsole gnome-terminal xfce4-terminal foot xterm; do
     command -v "$t" >/dev/null 2>&1 && return 0
   done
   return 1
 }
 
-if [[ "$SKIP_DEPS" -eq 0 ]]; then
+if [[ "$SKIP_DEPS" -eq 1 ]]; then
+  ui_warn "Melewati instalasi paket sistem (--no-deps)."
+else
   NEED_DEPS=0
   check_python_gtk || NEED_DEPS=1
-  command -v adb >/dev/null 2>&1 || [[ -x /opt/android-sdk/platform-tools/adb ]] || NEED_DEPS=1
-  command -v scrcpy >/dev/null 2>&1 || NEED_DEPS=1
-  command -v tailscale >/dev/null 2>&1 || NEED_DEPS=1
-  has_any_terminal || NEED_DEPS=1
+  has_adb          || NEED_DEPS=1
+  has_scrcpy       || NEED_DEPS=1
+  has_ts           || NEED_DEPS=1
+  has_terminal     || NEED_DEPS=1
 
-  if [[ "$NEED_DEPS" -eq 1 ]]; then
-    c_info "Beberapa dependensi belum terpasang. Memasang otomatis via ${PKG_MGR}..."
+  if [[ "$NEED_DEPS" -eq 0 ]]; then
+    ui_ok "Seluruh dependensi utama sudah terpasang!"
+  else
+    ui_info "Mengunduh paket yang belum terpasang otomatis via ${PKG_MGR}..."
     case "$PKG_MGR" in
       pacman)
         PKGS=(python python-gobject python-cairo gtk4 libadwaita android-tools scrcpy tailscale curl tar)
-        has_any_terminal || PKGS+=(kitty)
+        has_terminal || PKGS+=(kitty)
         sudo pacman -Sy --needed ${AUTO_YES:+--noconfirm} "${PKGS[@]}"
-        if systemctl list-unit-files tailscaled.service >/dev/null 2>&1; then
+        if [[ "$IS_WSL" -eq 0 ]] && systemctl list-unit-files tailscaled.service >/dev/null 2>&1; then
           sudo systemctl enable --now tailscaled >/dev/null 2>&1 || true
         fi
         ;;
       apt)
         PKGS=(python3 python3-gi python3-gi-cairo gir1.2-gtk-4.0 gir1.2-adw-1 adb scrcpy curl tar)
-        has_any_terminal || PKGS+=(kitty)
+        has_terminal || PKGS+=(kitty)
         sudo apt-get update
         sudo DEBIAN_FRONTEND=noninteractive apt-get install -y "${PKGS[@]}"
-        if ! command -v tailscale >/dev/null 2>&1; then
-          c_info "Memasang Tailscale resmi dari tailscale.com..."
+        if ! has_ts; then
+          ui_info "Memasang Tailscale resmi dari tailscale.com..."
           curl -fsSL https://tailscale.com/install.sh | sh
         fi
         ;;
       dnf)
         PKGS=(python3 python3-gobject python3-cairo gtk4 libadwaita android-tools curl tar)
-        has_any_terminal || PKGS+=(kitty)
+        has_terminal || PKGS+=(kitty)
         sudo dnf install -y "${PKGS[@]}"
-        if ! command -v scrcpy >/dev/null 2>&1; then
-          c_info "Mencoba memasang scrcpy..."
-          sudo dnf install -y scrcpy || c_warn "scrcpy tidak tersedia di repo default Fedora; aktifkan RPMFusion / COPR zeno/scrcpy jika perlu."
+        if ! has_scrcpy; then
+          sudo dnf install -y scrcpy || ui_warn "scrcpy belum tersedia di repo default Fedora (opsional: aktifkan RPMFusion / COPR zeno/scrcpy)."
         fi
-        if ! command -v tailscale >/dev/null 2>&1; then
-          c_info "Memasang Tailscale resmi dari tailscale.com..."
+        if ! has_ts; then
+          ui_info "Memasang Tailscale resmi dari tailscale.com..."
           curl -fsSL https://tailscale.com/install.sh | sh
         fi
         ;;
       zypper)
         PKGS=(python3 python3-gobject python3-gobject-cairo gtk4 typelib-1_0-Gtk-4_0 typelib-1_0-Adw-1 android-tools scrcpy tailscale curl tar)
-        has_any_terminal || PKGS+=(kitty)
+        has_terminal || PKGS+=(kitty)
         sudo zypper --non-interactive install "${PKGS[@]}" || true
-        sudo systemctl enable --now tailscaled >/dev/null 2>&1 || true
+        [[ "$IS_WSL" -eq 0 ]] && sudo systemctl enable --now tailscaled >/dev/null 2>&1 || true
         ;;
       *)
-        c_warn "Package manager tidak dikenali. Pastikan sudah terpasang: python3, PyGObject, PyCairo, GTK4, Libadwaita, adb, scrcpy, tailscale."
+        ui_warn "Package manager '${PKG_MGR}' tidak dikenali. Pasang manual: python3, gtk4, libadwaita, pygobject, pycairo, adb, scrcpy, tailscale."
         ;;
     esac
-  else
-    c_ok "Semua dependensi utama (GTK4, Libadwaita, PyCairo, ADB, Scrcpy, Tailscale) sudah terpasang!"
   fi
 fi
 
-# 3. Copy application files cleanly to ~/.local/share/rr-stb-control
-c_info "Menyalin aplikasi ke ${INSTALL_DIR}..."
+# ------------------------------------------------------------------------------
+# [3/5] Install Application Files & Launcher
+# ------------------------------------------------------------------------------
+step_hdr "3/5" "Memasang Aplikasi RR STB Control"
+
 rm -rf "$INSTALL_DIR"
 mkdir -p "$INSTALL_DIR" "$BIN_DIR" "$APP_DIR"
 cp -r "$SRC_DIR/main.py" "$SRC_DIR/rr_stb_control" "$SRC_DIR/assets" "$INSTALL_DIR/"
 chmod +x "$INSTALL_DIR/main.py" "$INSTALL_DIR/rr_stb_control/scripts/stb-shell.sh"
+ui_ok "File aplikasi disalin ke ${DIM}${INSTALL_DIR}${RST}"
 
-# 4. Install launcher script
 cat > "$BIN_DIR/$APP_SLUG" <<EOF
 #!/usr/bin/env bash
 exec python3 "$INSTALL_DIR/main.py" "\$@"
 EOF
 chmod +x "$BIN_DIR/$APP_SLUG"
+ui_ok "Perintah CLI dipasang di ${DIM}${BIN_DIR}/${APP_SLUG}${RST}"
 
-# 5. Install multi-size Freedesktop icons
+# ------------------------------------------------------------------------------
+# [4/5] Install Desktop Entry & Multi-Size Icons
+# ------------------------------------------------------------------------------
+step_hdr "4/5" "Memasang Ikon & Menu Aplikasi"
+
 for sz in 48 64 128 256 512; do
   if [[ -f "$INSTALL_DIR/assets/rr-stb-control-${sz}.png" ]]; then
     mkdir -p "$ICON_BASE/${sz}x${sz}/apps"
@@ -159,7 +207,6 @@ if [[ -f "$INSTALL_DIR/assets/rr-stb-control.svg" ]]; then
   cp "$INSTALL_DIR/assets/rr-stb-control.svg" "$ICON_BASE/scalable/apps/$APP_SLUG.svg"
 fi
 
-# 6. Install .desktop menu shortcut
 cat > "$APP_DIR/$APP_SLUG.desktop" <<EOF
 [Desktop Entry]
 Type=Application
@@ -177,22 +224,48 @@ EOF
 
 command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$APP_DIR" 2>/dev/null || true
 command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -f -t "$ICON_BASE" 2>/dev/null || true
+ui_ok "Ikon modern & shortcut menu aplikasi terpasang"
 
-# 7. Final verification
-if check_python_gtk; then
-  c_ok "Verifikasi runtime GTK 4 + Libadwaita + PyCairo sukses!"
-else
-  c_err "Modul Python GTK4/Libadwaita/PyCairo belum siap. Periksa log instalasi di atas."
+# ------------------------------------------------------------------------------
+# [5/5] Final Health Check & Summary Card
+# ------------------------------------------------------------------------------
+step_hdr "5/5" "Verifikasi Akhir"
+
+if ! check_python_gtk; then
+  ui_err "Modul Python GTK 4 / Libadwaita / PyCairo belum siap. Periksa pesan error di atas."
   exit 1
 fi
 
-printf '\n\033[1;32m✔ Instalasi %s selesai dan siap pakai!\033[0m\n' "$APP_NAME"
-printf '  • Buka dari Application Launcher: \033[1;37m%s\033[0m\n' "$APP_NAME"
-printf '  • Atau jalankan di terminal:      \033[1;36m%s\033[0m\n' "$BIN_DIR/$APP_SLUG"
+check_row() {
+  local label="$1"
+  local ok="$2"
+  if [[ "$ok" == "1" ]]; then
+    printf '  %s✔%s  %-26s %sSiap%s\n' "$GRN$BOLD" "$RST" "$label" "$GRN" "$RST"
+  else
+    printf '  %s!%s  %-26s %sOpsional (belum terpasang)%s\n' "$AMB$BOLD" "$RST" "$label" "$AMB" "$RST"
+  fi
+}
+
+check_row "GTK 4 + Libadwaita + Cairo" "1"
+check_row "ADB (Platform Tools)"       "$(has_adb && echo 1 || echo 0)"
+check_row "Scrcpy (Remote Layar)"      "$(has_scrcpy && echo 1 || echo 0)"
+check_row "Tailscale (Remote Jauh)"    "$(has_ts && echo 1 || echo 0)"
+check_row "Terminal Emulator"          "$(has_terminal && echo 1 || echo 0)"
+
+printf '\n%s╭──────────────────────────────────────────────────────────────╮%s\n' "$GRN" "$RST"
+printf '%s│%s  %s✔ Instalasi %s selesai & siap dipakai!%s          %s│%s\n' \
+  "$GRN" "$RST" "$GRN$BOLD" "$APP_NAME" "$RST" "$GRN" "$RST"
+printf '%s├──────────────────────────────────────────────────────────────┤%s\n' "$GRN" "$RST"
+printf '%s│%s  %sBuka dari Menu Aplikasi :%s %s%s%s                    %s│%s\n' \
+  "$GRN" "$RST" "$DIM" "$RST" "$WHT$BOLD" "$APP_NAME" "$RST" "$GRN" "$RST"
+printf '%s│%s  %sAtau lewat Terminal     :%s %srr-stb-control%s                    %s│%s\n' \
+  "$GRN" "$RST" "$DIM" "$RST" "$SKY$BOLD" "$RST" "$GRN" "$RST"
+printf '%s╰──────────────────────────────────────────────────────────────╯%s\n' "$GRN" "$RST"
+
 if [[ ":$PATH:" != *":$BIN_DIR:"* ]]; then
-  c_warn "$BIN_DIR belum ada di PATH shell kamu. Tambahkan: export PATH=\"\$HOME/.local/bin:\$PATH\""
+  ui_warn "${BIN_DIR} belum ada di PATH shell kamu. Tambahkan: export PATH=\"\$HOME/.local/bin:\$PATH\""
 fi
-if command -v tailscale >/dev/null 2>&1 && ! tailscale status >/dev/null 2>&1; then
-  c_info "Tips: Jika ingin remote STB lintas kota via Tailscale, login dulu di laptop dengan: sudo tailscale up"
+if has_ts && [[ "$IS_WSL" -eq 0 ]] && ! tailscale status >/dev/null 2>&1; then
+  ui_info "Ingin remote STB beda kota? Login Tailscale dulu: ${SKY}sudo tailscale up${RST}"
 fi
 echo

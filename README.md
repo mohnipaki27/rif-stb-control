@@ -17,7 +17,7 @@
 [⚡ Instalasi](#-instalasi-cepat) •
 [✨ Fitur](#-fitur-utama) •
 [🧭 Alur Kerja](#-alur-instalasi--setup) •
-[🌐 Setup Teknisi](#-setup-teknisi-10-stb-lintas-kota) •
+[🌐 Setup Tailscale](#-panduan-setup-tailscale-dari-nol-simpel-untuk-pemula--teknisi-10-stb) •
 [🛠️ Troubleshooting](#️-catatan-lapangan--troubleshooting)
 
 </div>
@@ -122,43 +122,54 @@ flowchart LR
 
 ---
 
-## 🌐 Setup Teknisi (10+ STB Lintas Kota)
+## 🌐 Panduan Setup Tailscale dari Nol (Simpel untuk Pemula & Teknisi 10+ STB)
 
-Kalau kamu teknisi atau punya banyak STB di lokasi berbeda, ikuti alur singkat ini:
+Kalau kamu mau kontrol STB dari **beda Wi-Fi / beda kota** (misal STB di rumah orang tua atau di rumah 20 klien), pakai **Tailscale** (gratis sampai 100 perangkat!). Ikuti 4 langkah mudah ini:
 
-### 1. Login Tailscale di Laptop
-Setelah `./install.sh` selesai, hubungkan laptop kamu ke akun Tailscale:
-```bash
-sudo tailscale up
-```
+### Langkah 1 — Buat Akun Tailscale Gratis (Cukup Sekali)
+1. Buka **[tailscale.com](https://tailscale.com)** lalu klik **Get Started / Sign up** (bisa langsung login pakai akun **Google / GitHub**).
+2. Di laptop Linux kamu, login ke akun Tailscale yang baru dibuat:
+   ```bash
+   sudo tailscale up
+   ```
+   Buka link login yang muncul di terminal lalu klik **Connect**. Selesai — laptop kamu sudah masuk jaringan privat Tailscale!
 
-### 2. Bikin Auth Key Permanen (Supaya Nggak Perlu Matikan Expiry Satu-Satu!)
+### Langkah 2 — Buat Kunci Otomatis (*Reusable Auth Key*)
+Biar kamu bisa mendaftarkan 1 sampai 100 STB dengan 1 klik (dan **bebas kadaluarsa permanen** tanpa klik *Disable key expiry* satu-satu!):
 
 > [!TIP]
-> Di Tailscale, perangkat yang didaftarkan memakai **Tag** (misal `tag:stb`) otomatis **tidak punya batas kadaluarsa kunci (Key Expiry mati permanen)**. Kamu nggak perlu klik *Disable key expiry* manual buat 20 STB klien.
+> Memakai **Tag (`tag:stb`)** di Tailscale membuat setiap STB otomatis **tidak pernah expired** (permanen aktif walaupun 1 tahun lebih!).
 
-1. Masuk ke **Tailscale Admin Console** → **Access Controls (ACL)**, tambahkan `tagOwners`:
+1. Buka **[Tailscale Admin Console](https://login.tailscale.com/admin/acls)** → tab **Access Controls (ACL)** → tambahkan blok `tagOwners` berikut lalu klik **Save**:
    ```json
    "tagOwners": {
      "tag:stb": ["autogroup:admin"]
    }
    ```
-2. Masuk ke **Settings → Keys → Generate auth key**:
-   - Centang **Reusable**
-   - Centang **Tags** → pilih `tag:stb`
-3. Simpan Auth Key (`tskey-auth-...`) di tempat aman milikmu sendiri.
+2. Buka menu **Settings → Keys** → klik **Generate auth key...**:
+   - Centang **Reusable** *(supaya 1 kunci bisa dipakai untuk banyak STB)*
+   - Centang **Tags** → pilih **`tag:stb`**
+   - Klik **Generate key** lalu salin kunci yang muncul (`tskey-auth-...`).
+   *(Simpan kunci ini untuk diri sendiri, jangan dibagikan ke publik!)*
 
-### 3. Provisioning STB Klien (1 Klik per STB — Tanpa Wajib Kabel LAN!)
-1. Sambungkan laptop teknisi dan STB klien ke **jaringan lokal yang sama** — bebas pakai **Wi-Fi yang sama**, **Hotspot HP teknisi**, ataupun kabel LAN ke router yang sama.
+### Langkah 3 — Pasang Tailscale di STB Klien (1 Klik di Aplikasi!)
+1. Sambungkan laptop kamu dan STB ke **jaringan lokal yang sama** — bebas pakai **Wi-Fi yang sama**, **Hotspot HP teknisi**, atau kabel LAN.
    - Pastikan **ADB TCP port 5555** aktif di STB.
-   - Fitur **1-Klik Tailscale Auto-Start saat Boot** memerlukan STB yang sudah memiliki **Root Magisk** (firmware komunitas seperti RRDroid / ATV Mod / Box Project umumnya sudah pre-rooted Magisk & ADB aktif). Untuk STB non-root, kontrol lokal & aplikasi tetap bisa digunakan.
-2. Buka menu **Setup STB Baru (1-Klik)** → klik **Scan LAN** → klik **Cek Kesiapan STB**.
-3. Isi **Nama Klien**, **Grup**, **Hostname** (mis. `stb-pak-budi`), isi Tag `tag:stb`, lalu tempel **Auth Key**.
-4. Klik **Pasang Tailscale di STB (1-Klik)**. Tunggu ~15 detik sampai IP `100.x.x.x` muncul dan otomatis masuk ke **Daftar STB**.
-5. Cabut STB, pasang di rumah klien — begitu dapat internet, langsung online dan siap dikontrol!
+   - Fitur **1-Klik Tailscale Auto-Start saat Boot** memerlukan STB yang sudah ter-root **Magisk** (firmware custom seperti RRDroid, ATV Mod, Box Project umumnya sudah pre-rooted Magisk & ADB aktif). Untuk STB non-root, kontrol lokal & aplikasi tetap bisa dipakai.
+2. Buka **RR STB Control** → masuk menu **Setup STB Baru (1-Klik)** → klik **Scan LAN** → pilih STB → klik **Cek Kesiapan STB**.
+3. Isi:
+   - **Nama di Daftar Aplikasi:** mis. `Pak Budi - Pati`
+   - **Grup / Lokasi:** mis. `Klien Pati`
+   - **Hostname Tailscale:** mis. `stb-pak-budi`
+   - **Tailscale Tag:** `tag:stb`
+   - **Auth Key:** tempel `tskey-auth-...` tadi
+4. Klik **Pasang Tailscale di STB (1-Klik)**. Tunggu ~15 detik sampai muncul IP `100.x.x.x` — STB otomatis tersimpan ke **Daftar STB**!
+
+### Langkah 4 — Cabut & Kirim ke Klien!
+Sekarang STB bisa dicabut dan dipasang di rumah klien di kota mana pun. Begitu klien menyalakan STB & konek ke Wi-Fi/internet mereka, Tailscale otomatis nyala saat boot dan STB langsung **Online** di **RR STB Control** kamu!
 
 > [!IMPORTANT]
-> **Privasi & Keamanan:** Auth Key yang kamu masukkan di Wizard hanya dipakai sekali di memori (RAM) saat login awal. Kunci **tidak pernah** disimpan ke file config, tidak ditulis ke script boot STB, dan tidak pernah muncul di log.
+> **Privasi & Keamanan:** Auth Key yang kamu tempel di Wizard hanya dipakai sekali di memori (RAM) saat login awal. Kunci **tidak pernah** disimpan ke file config, tidak ditulis ke script boot STB, dan tidak pernah muncul di log.
 
 ---
 

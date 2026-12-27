@@ -930,6 +930,11 @@ class RrStbControlWindow(Adw.ApplicationWindow):
         ht.append(t1)
         ht.append(t2)
         hdr_card.append(ht)
+
+        b_guide = self._make_btn("Panduan Setup Tailscale", "dialog-information-symbolic", primary=True)
+        b_guide.set_valign(Gtk.Align.CENTER)
+        b_guide.connect("clicked", self._on_show_tailscale_guide)
+        hdr_card.append(b_guide)
         root.append(hdr_card)
 
         # Step 1: Target LAN STB + Pre-flight Check
@@ -1176,6 +1181,34 @@ class RrStbControlWindow(Adw.ApplicationWindow):
             self._log(f"ERROR Provisioning: {res.message}")
             self._toast("Setup Tailscale gagal — lihat detail pesan.")
         self.prov_result_lbl.set_visible(True)
+
+    def _on_show_tailscale_guide(self, *_) -> None:
+        guide = (
+            "PANDUAN CEPAT SETUP TAILSCALE (PEMULA & TEKNISI 10+ STB)\n"
+            "══════════════════════════════════════════════════════════════\n\n"
+            "1. BUAT AKUN TAILSCALE GRATIS (CUKUP SEKALI)\n"
+            "   • Buka https://tailscale.com lalu daftar gratis (bisa login Google/GitHub).\n"
+            "   • Di terminal laptop Linux, jalankan: sudo tailscale up\n"
+            "   • Buka link login yang muncul lalu klik Connect.\n\n"
+            "2. BUAT AUTH KEY PERMANEN (1 KUNCI UNTUK BANYAK STB)\n"
+            "   • Buka https://login.tailscale.com/admin/acls\n"
+            "   • Tambahkan di Access Controls (ACL) agar STB tidak pernah expired:\n"
+            '       "tagOwners": { "tag:stb": ["autogroup:admin"] }\n'
+            "   • Masuk ke Settings -> Keys -> Generate auth key:\n"
+            "     - Centang Reusable\n"
+            "     - Centang Tags -> pilih tag:stb\n"
+            "     - Salin kunci (tskey-auth-...)\n\n"
+            "3. PASANG DI STB (1 KLIK — TANPA WAJIB KABEL LAN)\n"
+            "   • Sambungkan laptop & STB ke Wi-Fi / Hotspot HP / LAN yang sama.\n"
+            "   • Klik 'Scan LAN' -> pilih STB -> klik 'Cek Kesiapan STB'.\n"
+            "   • Isi Nama Klien, Grup, Hostname, Tag (tag:stb), dan tempel Auth Key.\n"
+            "   • Klik 'Pasang Tailscale di STB (1-Klik)'.\n\n"
+            "4. SELESAI!\n"
+            "   • Binary Tailscale di-cache otomatis (STB ke-2 s/d ke-50 cuma ~5 detik).\n"
+            "   • Tidak menyentuh partisi /system (100% aman dari bootloop).\n"
+            "   • Auth Key hanya dipakai sekali di RAM & tidak pernah disimpan ke disk.\n"
+        )
+        self._show_text_dialog("Panduan Setup Tailscale — RR STB Control", guide)
 
     def _on_prov_remove_ts(self, *_) -> None:
         ip = self.prov_ip_entry.get_text().strip()
