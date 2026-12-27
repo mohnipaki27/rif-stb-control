@@ -90,14 +90,16 @@ $portableZip = Join-Path $ReleaseOut "RR-STB-Control-v$Version-Windows-Portable.
 Compress-Archive -Path (Join-Path $RepoRoot "dist\RR-STB-Control\*") -DestinationPath $portableZip -Force
 Write-Host "Created: $portableZip" -ForegroundColor Green
 
-$iscc = Get-Command "ISCC.exe" -ErrorAction SilentlyContinue
-if (-not $iscc) {
-    $cand = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
-    if (Test-Path $cand) { $iscc = Get-Item $cand }
+$isccCmd = Get-Command "ISCC.exe" -ErrorAction SilentlyContinue
+$isccPath = $null
+if ($isccCmd) {
+    $isccPath = $isccCmd.Source
+} elseif (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe") {
+    $isccPath = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
 }
-if (-not $iscc) { throw "Inno Setup 6 (ISCC.exe) not found!" }
+if (-not $isccPath) { throw "Inno Setup 6 (ISCC.exe) not found!" }
 
-& $iscc.FullName (Join-Path $RepoRoot "packaging\windows\installer.iss")
+& $isccPath (Join-Path $RepoRoot "packaging\windows\installer.iss")
 if ($LASTEXITCODE -ne 0) { throw "Inno Setup compilation failed!" }
 
 Get-ChildItem $ReleaseOut | Format-Table Name, @{Label="SizeMB";Expression={[math]::Round($_.Length/1MB, 2)}}
