@@ -15,13 +15,17 @@
 [![Release](https://img.shields.io/github/v/release/mohnipaki27/rr-stb-control?style=for-the-badge&color=f59e0b)](https://github.com/mohnipaki27/rr-stb-control/releases/latest)
 [![License](https://img.shields.io/badge/License-MIT-64748b?style=for-the-badge)](LICENSE)
 
-[⚡ Instalasi](#-instalasi-cepat) •
+[🪟 Download Windows (.exe)](https://github.com/mohnipaki27/rr-stb-control/releases/latest) •
+[🐧 Install Linux](#-instalasi-cepat) •
 [✨ Fitur](#-fitur-utama) •
-[🧭 Alur Kerja](#-alur-instalasi--setup) •
 [🌐 Setup Tailscale](#-panduan-setup-tailscale-dari-nol-simpel-untuk-pemula--teknisi-10-stb) •
-[🛠️ Troubleshooting](#️-catatan-lapangan--troubleshooting)
+[🔒 Verifikasi Keamanan](#-keamanan--verifikasi-keaslian-file-exe)
 
 </div>
+
+> [!IMPORTANT]
+> **🎉 Baru di v6.0 — Versi Windows (`.exe`) Resmi Tersedia!**
+> Pengguna **Windows 10 / 11 (64-bit)** sekarang tidak perlu WSL2 lagi — cukup unduh installer modern **`RR-STB-Control-v6.0.0-Windows-Setup.exe`** di halaman **[GitHub Releases](https://github.com/mohnipaki27/rr-stb-control/releases/latest)** (sudah termasuk `adb.exe` & `scrcpy.exe`, tinggal *Next → Install → Finish*).
 
 ---
 
@@ -177,6 +181,23 @@ Sekarang STB bisa dicabut dan dipasang di rumah klien di kota mana pun. Begitu k
 
 > [!IMPORTANT]
 > **Privasi & Keamanan:** Auth Key yang kamu tempel di Wizard hanya dipakai sekali di memori (RAM) saat login awal. Kunci **tidak pernah** disimpan ke file config, tidak ditulis ke script boot STB, dan tidak pernah muncul di log.
+
+---
+
+## 🔒 Keamanan & Verifikasi Keaslian File `.exe`
+
+Semua rilis Windows (`.exe` dan `.zip`) di repo ini dibangun **100% otomatis dari source code terbuka** oleh server **GitHub Actions** (bukan di-compile manual di komputer pribadi) dan dilengkapi:
+- **GitHub Build Provenance Attestation** (bukti kriptografi resmi dari GitHub bahwa file berasal langsung dari commit di repo ini).
+- **`SHA256SUMS.txt`** pada setiap rilis untuk verifikasi integritas file.
+
+Cara cek hash di PowerShell Windows sebelum menjalankan installer:
+```powershell
+Get-FileHash RR-STB-Control-v6.0.0-Windows-Setup.exe -Algorithm SHA256
+```
+Cocokkan hasilnya dengan isi file `SHA256SUMS.txt` di halaman Release.
+
+> [!NOTE]
+> **Tentang Pop-up Windows SmartScreen:** Karena proyek ini *open-source* gratis dan belum memakai sertifikat Code Signing komersial berbayar, Windows SmartScreen mungkin menampilkan *"Windows protected your PC"* pada rilis baru. Cukup klik **More info → Run anyway** (atau kamu selalu bisa mem-build `.exe`-nya sendiri dari source code ini dengan menjalankan `.\packaging\windows\build_windows.ps1`).
 
 ---
 

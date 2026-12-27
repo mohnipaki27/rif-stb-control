@@ -8,6 +8,8 @@ on:
 
 permissions:
   contents: write
+  id-token: write
+  attestations: write
 
 jobs:
   build-windows:
@@ -27,6 +29,13 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: .\packaging\windows\build_windows.ps1
 
+      - name: Generate GitHub Build Provenance Attestation
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            release_out/*.exe
+            release_out/*.zip
+
       - name: Upload Build Artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -37,14 +46,15 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          name: "RR STB Control ${{ github.ref_name }} (Linux & Windows .exe)"
+          name: "RR STB Control ${{ github.ref_name }} (Windows .exe & Linux)"
           body: |
-            ## 🚀 RR STB Control ${{ github.ref_name }}
+            ## 🚀 RR STB Control ${{ github.ref_name }} — Windows (.exe) & Linux
             *Developed by **Ruang Rifai***
 
-            ### 🪟 Windows (10 / 11 64-bit) — Langsung Pakai!
-            Unduh **`RR-STB-Control-v6.0.0-Windows-Setup.exe`** di bawah (sudah **include `adb.exe` & `scrcpy.exe`** di dalamnya — tinggal klik Next → Finish!).
-            Tersedia juga versi **`Portable.zip`** tanpa install.
+            ### 🪟 Windows 10 / 11 (64-bit) — Langsung Pakai!
+            - **`RR-STB-Control-v6.0.0-Windows-Setup.exe`** — Installer modern (sudah **include `adb.exe` & `scrcpy.exe`** di dalamnya — tinggal klik Next → Install → Finish!).
+            - **`RR-STB-Control-v6.0.0-Windows-Portable.zip`** — Versi portable tanpa install.
+            - **`SHA256SUMS.txt`** — Checksum SHA-256 resmi untuk verifikasi keaslian file.
 
             ### 🐧 Linux (Arch/CachyOS, Ubuntu/Debian/Mint, Fedora, openSUSE)
             ```bash
@@ -53,6 +63,13 @@ jobs:
             ./install.sh
             ```
 
+            ### 🔒 Keamanan & Transparansi Build
+            - File `.exe` dan `.zip` ini dibangun **100% otomatis dari source code publik** oleh server GitHub Actions (bukan di-compile di komputer pribadi) dan dilengkapi **GitHub Build Provenance Attestation** serta **`SHA256SUMS.txt`**.
+            - Jika Windows SmartScreen muncul saat pertama kali menjalankan `.exe` (*karena proyek open-source indie belum memakai sertifikat komersial berbayar*), klik **More info → Run anyway** — atau verifikasi hash-nya dulu di PowerShell:
+              ```powershell
+              Get-FileHash RR-STB-Control-v6.0.0-Windows-Setup.exe -Algorithm SHA256
+              ```
+
             ### ✨ Sorotan Fitur
             - **Multi-STB Armada (10–100+ STB):** Import 1-Klik Tailscale, Scan LAN/Wi-Fi, Cek Status Paralel, & Aksi Massal (**Batch Install APK**, Batch Kirim File, Batch Bersihkan RAM, Batch Reboot).
             - **1-Klik Setup Tailscale & Magisk di STB:** Cache binary lokal, 0 sentuh `/system` (anti-bootloop), Auth Key tidak pernah disimpan ke disk.
@@ -60,3 +77,4 @@ jobs:
           files: |
             release_out/*.exe
             release_out/*.zip
+            release_out/SHA256SUMS.txt

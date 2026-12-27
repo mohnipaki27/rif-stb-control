@@ -102,5 +102,16 @@ if (-not $isccPath) { throw "Inno Setup 6 (ISCC.exe) not found!" }
 & $isccPath (Join-Path $RepoRoot "packaging\windows\installer.iss")
 if ($LASTEXITCODE -ne 0) { throw "Inno Setup compilation failed!" }
 
+# Generate SHA256SUMS.txt for community integrity verification
+$sumFile = Join-Path $ReleaseOut "SHA256SUMS.txt"
+$lines = @()
+foreach ($f in (Get-ChildItem $ReleaseOut -File | Sort-Object Name)) {
+    $hash = (Get-FileHash -Path $f.FullName -Algorithm SHA256).Hash.ToLower()
+    $lines += "$hash  $($f.Name)"
+}
+[System.IO.File]::WriteAllText($sumFile, ($lines -join "`n") + "`n", [System.Text.UTF8Encoding]::new($false))
+Write-Host "Generated SHA256SUMS.txt:" -ForegroundColor Cyan
+Get-Content $sumFile
+
 Get-ChildItem $ReleaseOut | Format-Table Name, @{Label="SizeMB";Expression={[math]::Round($_.Length/1MB, 2)}}
 Write-Host "=== BUILD COMPLETED 100% CLEAN ===" -ForegroundColor Green
