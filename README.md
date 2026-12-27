@@ -1,59 +1,56 @@
+<div align="center">
+
+<img src="assets/rr-stb-control-256.png" alt="RR STB Control" width="104" height="104" />
+
 # RR STB Control
 
-**Universal Multi-STB Android TV Fleet & Remote Control Center untuk Linux**
-*Developed by Ruang Rifai*
+**Aplikasi desktop Linux native untuk kontrol & manajemen banyak STB Android TV — lewat LAN maupun lintas kota pakai Tailscale.**
 
-Aplikasi desktop native Linux (**Python 3 + GTK 4 + Libadwaita + PyCairo**) untuk mengelola dan me-remote **1 hingga 100+ STB Android TV** (B860H V1/V2/V5, HG680P, Akari, MXQ, Mi Box, dll.) baik melalui **LAN lokal** maupun **lintas jaringan / antar kota via Tailscale**.
+*Developed by **Ruang Rifai***
 
-Dirancang khusus untuk **pengguna rumahan maupun teknisi STB** dengan prinsip:
-- **0% Background Loop** — default *On-Demand*, STB tidak pernah di-ping terus-menerus di latar belakang sehingga CPU STB tetap dingin.
-- **1-Klik Setup Tailscale di STB** — tanpa menyentuh partisi `/system` (**anti-bootloop**).
-- **Siap Kelola 10–100+ STB Klien** — cek status paralel, import 1-klik dari Tailscale, scan LAN, dan **Batch Install APK ke banyak STB sekaligus**.
+[![Platform](https://img.shields.io/badge/Platform-Linux-0ea5e9?style=for-the-badge&logo=linux&logoColor=white)](#-instalasi-cepat)
+[![UI](https://img.shields.io/badge/UI-GTK4_%2B_Libadwaita-2563eb?style=for-the-badge&logo=gnome&logoColor=white)](#️-tech-stack--arsitektur)
+[![Python](https://img.shields.io/badge/Python-3.10+-10b981?style=for-the-badge&logo=python&logoColor=white)](#️-tech-stack--arsitektur)
+[![Tailscale](https://img.shields.io/badge/Remote-Tailscale_P2P-14b8a6?style=for-the-badge&logo=tailscale&logoColor=white)](#-setup-teknisi-10-stb-lintas-kota)
+[![License](https://img.shields.io/badge/License-MIT-64748b?style=for-the-badge)](LICENSE)
 
----
+[⚡ Instalasi](#-instalasi-cepat) •
+[✨ Fitur](#-fitur-utama) •
+[🧭 Alur Kerja](#-alur-instalasi--setup) •
+[🌐 Setup Teknisi](#-setup-teknisi-10-stb-lintas-kota) •
+[🛠️ Troubleshooting](#️-catatan-lapangan--troubleshooting)
 
-## Fitur Utama
-
-### 1. Armada Multi-STB (Fleet Overview)
-- Kelola puluhan STB dengan **Nama Klien**, **Grup / Lokasi**, **IP Tailscale**, **IP LAN**, dan **Catatan**.
-- **Import 1-Klik dari Tailscale** (`tailscale status --json`) — langsung tambahkan seluruh STB di akun Tailscale kamu.
-- **Scan Jaringan LAN** — pindai otomatis semua STB di subnet lokal dengan port ADB `5555` aktif.
-- **Cek Semua STB Paralel** — pantau Online/Offline, Ping, dan aplikasi yang sedang dibuka di TV secara serentak.
-- **Aksi Massal (Batch Actions)** — centang 10+ STB lalu jalankan:
-  - **Batch Install / Update APK** (1 file APK langsung ditanam ke semua STB terpilih)
-  - **Batch Kirim File**
-  - **Batch Bersihkan RAM**
-  - **Batch Reboot**
-- **Backup & Restore Daftar STB (JSON)** tanpa menyertakan kunci rahasia.
-
-### 2. Setup STB Baru — 1-Klik Tailscale & Magisk Wizard
-Sebelum mengirim STB ke rumah klien di luar kota:
-1. Sambungkan STB di Wi-Fi/LAN lokal yang sama dengan laptop teknisi.
-2. Buka menu **Setup STB Baru (1-Klik)** → klik **Scan LAN** → klik **Cek Kesiapan STB**.
-3. Isi Nama Klien, Hostname Tailscale, (opsional) Tag `tag:stb`, dan tempel **Tailscale Reusable Auth Key** kamu.
-4. Klik **Pasang Tailscale di STB (1-Klik)**. Aplikasi otomatis:
-   - Mendeteksi arsitektur CPU (`armeabi-v7a` / `arm64-v8a`) & mengunduh binary statis resmi Tailscale **cukup 1 kali saja** (di-cache di `~/.cache/rr-stb-control/` agar STB ke-2 sampai ke-50 selesai dalam hitungan detik).
-   - Memperbaiki helper `/data/adb/magisk/` bila diperlukan dan memasang script auto-start di `/data/adb/service.d/tailscale.sh` (**0 sentuh `/system`**, 100% aman dari bootloop).
-   - Menjaga port ADB TCP `5555` tetap aktif setelah reboot.
-   - Mendaftarkan STB ke Tailscale dan langsung memasukkannya ke Daftar STB aplikasi.
-
-> **Keamanan Auth Key:** Tailscale Auth Key hanya digunakan sekali di memori (RAM) saat login awal. Kunci **tidak pernah disimpan ke file config, script boot STB, maupun log**.
-
-### 3. Kontrol STB Lengkap & Adaptif (Android 7 – Android 14+)
-- **Dashboard Modern 60 FPS:** Hero animasi gelombang sinyal, indikator equalizer live aplikasi yang sedang terbuka di TV, serta 3 *Studio Gauge* (Suhu CPU, Memori RAM, Storage `/data`).
-- **Scrcpy Adaptif:**
-  - Otomatis memilih **VP8 Google** pada STB Amlogic Android 9 (anti layar hitam) dan **H.264** pada STB modern.
-  - Opsi **Teruskan Audio TV** otomatis aktif hanya pada STB **Android 11+ (SDK ≥ 30)** dan otomatis nonaktif di Android 9/10.
-- **Terminal STB Interaktif:** Mendukung otomatis emulator terminal yang terpasang (`kitty`, `alacritty`, `konsole`, `gnome-terminal`, `xfce4-terminal`, `xterm`) dengan auto-root Magisk (`su`) atau fallback user shell.
-- **Aplikasi Terinstall:** Pisahkan **Aplikasi Biasa** vs **Aplikasi Sistem**, tampilkan versi (`vX.Y.Z`), Buka, Paksa Berhenti, Hapus Cache, dan **Hapus Aplikasi** khusus pihak ketiga dengan dialog konfirmasi (aplikasi sistem dilindungi).
-- **Silent Install & Update APK:** Otomatis menanam/memperbarui `.apk` via root (`pm install -r -d -g`) tanpa klik di TV, atau otomatis fallback ke `adb install -r -g` pada STB non-root.
-- **Remote TV, Ketik Teks, Buka Link URL, File Explorer, Log Tailscale & Magisk.**
+</div>
 
 ---
 
-## Instalasi 1-Klik (Semua Distro Linux)
+## 💡 Kenapa Bikin Ini?
 
-Script `./install.sh` otomatis mendeteksi distro Linux kamu (**Arch / CachyOS / Manjaro**, **Ubuntu / Debian / Mint / Pop!_OS**, **Fedora / Nobara**, **openSUSE**) dan mengunduh seluruh dependensi (`GTK 4`, `Libadwaita`, `PyGObject`, `PyCairo`, `ADB`, `Scrcpy`, `Tailscale`, dan terminal) sampai langsung siap pakai.
+Awalnya capek harus bolak-balik buka terminal buat ngetik perintah `adb`, atur encoder `scrcpy` biar nggak layar hitam di chipset Amlogic, dan pasang Tailscale manual satu-satu tiap kali kirim STB ke klien di luar kota.
+
+Jadinya dibikin **RR STB Control** — aplikasi desktop **native Linux** (bukan Electron yang rakus RAM) supaya satu laptop bisa pegang **1 sampai 100+ STB Android TV** (B860H V1/V2/V5, HG680P, Akari, MXQ, Mi Box, dll.) dengan gampang, rapi, dan tetap ringan di STB.
+
+> [!NOTE]
+> **Prinsip On-Demand (0% Background Loop):** Secara default aplikasi **tidak pernah** nge-ping STB diam-diam di latar belakang. STB hanya dihubungi saat aplikasi dibuka, saat kamu klik *Perbarui*, atau saat menjalankan perintah — jadi CPU STB nggak pernah terbebani.
+
+---
+
+## ✨ Fitur Utama
+
+| Kategori | Yang Bisa Dilakukan |
+| :--- | :--- |
+| 🌐 **Armada Multi-STB (10–100+)** | Simpan banyak STB lengkap dengan nama klien, grup/lokasi, IP Tailscale, IP LAN, dan catatan. Ada **Import 1-Klik dari Tailscale** (`tailscale status`), **Scan LAN** port `5555`, **Cek Semua STB secara paralel**, serta **Backup / Restore JSON**. |
+| ⚡ **Aksi Massal (Batch)** | Centang puluhan STB sekaligus lalu kirim **Batch Install / Update APK** (1 file APK langsung ditanam ke semua STB terpilih), **Batch Kirim File**, **Batch Bersihkan RAM**, atau **Batch Reboot**. |
+| 🚀 **Setup STB Baru (1-Klik)** | Pasang daemon Tailscale + auto-start Magisk di STB klien langsung dari UI. Binary Tailscale (`arm` / `arm64`) di-cache lokal — jadi setup 20 STB cukup unduh sekali. **0 sentuh partisi `/system` (anti-bootloop).** |
+| 🖥️ **Dashboard & Scrcpy Adaptif** | Pantau aplikasi yang sedang tampil di TV, suhu CPU, RAM, storage, dan uptime. Scrcpy otomatis memilih **VP8** di Amlogic Android 9 (anti layar hitam) atau **H.264** di STB modern. Opsi **Audio Scrcpy** otomatis aktif hanya di Android 11+. |
+| 📦 **Aplikasi & Silent APK** | Daftar aplikasi terpisah antara **Aplikasi Biasa** vs **Aplikasi Sistem** lengkap dengan versi (`vX.Y.Z`). Bisa buka, stop, bersihkan cache, dan hapus khusus aplikasi pihak ketiga (aplikasi sistem dikunci aman). Install/update APK otomatis tanpa klik di TV lewat root (`pm install -r -d -g`), atau otomatis fallback ke `adb install` untuk STB non-root. |
+| 🎮 **Remote, Terminal & File** | D-Pad TV, volume, media, ketik teks langsung ke kolom pencarian TV, kirim link YouTube/URL ke TV, File Explorer (upload/download/hapus), Log Tailscale & Magisk, serta Terminal interaktif otomatis pakai terminal yang ada (`kitty`, `alacritty`, `konsole`, `gnome-terminal`, `xfce4-terminal`, `xterm`). |
+
+---
+
+## ⚡ Instalasi Cepat
+
+Cukup clone lalu jalankan `./install.sh`. Script otomatis mendeteksi distro Linux kamu (**Arch / CachyOS / Manjaro**, **Ubuntu / Debian / Mint / Pop!_OS**, **Fedora / Nobara**, **openSUSE**) dan memasang semua dependensi yang belum ada (`GTK 4`, `Libadwaita`, `PyGObject`, `PyCairo`, `ADB`, `Scrcpy`, `Tailscale`, dan terminal).
 
 ```bash
 git clone https://github.com/mohnipaki27/rr-stb-control.git
@@ -62,73 +59,122 @@ chmod +x install.sh
 ./install.sh
 ```
 
-Setelah selesai, buka **RR STB Control** dari menu aplikasi Linux kamu, atau jalankan:
+Setelah selesai, buka **RR STB Control** dari menu aplikasi Linux kamu, atau ketik di terminal:
+
 ```bash
 rr-stb-control
 ```
 
-Untuk pengguna **Arch Linux / CachyOS**, tersedia juga [packaging/arch/PKGBUILD](packaging/arch/PKGBUILD):
+<details>
+<summary><b>📦 Pengguna Arch Linux / CachyOS (via PKGBUILD)</b></summary>
+
 ```bash
-cd packaging/arch && makepkg -si
+cd packaging/arch
+makepkg -si
 ```
 
-Untuk menghapus aplikasi:
+</details>
+
+<details>
+<summary><b>🗑️ Cara Uninstall</b></summary>
+
 ```bash
 ./uninstall.sh
+```
+*(Installer akan menanyakan apakah daftar STB kamu di `~/.config/rr-stb-control` mau dipertahankan atau ikut dihapus).*
+
+</details>
+
+---
+
+## 🧭 Alur Instalasi & Setup
+
+```mermaid
+flowchart LR
+    A["1. ./install.sh<br/>Auto-install dependensi"] --> B["2. Buka RR STB Control<br/>Halaman Daftar STB"]
+    B --> C{"Pakai di mana?"}
+    C -- "1 Rumah / LAN Lokal" --> D["Klik Scan LAN<br/>Langsung kontrol STB"]
+    C -- "Lintas Kota / Klien" --> E["Setup STB Baru 1-Klik<br/>Pasang Tailscale + Magisk"]
+    E --> F["STB Otomatis Masuk Fleet<br/>Siap Remote Dari Mana Saja"]
 ```
 
 ---
 
-## Panduan Setup untuk Teknisi STB (Lintas Jaringan)
+## 🌐 Setup Teknisi (10+ STB Lintas Kota)
 
-### Langkah 1 — Persiapan di Laptop Teknisi
-1. Jalankan `./install.sh` (Tailscale otomatis terpasang).
-2. Login akun Tailscale di laptop kamu:
-   ```bash
-   sudo tailscale up
-   ```
+Kalau kamu teknisi atau punya banyak STB di lokasi berbeda, ikuti alur singkat ini:
 
-### Langkah 2 — Buat Reusable Auth Key Permanen (Pro Tip untuk 10+ STB!)
-Agar kamu tidak perlu klik *"Disable key expiry"* satu-persatu untuk puluhan STB klien:
-1. Buka **Tailscale Admin Console** → **Access Controls (ACL)**, tambahkan tag owner:
+### 1. Login Tailscale di Laptop
+Setelah `./install.sh` selesai, hubungkan laptop kamu ke akun Tailscale:
+```bash
+sudo tailscale up
+```
+
+### 2. Bikin Auth Key Permanen (Supaya Nggak Perlu Matikan Expiry Satu-Satu!)
+
+> [!TIP]
+> Di Tailscale, perangkat yang didaftarkan memakai **Tag** (misal `tag:stb`) otomatis **tidak punya batas kadaluarsa kunci (Key Expiry mati permanen)**. Kamu nggak perlu klik *Disable key expiry* manual buat 20 STB klien.
+
+1. Masuk ke **Tailscale Admin Console** → **Access Controls (ACL)**, tambahkan `tagOwners`:
    ```json
    "tagOwners": {
      "tag:stb": ["autogroup:admin"]
    }
    ```
-2. Buka **Settings → Keys → Generate auth key**:
+2. Masuk ke **Settings → Keys → Generate auth key**:
    - Centang **Reusable**
-   - Centang **Tags** → pilih `tag:stb` *(perangkat ber-tag otomatis bebas key expiry permanen!)*
-3. Salin Auth Key (`tskey-auth-...`) tersebut — simpan di password manager pribadi, **jangan pernah dibagikan ke publik**.
+   - Centang **Tags** → pilih `tag:stb`
+3. Simpan Auth Key (`tskey-auth-...`) di tempat aman milikmu sendiri.
 
-### Langkah 3 — Persiapan di STB
-- Pastikan **USB Debugging / ADB over TCP (port 5555)** aktif di STB (pada firmware custom seperti RRDroid / Android TV modded biasanya sudah aktif otomatis).
-- Untuk fitur **1-Klik Tailscale Auto-Start saat Boot**, STB harus sudah ter-root **Magisk**.
-- Untuk penggunaan di jaringan lokal (LAN/Wi-Fi yang sama) **tanpa Tailscale**, STB non-root pun tetap langsung bisa dikontrol!
+### 3. Provisioning STB Klien (1 Klik per STB)
+1. Colok STB klien di Wi-Fi/LAN lokal yang sama dengan laptop kamu *(pastikan ADB TCP 5555 aktif; untuk auto-start Tailscale saat boot diperlukan Root Magisk)*.
+2. Buka menu **Setup STB Baru (1-Klik)** → klik **Scan LAN** → klik **Cek Kesiapan STB**.
+3. Isi **Nama Klien**, **Grup**, **Hostname** (mis. `stb-pak-budi`), isi Tag `tag:stb`, lalu tempel **Auth Key**.
+4. Klik **Pasang Tailscale di STB (1-Klik)**. Tunggu ~15 detik sampai IP `100.x.x.x` muncul dan otomatis masuk ke **Daftar STB**.
+5. Cabut STB, pasang di rumah klien — begitu dapat internet, langsung online dan siap dikontrol!
+
+> [!IMPORTANT]
+> **Privasi & Keamanan:** Auth Key yang kamu masukkan di Wizard hanya dipakai sekali di memori (RAM) saat login awal. Kunci **tidak pernah** disimpan ke file config, tidak ditulis ke script boot STB, dan tidak pernah muncul di log.
 
 ---
 
-## Troubleshooting
+## 🛠️ Catatan Lapangan & Troubleshooting
 
-- **Layar Scrcpy / Screenshot hitam saat memutar YouTube / MeeTube / IPTV di STB Amlogic (B860H / HG680P):**
-  Ini adalah perilaku *hardware video overlay* Amlogic (`/dev/amvideo`) di Android 9. Klik tombol **Ke Home TV** pada Dashboard untuk menampilkan antarmuka menu STB di Scrcpy.
-- **Audio Scrcpy tidak muncul:**
-  Fitur audio forwarding Scrcpy secara native membutuhkan **Android 11 atau lebih baru**. Pada STB Android 9/10, RR STB Control otomatis menonaktifkan audio agar sesi Scrcpy tetap lancar.
-- **Sebelum Push / Kontribusi ke GitHub:**
-  Jalankan audit privasi otomatis untuk memastikan tidak ada kunci/IP pribadi terbawa:
+- **Layar Scrcpy / Screenshot hitam saat nonton YouTube / MeeTube / IPTV di STB Amlogic (B860H / HG680P):**
+  Normal di Android 9 Amlogic karena video diputar langsung lewat hardware overlay `/dev/amvideo`. Klik tombol **Ke Home TV** di Dashboard untuk memunculkan menu/UI STB di Scrcpy.
+- **Kenapa Audio Scrcpy tidak jalan di STB Android 9 / 10?**
+  Fitur audio forwarding native di Scrcpy memang butuh **Android 11 (SDK 30) ke atas**. RR STB Control mendeteksi versi Android otomatis dan menonaktifkan audio pada Android ≤ 10 supaya Scrcpy tetap lancar.
+- **STB belum di-root, apakah tetap bisa dipakai?**
+  Bisa! Untuk koneksi LAN (atau STB yang pakai aplikasi Tailscale Android biasa), fitur Dashboard, Scrcpy, Remote TV, File Explorer, dan Install APK tetap berjalan dengan fallback non-root. Root Magisk hanya dibutuhkan untuk *silent install via `pm`* dan *daemon Tailscale auto-start latar belakang*.
+- **Mau kontribusi / PR ke repo ini?**
+  Selalu jalankan audit privasi sebelum push untuk memastikan tidak ada IP atau kunci pribadi ikut masuk:
   ```bash
   ./scripts/audit_privacy.sh
   ```
 
 ---
 
-## Tech Stack & Roadmap
-- **Core (`rr_stb_control/core/`):** Python 3 murni (*OS-agnostic* — disiapkan agar siap di-porting ke Windows).
-- **Linux UI (`rr_stb_control/ui/`):** GTK 4 + Libadwaita + PyCairo + GTK4 CSS.
-- **Fase Berikutnya:** Porting versi **Windows (`.exe` Installer)** menggunakan engine `core/` yang sama.
+## 🏗️ Tech Stack & Arsitektur
+
+Folder `core/` sengaja dipisah bersih dari UI Linux supaya kode intinya bisa dipakai ulang saat porting ke Windows nanti.
+
+| Bagian | Stack | Lokasi |
+| :--- | :--- | :--- |
+| **Core Engine (OS-Agnostic)** | Python 3 (ADB, Fleet, Provisioner, Config) | [`rr_stb_control/core/`](rr_stb_control/core/) |
+| **Linux Desktop UI** | GTK 4 + Libadwaita + PyCairo + GTK4 CSS | [`rr_stb_control/ui/`](rr_stb_control/ui/) |
+| **Interactive Shell** | Bash + Android `mksh` PTY | [`rr_stb_control/scripts/stb-shell.sh`](rr_stb_control/scripts/stb-shell.sh) |
+| **Installer & Packaging** | Universal Bash Installer + Arch `PKGBUILD` | [`install.sh`](install.sh), [`packaging/arch/PKGBUILD`](packaging/arch/PKGBUILD) |
+
+### 🗺️ Roadmap
+- [x] **v5.0 — Linux Native Edition:** Multi-STB Fleet, Batch Install APK, 1-Klik Tailscale & Magisk Wizard, Universal Linux Installer.
+- [ ] **v6.0 — Windows Edition (`.exe`):** Porting UI Windows menggunakan `core/` yang sama + bundle `adb.exe` & `scrcpy.exe`.
 
 ---
 
-## Lisensi
-Dirilis di bawah lisensi **MIT** — bebas digunakan, dimodifikasi, dan dibagikan ke komunitas.
-**Developed by Ruang Rifai**
+## 📄 Lisensi
+
+Dirilis di bawah lisensi **[MIT](LICENSE)** — bebas dipakai, dimodifikasi, dan dibagikan kembali.
+
+<div align="center">
+<sub>Built with care for the STB & Linux community • <b>Developed by Ruang Rifai</b></sub>
+</div>
