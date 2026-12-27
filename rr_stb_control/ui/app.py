@@ -72,7 +72,7 @@ class RrStbControlWindow(Adw.ApplicationWindow):
     def __init__(self, app: Adw.Application) -> None:
         super().__init__(application=app, title=__app_name__)
         self.set_default_size(1220, 790)
-        self.set_size_request(920, 640)
+        self.set_size_request(760, 560)
 
         self.cfg = AppConfig.load()
         self.fleet = FleetStore.load()
@@ -373,34 +373,42 @@ class RrStbControlWindow(Adw.ApplicationWindow):
         root.set_margin_start(22)
         root.set_margin_end(22)
 
-        # Header Row
-        hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
-        hdr.append(self._make_icon_badge("network-workgroup-symbolic", "ico-sky"))
+        # Header Row (responsive: title on top, action buttons neatly below so half-screen tiling never clips)
+        hdr = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        hdr_top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        hdr_top.append(self._make_icon_badge("network-workgroup-symbolic", "ico-sky"))
         ht = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
         ht.set_hexpand(True)
         t1 = Gtk.Label(label="Daftar Armada STB (Multi-STB)", xalign=0)
         t1.add_css_class("page-title")
         self.fleet_summary_lbl = Gtk.Label(
-            label="Kelola 1 hingga 100+ STB lintas jaringan (Tailscale / LAN) serta jalankan aksi massal dalam sekali klik.",
+            label="Kelola 1 hingga 100+ STB lintas jaringan (Tailscale / Wi-Fi / LAN) serta jalankan aksi massal dalam sekali klik.",
             xalign=0,
+            wrap=True,
         )
         self.fleet_summary_lbl.add_css_class("page-subtitle")
         ht.append(t1)
         ht.append(self.fleet_summary_lbl)
-        hdr.append(ht)
+        hdr_top.append(ht)
+        hdr.append(hdr_top)
 
+        hdr_acts = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         b_ts = self._make_btn("Import Tailscale", "network-vpn-symbolic", emerald=True)
         b_ts.connect("clicked", self._on_import_tailscale)
-        b_lan = self._make_btn("Scan LAN", "network-wireless-symbolic")
+        b_lan = self._make_btn("Scan LAN / Wi-Fi", "network-wireless-symbolic")
         b_lan.connect("clicked", self._on_scan_lan_for_fleet)
         b_add = self._make_btn("Tambah STB", "list-add-symbolic", primary=True)
         b_add.connect("clicked", lambda *_: self._open_device_editor(None))
-        for b in (b_ts, b_lan, b_add):
-            hdr.append(b)
+        b_probe_all = self._make_btn("Cek Semua STB", "view-refresh-symbolic")
+        b_probe_all.set_tooltip_text("Periksa status seluruh STB secara paralel (On-Demand, 0% Loop)")
+        b_probe_all.connect("clicked", self._on_probe_all_fleet)
+        for b in (b_ts, b_lan, b_add, b_probe_all):
+            hdr_acts.append(b)
+        hdr.append(hdr_acts)
         root.append(hdr)
 
-        # Toolbar: Search + Group Filter + Probe All + Backup/Restore
-        tb = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        # Toolbar: Search + Group Filter + Backup/Restore
+        tb = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         tb.add_css_class("surface-card-tight")
 
         self.fleet_search_entry = Gtk.SearchEntry()
@@ -412,11 +420,6 @@ class RrStbControlWindow(Adw.ApplicationWindow):
         self.fleet_group_dropdown = Gtk.DropDown.new_from_strings(["Semua Grup"])
         self.fleet_group_dropdown.connect("notify::selected", self._on_fleet_group_changed)
         tb.append(self.fleet_group_dropdown)
-
-        b_probe_all = self._make_btn("Cek Semua STB", "view-refresh-symbolic", primary=True)
-        b_probe_all.set_tooltip_text("Periksa status seluruh STB secara paralel (On-Demand, 0% Loop)")
-        b_probe_all.connect("clicked", self._on_probe_all_fleet)
-        tb.append(b_probe_all)
 
         b_exp = Gtk.Button(icon_name="document-save-symbolic")
         b_exp.add_css_class("btn-secondary")
@@ -488,13 +491,18 @@ class RrStbControlWindow(Adw.ApplicationWindow):
         self.fleet_listbox.add_css_class("boxed-list")
 
         ph_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        ph_box.set_margin_top(40)
-        ph_box.set_margin_bottom(40)
+        ph_box.set_margin_top(36)
+        ph_box.set_margin_bottom(36)
+        ph_box.set_margin_start(20)
+        ph_box.set_margin_end(20)
         ph_box.set_halign(Gtk.Align.CENTER)
         p1 = Gtk.Label(label="Belum ada STB terdaftar")
         p1.add_css_class("card-title")
         p2 = Gtk.Label(
-            label="Klik 'Import Tailscale' untuk mengimpor STB jarak jauh sekaligus, 'Scan LAN' untuk mencari STB lokal, atau 'Setup STB Baru' untuk memasang Tailscale 1-klik."
+            label="Klik 'Import Tailscale' untuk mengimpor STB jarak jauh sekaligus, 'Scan LAN / Wi-Fi' untuk mencari STB lokal, atau 'Setup STB Baru' untuk memasang Tailscale 1-klik.",
+            wrap=True,
+            justify=Gtk.Justification.CENTER,
+            max_width_chars=54,
         )
         p2.add_css_class("card-muted")
         ph_box.append(p1)
@@ -1473,6 +1481,7 @@ class RrStbControlWindow(Adw.ApplicationWindow):
         t2 = Gtk.Label(
             label="Lihat versi aplikasi, buka, bersihkan cache, atau hapus aplikasi pihak ketiga (aplikasi sistem dilindungi).",
             xalign=0,
+            wrap=True,
         )
         t2.add_css_class("page-subtitle")
         ht.append(t1)

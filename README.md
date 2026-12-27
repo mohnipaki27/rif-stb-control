@@ -76,6 +76,28 @@ makepkg -si
 </details>
 
 <details>
+<summary><b>🪟 Pengguna Windows 11 / Windows 10 (via WSL2 + WSLg)</b></summary>
+
+Sambil menunggu versi native Windows `.exe` (v6.0), pengguna **Windows 11** (atau Windows 10 terbaru dengan **WSLg**) sudah bisa langsung menjalankan RR STB Control lewat **WSL2 Ubuntu**:
+
+1. Buka terminal **WSL2 Ubuntu**, lalu install seperti biasa:
+   ```bash
+   git clone https://github.com/mohnipaki27/rr-stb-control.git
+   cd rr-stb-control
+   ./install.sh
+   ```
+2. Jalankan `rr-stb-control` — jendela GUI (termasuk Scrcpy) otomatis tampil langsung di desktop Windows via WSLg.
+3. **Tips Jaringan WSL2:**
+   - Jika sudah memasang **Tailscale di Windows**, kamu tidak perlu login Tailscale lagi di dalam WSL2 — cukup klik **Tambah STB** dan masukkan IP Tailscale (`100.x.x.x`) atau IP lokal STB (`192.168.1.x`).
+   - Agar tombol **Scan LAN / Wi-Fi** juga bekerja otomatis di Windows 11, tambahkan baris berikut ke `C:\Users\<NamaUser>\.wslconfig` lalu jalankan `wsl --shutdown`:
+     ```ini
+     [wsl2]
+     networkingMode=mirrored
+     ```
+
+</details>
+
+<details>
 <summary><b>🗑️ Cara Uninstall</b></summary>
 
 ```bash
