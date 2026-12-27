@@ -36,6 +36,8 @@ class StbDevice:
     last_sdk: int = 0
     last_abi: str = ""
     last_rooted: bool = False
+    is_locked: bool = False
+    rental_due_date: str = ""  # Optional YYYY-MM-DD for rental/subscription tracking
 
     def preferred_ip(self) -> str:
         if self.connection_mode == "lan":

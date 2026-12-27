@@ -8,7 +8,7 @@ set -euo pipefail
 
 APP_SLUG="rr-stb-control"
 APP_NAME="RR STB Control"
-APP_VER="6.0.0"
+APP_VER="6.1.0"
 SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 INSTALL_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/$APP_SLUG"
 BIN_DIR="$HOME/.local/bin"

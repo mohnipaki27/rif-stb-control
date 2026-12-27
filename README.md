@@ -49,7 +49,8 @@ Jadinya dibikin **RR STB Control** — aplikasi desktop **native Linux** (bukan 
 | 🚀 **Setup STB Baru (1-Klik)** | Pasang daemon Tailscale + auto-start Magisk di STB klien langsung dari UI. Binary Tailscale (`arm` / `arm64`) di-cache lokal — jadi setup 20 STB cukup unduh sekali. **0 sentuh partisi `/system` (anti-bootloop).** |
 | 🖥️ **Dashboard & Scrcpy Adaptif** | Pantau aplikasi yang sedang tampil di TV, suhu CPU, RAM, storage, dan uptime. Scrcpy otomatis memilih **VP8** di Amlogic Android 9 (anti layar hitam) atau **H.264** di STB modern. Opsi **Audio Scrcpy** otomatis aktif hanya di Android 11+. |
 | 📦 **Aplikasi & Silent APK** | Daftar aplikasi terpisah antara **Aplikasi Biasa** vs **Aplikasi Sistem** lengkap dengan versi (`vX.Y.Z`). Bisa buka, stop, bersihkan cache, dan hapus khusus aplikasi pihak ketiga (aplikasi sistem dikunci aman). Install/update APK otomatis tanpa klik di TV lewat root (`pm install -r -d -g`), atau otomatis fallback ke `adb install` untuk STB non-root. |
-| 🎮 **Remote, Terminal & File** | D-Pad TV, volume, media, ketik teks langsung ke kolom pencarian TV, kirim link YouTube/URL ke TV, File Explorer (upload/download/hapus), Log Tailscale & Magisk, serta Terminal interaktif otomatis pakai terminal yang ada (`kitty`, `alacritty`, `konsole`, `gnome-terminal`, `xfce4-terminal`, `xterm`). |
+| 🔒 **Kunci STB & Jadwal (Sewa / Parental)** | **Kunci / Buka Kunci STB** jarak jauh (bekukan app hiburan, tahan reboot, Tailscale & akses admin tetap aktif 100%), **Tanggal Jatuh Tempo Sewa** di Daftar STB, **Timer Hitung Mundur** (15–120+ menit, jalan mandiri di STB walau laptop ditutup), dan **Jadwal Jam Malam Otomatis** (mis. kunci jam `22:00`, buka jam `06:00`). |
+| 🎮 **Remote, Terminal & File** | D-Pad TV, volume, media, ketik teks langsung ke kolom pencarian TV, kirim link YouTube/URL ke TV, File Explorer (upload/download/hapus), Log Tailscale & Magisk, serta Terminal interaktif otomatis pakai terminal yang ada (`kitty`, `alacritty`, `konsole`, `gnome-terminal`, `xfce4-terminal`, `xterm`, Windows Terminal/PowerShell). |
 
 ---
 
@@ -58,7 +59,7 @@ Jadinya dibikin **RR STB Control** — aplikasi desktop **native Linux** (bukan 
 ### 🪟 Windows 10 / 11 (64-bit) — Langsung Pakai (`.exe`)
 Tidak perlu install **Python**, **ADB**, maupun **Scrcpy** — semuanya sudah dibungkus *all-in-one* di dalam installer!
 
-1. Unduh **`RR-STB-Control-v6.0.0-Windows-Setup.exe`** di halaman **[Releases terbaru](https://github.com/mohnipaki27/rr-stb-control/releases/latest)** *(tersedia juga versi `Windows-Portable.zip` tanpa install)*.
+1. Unduh **`RR-STB-Control-v6.1.0-Windows-Setup.exe`** di halaman **[Releases terbaru](https://github.com/mohnipaki27/rr-stb-control/releases/latest)** *(tersedia juga versi `Windows-Portable.zip` tanpa install)*.
 2. Jalankan installer → **Next → Install → Finish**.
 3. **Untuk kontrol di 1 Wi-Fi / LAN yang sama:** langsung pakai, **0 alat tambahan**.
 4. **Untuk remote STB beda Wi-Fi / beda kota:** kamu **wajib install [Tailscale for Windows](https://tailscale.com/download/windows)** lalu login ke akun Tailscale kamu agar laptop Windows bisa terhubung ke IP `100.x.x.x` STB.
@@ -200,7 +201,7 @@ Semua rilis Windows (`.exe` dan `.zip`) di repo ini dibangun **100% otomatis dar
 
 Cara cek hash di PowerShell Windows sebelum menjalankan installer:
 ```powershell
-Get-FileHash RR-STB-Control-v6.0.0-Windows-Setup.exe -Algorithm SHA256
+Get-FileHash RR-STB-Control-v6.1.0-Windows-Setup.exe -Algorithm SHA256
 ```
 Cocokkan hasilnya dengan isi file `SHA256SUMS.txt` di halaman Release.
 

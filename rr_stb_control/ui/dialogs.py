@@ -97,6 +97,10 @@ class DeviceEditorDialog(Adw.Window):
         self.notes_row.set_text(self._device.notes)
         grp.add(self.notes_row)
 
+        self.due_row = Adw.EntryRow(title="Jatuh Tempo Sewa (opsional: YYYY-MM-DD)")
+        self.due_row.set_text(self._device.rental_due_date)
+        grp.add(self.due_row)
+
         page.add(grp)
         tv.set_content(page)
         self.set_content(tv)
@@ -114,6 +118,7 @@ class DeviceEditorDialog(Adw.Window):
         self._device.adb_port = int(self.port_row.get_value())
         self._device.connection_mode = self._mode_keys[self.mode_row.get_selected()]
         self._device.notes = self.notes_row.get_text().strip()
+        self._device.rental_due_date = self.due_row.get_text().strip()
         self._on_save(self._device)
         self.close()
 

@@ -48,6 +48,16 @@ from ..core.adb_engine import (
 )
 from ..core.config import AppConfig, FleetStore, StbDevice
 from ..core.fleet import batch_install_apk, batch_run_action, probe_fleet_parallel
+from ..core.locker import (
+    LockState,
+    cancel_countdown_timer,
+    get_lock_state,
+    lock_stb,
+    set_night_schedule,
+    shutdown_stb,
+    start_countdown_timer,
+    unlock_stb,
+)
 from ..core.provisioner import (
     ProvisionCheck,
     ProvisionResult,
@@ -181,6 +191,7 @@ class RrStbControlWindow(Adw.ApplicationWindow):
         self.page_stack.add_named(self._build_apps_page(), "apps")
         self.page_stack.add_named(self._build_apk_page(), "apk")
         self.page_stack.add_named(self._build_remote_page(), "remote")
+        self.page_stack.add_named(self._build_lock_page(), "lock")
         self.page_stack.add_named(self._build_files_system_page(), "files")
         self.page_stack.add_named(self._build_settings_page(), "settings")
 
@@ -245,6 +256,7 @@ class RrStbControlWindow(Adw.ApplicationWindow):
             ("apps", "Aplikasi Terinstall", "application-x-executable-symbolic"),
             ("apk", "Install / Update APK", "package-x-generic-symbolic"),
             ("remote", "Remote TV", "input-gaming-symbolic"),
+            ("lock", "Kunci & Jadwal", "changes-prevent-symbolic"),
             ("files", "File & Sistem", "folder-symbolic"),
         ]:
             rail.append(self._make_nav_button(key, label, icon_name))
@@ -308,6 +320,7 @@ class RrStbControlWindow(Adw.ApplicationWindow):
             "apps": "Aplikasi Terinstall",
             "apk": "Install & Update APK",
             "remote": "Remote TV",
+            "lock": "Kunci STB & Jadwal (Sewa / Parental)",
             "files": "File & Sistem",
             "settings": "Pengaturan",
         }
@@ -320,6 +333,8 @@ class RrStbControlWindow(Adw.ApplicationWindow):
                 btn.remove_css_class("nav-btn-active")
         if page_key == "apps" and not self._installed_apps and self.status.connected:
             self._load_installed_apps()
+        elif page_key == "lock" and self.status.connected:
+            self._load_lock_state()
 
     def _refresh_device_switcher(self) -> None:
         self._updating_switcher = True
@@ -446,8 +461,9 @@ class RrStbControlWindow(Adw.ApplicationWindow):
 
         for lbl, ico, cb, style in [
             ("Batch Install APK", "package-x-generic-symbolic", self._on_batch_apk, "emerald"),
-            ("Batch Kirim File", "document-send-symbolic", self._on_batch_push_file, "secondary"),
-            ("Batch Bersihkan RAM", "edit-clear-all-symbolic", lambda *_: self._run_batch_action("clear_ram", "Batch Bersihkan RAM"), "secondary"),
+            ("Batch Kunci", "changes-prevent-symbolic", self._on_batch_lock, "danger"),
+            ("Batch Buka Kunci", "changes-allow-symbolic", lambda *_: self._run_batch_action("unlock", "Batch Buka Kunci STB"), "secondary"),
+            ("Batch RAM", "edit-clear-all-symbolic", lambda *_: self._run_batch_action("clear_ram", "Batch Bersihkan RAM"), "secondary"),
             ("Batch Reboot", "system-reboot-symbolic", self._on_batch_reboot, "danger"),
         ]:
             b = self._make_btn(
@@ -601,6 +617,16 @@ class RrStbControlWindow(Adw.ApplicationWindow):
                 mb = Gtk.Label(label=f"{dev.last_model} • {dev.last_android or 'Android'}")
                 mb.add_css_class("version-pill")
                 line1.append(mb)
+
+            if dev.is_locked:
+                lb = Gtk.Label(label="TERKUNCI")
+                lb.add_css_class("badge-offline")
+                line1.append(lb)
+
+            if dev.rental_due_date:
+                db = Gtk.Label(label=f"Tempo: {dev.rental_due_date}")
+                db.add_css_class("badge-amber")
+                line1.append(db)
 
             if st:
                 if st.connected:
@@ -845,6 +871,24 @@ class RrStbControlWindow(Adw.ApplicationWindow):
         def on_resp(d: Adw.AlertDialog, res: Gio.AsyncResult) -> None:
             if d.choose_finish(res) == "go":
                 self._run_batch_action("reboot", f"Batch Reboot ({len(devs)} STB)")
+
+        dlg.choose(self, None, on_resp)
+
+    def _on_batch_lock(self, *_) -> None:
+        devs = self._selected_fleet_devices()
+        if not devs:
+            return
+        dlg = Adw.AlertDialog(
+            heading=f"Kunci {len(devs)} STB Sekaligus?",
+            body="Semua aplikasi hiburan pihak ketiga pada STB terpilih akan dibekukan dan layar ditidurkan (Tailscale dan akses admin tetap aktif agar bisa dibuka kembali kapan saja).",
+        )
+        dlg.add_response("cancel", "Batal")
+        dlg.add_response("lock", "Kunci Semua")
+        dlg.set_response_appearance("lock", Adw.ResponseAppearance.DESTRUCTIVE)
+
+        def on_resp(d: Adw.AlertDialog, res: Gio.AsyncResult) -> None:
+            if d.choose_finish(res) == "lock":
+                self._run_batch_action("lock", f"Batch Kunci ({len(devs)} STB)")
 
         dlg.choose(self, None, on_resp)
 
@@ -1938,6 +1982,265 @@ class RrStbControlWindow(Adw.ApplicationWindow):
         outer.append(right_col)
         scrolled.set_child(outer)
         return scrolled
+
+    # ------------------------------------------------------------------
+    # PAGE 5B: KUNCI STB, TIMER TIDUR & JADWAL JAM MALAM (SEWA / PARENTAL)
+    # ------------------------------------------------------------------
+    def _build_lock_page(self) -> Gtk.Widget:
+        scrolled = Gtk.ScrolledWindow()
+        scrolled.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+
+        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+        root.set_margin_top(18)
+        root.set_margin_bottom(24)
+        root.set_margin_start(22)
+        root.set_margin_end(22)
+
+        # Header & Instant Lock/Unlock Card
+        lock_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        lock_card.add_css_class("surface-card")
+
+        lhdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        lhdr.append(self._make_icon_badge("changes-prevent-symbolic", "ico-coral"))
+        lt = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        lt.set_hexpand(True)
+        t1 = Gtk.Label(label="Kunci STB & Kontrol Sewa / Orang Tua", xalign=0)
+        t1.add_css_class("page-title")
+        t2 = Gtk.Label(
+            label="Bekukan aplikasi hiburan (YouTube, MeeTube, IPTV, dll.) dari jarak jauh, tidurkan/matikan STB, atau atur jadwal jam malam otomatis. Tailscale & akses admin tetap aktif 100%.",
+            xalign=0,
+            wrap=True,
+        )
+        t2.add_css_class("page-subtitle")
+        lt.append(t1)
+        lt.append(t2)
+        lhdr.append(lt)
+
+        self.lock_status_badge = Gtk.Label(label="Normal")
+        self.lock_status_badge.add_css_class("badge-online")
+        self.lock_status_badge.set_valign(Gtk.Align.CENTER)
+        lhdr.append(self.lock_status_badge)
+        lock_card.append(lhdr)
+
+        self.lock_detail_lbl = Gtk.Label(
+            label="Klik 'Cek Status Kunci' untuk membaca status kunci, timer, dan jadwal aktif di STB.",
+            xalign=0,
+            wrap=True,
+        )
+        self.lock_detail_lbl.add_css_class("card-muted")
+        lock_card.append(self.lock_detail_lbl)
+
+        self.lock_reason_entry = Gtk.Entry()
+        self.lock_reason_entry.set_placeholder_text("Alasan kunci (mis. Sewa belum diperpanjang / Waktunya tidur)")
+        lock_card.append(self.lock_reason_entry)
+
+        lbtns = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        b_lock_sleep = self._make_btn("Kunci STB + Sleep", "changes-prevent-symbolic", danger=True)
+        b_lock_sleep.connect("clicked", lambda *_: self._on_lock_stb(sleep_screen=True, shutdown_after=False))
+        b_unlock = self._make_btn("Buka Kunci STB", "changes-allow-symbolic", emerald=True)
+        b_unlock.connect("clicked", self._on_unlock_stb)
+        b_shutdown = self._make_btn("Matikan STB (Shutdown)", "system-shutdown-symbolic", danger=True)
+        b_shutdown.connect("clicked", self._on_shutdown_stb)
+        b_chk_lock = self._make_btn("Cek Status", "view-refresh-symbolic")
+        b_chk_lock.connect("clicked", lambda *_: self._load_lock_state())
+        for b in (b_lock_sleep, b_unlock, b_shutdown, b_chk_lock):
+            lbtns.append(b)
+        lock_card.append(lbtns)
+        root.append(lock_card)
+
+        # Two-column split: Countdown Timer + Daily Curfew Schedule
+        cols = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=14)
+
+        # Left: Autonomous Countdown Timer (runs on STB even if laptop closes)
+        t_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        t_card.add_css_class("surface-card")
+        t_card.set_hexpand(True)
+        th = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        th.append(self._make_icon_badge("alarm-symbolic", "ico-amber", small=True))
+        tk = Gtk.Label(label="TIMER HITUNG MUNDUR (MANDIRI DI STB)", xalign=0)
+        tk.add_css_class("card-kicker")
+        th.append(tk)
+        t_card.append(th)
+
+        self.timer_state_lbl = Gtk.Label(label="Tidak ada timer aktif. Timer tetap berjalan di STB walau laptop ditutup.", xalign=0, wrap=True)
+        self.timer_state_lbl.add_css_class("card-muted")
+        t_card.append(self.timer_state_lbl)
+
+        tr1 = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.timer_min_spin = Gtk.SpinButton.new_with_range(1, 720, 5)
+        self.timer_min_spin.set_value(30)
+        tr1.append(Gtk.Label(label="Durasi (menit):"))
+        tr1.append(self.timer_min_spin)
+        for m in (15, 30, 60, 120):
+            qb = Gtk.Button(label=f"{m}m")
+            qb.add_css_class("recent-chip")
+            qb.connect("clicked", lambda _, mins=m: self.timer_min_spin.set_value(mins))
+            tr1.append(qb)
+        t_card.append(tr1)
+
+        self.timer_action_keys = ["lock_sleep", "sleep", "shutdown"]
+        self.timer_action_dd = Gtk.DropDown.new_from_strings([
+            "Kunci Semua App + Tidurkan Layar",
+            "Hanya Tidurkan Layar (Sleep)",
+            "Matikan STB Total (Shutdown)",
+        ])
+        t_card.append(self.timer_action_dd)
+
+        tr2 = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        b_start_t = self._make_btn("Mulai Timer", "media-playback-start-symbolic", primary=True)
+        b_start_t.connect("clicked", self._on_start_timer)
+        b_stop_t = self._make_btn("Batalkan Timer", "process-stop-symbolic")
+        b_stop_t.connect("clicked", self._on_cancel_timer)
+        tr2.append(b_start_t)
+        tr2.append(b_stop_t)
+        t_card.append(tr2)
+        cols.append(t_card)
+
+        # Right: Daily Curfew / Parental Schedule (e.g. 22:00 - 06:00)
+        s_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        s_card.add_css_class("surface-card")
+        s_card.set_hexpand(True)
+        sh = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        sh.append(self._make_icon_badge("weather-clear-night-symbolic", "ico-sky", small=True))
+        sk = Gtk.Label(label="JADWAL JAM MALAM OTOMATIS (PARENTAL)", xalign=0)
+        sk.add_css_class("card-kicker")
+        sh.append(sk)
+        s_card.append(sh)
+
+        self.sched_state_lbl = Gtk.Label(
+            label="Otomatis kunci app & tidurkan TV setiap malam (mis. jam 22:00) dan buka kembali pagi hari (06:00). Tahan reboot!",
+            xalign=0,
+            wrap=True,
+        )
+        self.sched_state_lbl.add_css_class("card-muted")
+        s_card.append(self.sched_state_lbl)
+
+        sr1 = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        self.sched_lock_entry = Gtk.Entry()
+        self.sched_lock_entry.set_text("22:00")
+        self.sched_lock_entry.set_width_chars(7)
+        self.sched_unlock_entry = Gtk.Entry()
+        self.sched_unlock_entry.set_text("06:00")
+        self.sched_unlock_entry.set_width_chars(7)
+        sr1.append(Gtk.Label(label="Jam Kunci:"))
+        sr1.append(self.sched_lock_entry)
+        sr1.append(Gtk.Label(label="Jam Buka:"))
+        sr1.append(self.sched_unlock_entry)
+        s_card.append(sr1)
+
+        sr2 = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        b_sched_on = self._make_btn("Aktifkan Jadwal", "emblem-ok-symbolic", emerald=True)
+        b_sched_on.connect("clicked", lambda *_: self._on_set_schedule(True))
+        b_sched_off = self._make_btn("Matikan Jadwal", "process-stop-symbolic")
+        b_sched_off.connect("clicked", lambda *_: self._on_set_schedule(False))
+        sr2.append(b_sched_on)
+        sr2.append(b_sched_off)
+        s_card.append(sr2)
+        cols.append(s_card)
+
+        root.append(cols)
+        scrolled.set_child(root)
+        return scrolled
+
+    def _load_lock_state(self) -> None:
+        serial = self._require_connected()
+        if not serial:
+            return
+        threading.Thread(target=lambda: GLib.idle_add(self._render_lock_state, get_lock_state(serial)), daemon=True).start()
+
+    def _render_lock_state(self, st: LockState) -> None:
+        dev = self._active_device()
+        if dev and dev.is_locked != st.is_locked:
+            dev.is_locked = st.is_locked
+            self.fleet.save()
+            self._render_fleet_list()
+
+        for cls in ("badge-online", "badge-offline"):
+            self.lock_status_badge.remove_css_class(cls)
+        if st.is_locked:
+            self.lock_status_badge.set_label(f"TERKUNCI ({st.disabled_count} app)")
+            self.lock_status_badge.add_css_class("badge-offline")
+            self.lock_detail_lbl.set_label(f"STB sedang dikunci ({st.disabled_count} app hiburan dibekukan). Alasan: {st.reason or '-'}")
+        else:
+            self.lock_status_badge.set_label("Normal / Terbuka")
+            self.lock_status_badge.add_css_class("badge-online")
+            self.lock_detail_lbl.set_label("STB dalam kondisi normal (semua aplikasi dapat dibuka).")
+
+        self.timer_state_lbl.set_label(f"Timer aktif: {st.timer_desc}" if st.timer_active else "Tidak ada timer aktif.")
+        self.sched_lock_entry.set_text(st.schedule_lock_time)
+        self.sched_unlock_entry.set_text(st.schedule_unlock_time)
+        if st.schedule_enabled:
+            self.sched_state_lbl.set_label(f"Jadwal AKTIF di STB: kunci tiap jam {st.schedule_lock_time}, buka tiap jam {st.schedule_unlock_time}.")
+        else:
+            self.sched_state_lbl.set_label("Jadwal jam malam belum aktif. Atur jam kunci & jam buka lalu klik 'Aktifkan Jadwal'.")
+
+    def _on_lock_stb(self, sleep_screen: bool = True, shutdown_after: bool = False) -> None:
+        serial = self._require_connected()
+        if not serial:
+            return
+        reason = self.lock_reason_entry.get_text().strip() or "Dikunci oleh admin"
+        self._run_bg(
+            lambda: lock_stb(serial, reason=reason, sleep_screen=sleep_screen, shutdown_after=shutdown_after),
+            "Mengunci aplikasi hiburan di STB...",
+            on_done=lambda ok, _: self._load_lock_state() if ok and not shutdown_after else None,
+        )
+
+    def _on_unlock_stb(self, *_) -> None:
+        serial = self._require_connected()
+        if not serial:
+            return
+        self._run_bg(
+            lambda: unlock_stb(serial, wake_screen=True),
+            "Membuka kunci STB & memulihkan aplikasi...",
+            on_done=lambda ok, _: self._load_lock_state() if ok else None,
+        )
+
+    def _on_shutdown_stb(self, *_) -> None:
+        serial = self._require_connected()
+        if not serial:
+            return
+        dlg = Adw.AlertDialog(
+            heading="Matikan STB Total (Shutdown)?",
+            body="STB akan mati total dan baru menyala lagi jika tombol power / adaptor dihidupkan kembali.",
+        )
+        dlg.add_response("cancel", "Batal")
+        dlg.add_response("off", "Matikan STB")
+        dlg.set_response_appearance("off", Adw.ResponseAppearance.DESTRUCTIVE)
+
+        def on_resp(d: Adw.AlertDialog, res: Gio.AsyncResult) -> None:
+            if d.choose_finish(res) == "off":
+                self._run_bg(lambda: shutdown_stb(serial), "Mematikan STB...")
+
+        dlg.choose(self, None, on_resp)
+
+    def _on_start_timer(self, *_) -> None:
+        serial = self._require_connected()
+        if not serial:
+            return
+        mins = int(self.timer_min_spin.get_value())
+        action = self.timer_action_keys[self.timer_action_dd.get_selected()]
+        self._run_bg(
+            lambda: start_countdown_timer(serial, mins, action),
+            f"Mengaktifkan timer {mins} menit di STB...",
+            on_done=lambda ok, _: self._load_lock_state() if ok else None,
+        )
+
+    def _on_cancel_timer(self, *_) -> None:
+        serial = self._require_connected()
+        if serial:
+            self._run_bg(lambda: cancel_countdown_timer(serial), "Membatalkan timer...", on_done=lambda ok, _: self._load_lock_state() if ok else None)
+
+    def _on_set_schedule(self, enabled: bool) -> None:
+        serial = self._require_connected()
+        if not serial:
+            return
+        lt = self.sched_lock_entry.get_text().strip()
+        ut = self.sched_unlock_entry.get_text().strip()
+        self._run_bg(
+            lambda: set_night_schedule(serial, enabled, lt, ut),
+            "Menyimpan jadwal jam malam ke STB..." if enabled else "Mematikan jadwal jam malam...",
+            on_done=lambda ok, _: self._load_lock_state() if ok else None,
+        )
 
     # ------------------------------------------------------------------
     # PAGE 6: FILE EXPLORER & SYSTEM INFO

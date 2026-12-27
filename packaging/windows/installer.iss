@@ -4,7 +4,7 @@
 ; ==============================================================================
 
 #define MyAppName "RR STB Control"
-#define MyAppVersion "6.0.0"
+#define MyAppVersion "6.1.0"
 #define MyAppPublisher "Ruang Rifai"
 #define MyAppURL "https://github.com/mohnipaki27/rr-stb-control"
 #define MyAppExeName "RR-STB-Control.exe"

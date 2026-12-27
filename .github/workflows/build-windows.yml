@@ -52,8 +52,8 @@ jobs:
             *Developed by **Ruang Rifai***
 
             ### 🪟 Windows 10 / 11 (64-bit) — Langsung Pakai!
-            - **`RR-STB-Control-v6.0.0-Windows-Setup.exe`** — Installer modern (sudah **include `adb.exe` & `scrcpy.exe`** di dalamnya — tinggal klik Next → Install → Finish!).
-            - **`RR-STB-Control-v6.0.0-Windows-Portable.zip`** — Versi portable tanpa install.
+            - **`RR-STB-Control-v6.1.0-Windows-Setup.exe`** — Installer modern (sudah **include Python, `adb.exe`, & `scrcpy.exe`** — tinggal klik Next → Install → Finish!).
+            - **`RR-STB-Control-v6.1.0-Windows-Portable.zip`** — Versi portable tanpa install.
             - **`SHA256SUMS.txt`** — Checksum SHA-256 resmi untuk verifikasi keaslian file.
 
             ### 🐧 Linux (Arch/CachyOS, Ubuntu/Debian/Mint, Fedora, openSUSE)
@@ -67,13 +67,13 @@ jobs:
             - File `.exe` dan `.zip` ini dibangun **100% otomatis dari source code publik** oleh server GitHub Actions (bukan di-compile di komputer pribadi) dan dilengkapi **GitHub Build Provenance Attestation** serta **`SHA256SUMS.txt`**.
             - Jika Windows SmartScreen muncul saat pertama kali menjalankan `.exe` (*karena proyek open-source indie belum memakai sertifikat komersial berbayar*), klik **More info → Run anyway** — atau verifikasi hash-nya dulu di PowerShell:
               ```powershell
-              Get-FileHash RR-STB-Control-v6.0.0-Windows-Setup.exe -Algorithm SHA256
+              Get-FileHash RR-STB-Control-v6.1.0-Windows-Setup.exe -Algorithm SHA256
               ```
 
-            ### ✨ Sorotan Fitur
-            - **Multi-STB Armada (10–100+ STB):** Import 1-Klik Tailscale, Scan LAN/Wi-Fi, Cek Status Paralel, & Aksi Massal (**Batch Install APK**, Batch Kirim File, Batch Bersihkan RAM, Batch Reboot).
-            - **1-Klik Setup Tailscale & Magisk di STB:** Cache binary lokal, 0 sentuh `/system` (anti-bootloop), Auth Key tidak pernah disimpan ke disk.
-            - **0% Background Loop:** Mode On-Demand agar CPU STB tetap dingin.
+            ### ✨ Yang Baru di v6.1.0 (Saran Komunitas!)
+            - **🔒 Kunci STB & Buka Kunci (Sewa Bulanan / Parental Control):** Bekukan semua aplikasi hiburan pihak ketiga secara aman (tahan reboot, 0% hilang data, Tailscale & akses admin tetap 100% aktif) + dukungan **Batch Kunci / Buka Kunci** dan **Tanggal Jatuh Tempo Sewa** di Daftar STB.
+            - **⏰ Timer Hitung Mundur Mandiri di STB:** Atur Sleep / Kunci / Shutdown dalam 15–120+ menit (tetap berjalan di STB walau laptop ditutup).
+            - **🌙 Jadwal Jam Malam Otomatis:** Kunci TV otomatis tiap malam (mis. `22:00`) dan buka lagi pagi (`06:00`), tahan reboot & 0 sentuh `/system`.
           files: |
             release_out/*.exe
             release_out/*.zip

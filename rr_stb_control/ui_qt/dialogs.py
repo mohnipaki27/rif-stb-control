@@ -92,6 +92,9 @@ class DeviceEditorDialog(QDialog):
         self.notes_edit = QLineEdit(self._device.notes)
         self.notes_edit.setPlaceholderText("Opsional: alamat klien / catatan")
 
+        self.due_edit = QLineEdit(self._device.rental_due_date)
+        self.due_edit.setPlaceholderText("Opsional: YYYY-MM-DD (jatuh tempo sewa)")
+
         form.addRow("Nama Perangkat:", self.name_edit)
         form.addRow("Grup / Lokasi:", self.group_edit)
         form.addRow("IP Tailscale:", self.ts_edit)
@@ -99,6 +102,7 @@ class DeviceEditorDialog(QDialog):
         form.addRow("Port ADB TCP:", self.port_spin)
         form.addRow("Prioritas:", self.mode_combo)
         form.addRow("Catatan:", self.notes_edit)
+        form.addRow("Jatuh Tempo:", self.due_edit)
         root.addLayout(form)
 
         root.addStretch(1)
@@ -124,6 +128,7 @@ class DeviceEditorDialog(QDialog):
         self._device.adb_port = int(self.port_spin.value())
         self._device.connection_mode = self._mode_keys[self.mode_combo.currentIndex()]
         self._device.notes = self.notes_edit.text().strip()
+        self._device.rental_due_date = self.due_edit.text().strip()
         self._on_save(self._device)
         self.accept()
 

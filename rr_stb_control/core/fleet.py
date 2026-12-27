@@ -22,6 +22,7 @@ from .adb_engine import (
     trim_all_caches,
 )
 from .config import StbDevice
+from .locker import lock_stb, shutdown_stb, unlock_stb
 
 
 @dataclass
@@ -246,6 +247,12 @@ def batch_run_action(
             ok, msg = reboot_stb(st.serial, recovery=False)
         elif action == "push_file":
             ok, msg = push_file(st.serial, file_path)
+        elif action == "lock":
+            ok, msg = lock_stb(st.serial, reason="Dikunci massal oleh admin", sleep_screen=True)
+        elif action == "unlock":
+            ok, msg = unlock_stb(st.serial, wake_screen=True)
+        elif action == "shutdown":
+            ok, msg = shutdown_stb(st.serial)
         else:
             ok, msg = False, f"Aksi tidak dikenal: {action}"
         on_device_update(dev, ok, msg)

@@ -71,6 +71,16 @@ from ..core.adb_engine import (
 )
 from ..core.config import AppConfig, FleetStore, StbDevice
 from ..core.fleet import batch_install_apk, batch_run_action, probe_fleet_parallel
+from ..core.locker import (
+    LockState,
+    cancel_countdown_timer,
+    get_lock_state,
+    lock_stb,
+    set_night_schedule,
+    shutdown_stb,
+    start_countdown_timer,
+    unlock_stb,
+)
 from ..core.provisioner import (
     ProvisionCheck,
     ProvisionResult,
@@ -134,6 +144,7 @@ class UiBridge(QObject):
     prov_finished = Signal(object, str, int, str, str)
     dir_loaded = Signal(str, object)
     details_loaded = Signal(object)
+    lock_state_loaded = Signal(object)
     screenshot_done = Signal(bool, str, bool)
     scrcpy_running = Signal(bool)
     record_running = Signal(bool)
@@ -229,6 +240,7 @@ class RrStbControlWindow(QMainWindow):
         b.prov_finished.connect(self._on_prov_finished)
         b.dir_loaded.connect(self._render_remote_dir)
         b.details_loaded.connect(self._render_device_details)
+        b.lock_state_loaded.connect(self._render_lock_state)
         b.screenshot_done.connect(self._on_screenshot_done)
         b.scrcpy_running.connect(self._set_scrcpy_running)
         b.record_running.connect(self._set_record_running)
@@ -300,6 +312,7 @@ class RrStbControlWindow(QMainWindow):
             ("apps", self._build_apps_page()),
             ("apk", self._build_apk_page()),
             ("remote", self._build_remote_page()),
+            ("lock", self._build_lock_page()),
             ("files", self._build_files_system_page()),
             ("settings", self._build_settings_page()),
         ]
@@ -389,6 +402,7 @@ class RrStbControlWindow(QMainWindow):
         add_nav("apps", "Aplikasi Terinstall")
         add_nav("apk", "Install / Update APK")
         add_nav("remote", "Remote TV")
+        add_nav("lock", "Kunci & Jadwal")
         add_nav("files", "File & Sistem")
 
         add_sec("APLIKASI")
@@ -427,6 +441,7 @@ class RrStbControlWindow(QMainWindow):
             "apps": "Aplikasi Terinstall",
             "apk": "Install & Update APK",
             "remote": "Remote TV",
+            "lock": "Kunci STB & Jadwal (Sewa / Parental)",
             "files": "File & Sistem",
             "settings": "Pengaturan",
         }
@@ -437,6 +452,8 @@ class RrStbControlWindow(QMainWindow):
             _repolish(btn)
         if page_key == "apps" and not self._installed_apps and self.status.connected:
             self._load_installed_apps()
+        elif page_key == "lock" and self.status.connected:
+            self._load_lock_state()
 
     def _refresh_device_switcher(self) -> None:
         self._updating_switcher = True
@@ -551,8 +568,9 @@ class RrStbControlWindow(QMainWindow):
 
         for lbl, kind, cb in [
             ("Batch Install APK", "emerald", self._on_batch_apk),
-            ("Batch Kirim File", "secondary", self._on_batch_push_file),
-            ("Batch Bersihkan RAM", "secondary", lambda: self._run_batch_action("clear_ram", "Batch Bersihkan RAM")),
+            ("Batch Kunci", "danger", self._on_batch_lock),
+            ("Batch Buka Kunci", "secondary", lambda: self._run_batch_action("unlock", "Batch Buka Kunci STB")),
+            ("Batch RAM", "secondary", lambda: self._run_batch_action("clear_ram", "Batch Bersihkan RAM")),
             ("Batch Reboot", "danger", self._on_batch_reboot),
             ("Batal", "secondary", self._clear_fleet_selection),
         ]:
@@ -676,6 +694,14 @@ class RrStbControlWindow(QMainWindow):
                 mb = QLabel(f"{dev.last_model} • {dev.last_android or 'Android'}")
                 mb.setProperty("role", "versionPill")
                 l1.addWidget(mb)
+            if dev.is_locked:
+                lb = QLabel("TERKUNCI")
+                lb.setProperty("badge", "offline")
+                l1.addWidget(lb)
+            if dev.rental_due_date:
+                db = QLabel(f"Tempo: {dev.rental_due_date}")
+                db.setProperty("badge", "checking")
+                l1.addWidget(db)
             if st:
                 if st.connected:
                     ps = f"{st.latency_ms:.0f} ms" if st.latency_ms is not None else ""
@@ -856,6 +882,17 @@ class RrStbControlWindow(QMainWindow):
             return
         if QMessageBox.question(self, f"Reboot {len(devs)} STB?", "Seluruh STB yang dicentang akan di-restart sekarang.") == QMessageBox.StandardButton.Yes:
             self._run_batch_action("reboot", f"Batch Reboot ({len(devs)} STB)")
+
+    def _on_batch_lock(self) -> None:
+        devs = self._selected_fleet_devices()
+        if not devs:
+            return
+        if QMessageBox.question(
+            self,
+            f"Kunci {len(devs)} STB Sekaligus?",
+            "Aplikasi hiburan pihak ketiga akan dibekukan & layar ditidurkan (Tailscale & akses admin tetap aktif).",
+        ) == QMessageBox.StandardButton.Yes:
+            self._run_batch_action("lock", f"Batch Kunci ({len(devs)} STB)")
 
     def _run_batch_action(self, action: str, title: str, file_path: str = "") -> None:
         devs = self._selected_fleet_devices()
@@ -1776,6 +1813,240 @@ class RrStbControlWindow(QMainWindow):
         return sc
 
     # ------------------------------------------------------------------
+    # PAGE 5B: KUNCI STB, TIMER TIDUR & JADWAL JAM MALAM (SEWA / PARENTAL)
+    # ------------------------------------------------------------------
+    def _build_lock_page(self) -> QWidget:
+        sc = QScrollArea()
+        sc.setWidgetResizable(True)
+        host = QWidget()
+        root = QVBoxLayout(host)
+        root.setContentsMargins(22, 18, 22, 24)
+        root.setSpacing(14)
+
+        lock_card = QFrame()
+        lock_card.setProperty("card", "surface")
+        ll = QVBoxLayout(lock_card)
+        ll.setContentsMargins(16, 14, 16, 14)
+        ll.setSpacing(10)
+
+        lh = QHBoxLayout()
+        lh.setSpacing(12)
+        lh.addWidget(IconBadge("key", "coral"))
+        lt = QVBoxLayout()
+        t1 = QLabel("Kunci STB & Kontrol Sewa / Orang Tua")
+        t1.setProperty("role", "pageTitle")
+        t2 = QLabel("Bekukan aplikasi hiburan (YouTube, MeeTube, IPTV, dll.) dari jarak jauh, tidurkan/matikan STB, atau atur jadwal jam malam otomatis. Tailscale & akses admin tetap aktif 100%.")
+        t2.setProperty("role", "pageSub")
+        t2.setWordWrap(True)
+        lt.addWidget(t1)
+        lt.addWidget(t2)
+        lh.addLayout(lt, 1)
+        self.lock_status_badge = QLabel("Normal")
+        self.lock_status_badge.setProperty("badge", "online")
+        lh.addWidget(self.lock_status_badge)
+        ll.addLayout(lh)
+
+        self.lock_detail_lbl = QLabel("Klik 'Cek Status' untuk membaca status kunci, timer, dan jadwal aktif di STB.")
+        self.lock_detail_lbl.setProperty("role", "muted")
+        self.lock_detail_lbl.setWordWrap(True)
+        ll.addWidget(self.lock_detail_lbl)
+
+        self.lock_reason_edit = QLineEdit()
+        self.lock_reason_edit.setPlaceholderText("Alasan kunci (mis. Sewa belum diperpanjang / Waktunya tidur)")
+        ll.addWidget(self.lock_reason_edit)
+
+        lb = QHBoxLayout()
+        for lbl, kind, cb in [
+            ("Kunci STB + Sleep", "danger", lambda: self._on_lock_stb(True, False)),
+            ("Buka Kunci STB", "emerald", self._on_unlock_stb),
+            ("Matikan STB (Shutdown)", "danger", self._on_shutdown_stb),
+            ("Cek Status", "secondary", self._load_lock_state),
+        ]:
+            b = _make_btn(lbl, kind)
+            b.clicked.connect(cb)
+            lb.addWidget(b)
+        lb.addStretch(1)
+        ll.addLayout(lb)
+        root.addWidget(lock_card)
+
+        cols = QHBoxLayout()
+        cols.setSpacing(14)
+
+        # Left: Countdown Timer
+        tc = QFrame()
+        tc.setProperty("card", "surface")
+        tcl = QVBoxLayout(tc)
+        tcl.setContentsMargins(16, 14, 16, 14)
+        tcl.setSpacing(10)
+        th = QHBoxLayout()
+        th.addWidget(IconBadge("moon", "amber", small=True))
+        tk = QLabel("TIMER HITUNG MUNDUR (MANDIRI DI STB)")
+        tk.setProperty("role", "kicker")
+        th.addWidget(tk, 1)
+        tcl.addLayout(th)
+
+        self.timer_state_lbl = QLabel("Tidak ada timer aktif. Timer tetap berjalan di STB walau laptop ditutup.")
+        self.timer_state_lbl.setProperty("role", "muted")
+        self.timer_state_lbl.setWordWrap(True)
+        tcl.addWidget(self.timer_state_lbl)
+
+        tr1 = QHBoxLayout()
+        tr1.addWidget(QLabel("Durasi (menit):"))
+        self.timer_min_spin = QSpinBox()
+        self.timer_min_spin.setRange(1, 720)
+        self.timer_min_spin.setValue(30)
+        tr1.addWidget(self.timer_min_spin)
+        for m in (15, 30, 60, 120):
+            qb = _make_btn(f"{m}m", "secondary")
+            qb.clicked.connect(lambda _=False, mins=m: self.timer_min_spin.setValue(mins))
+            tr1.addWidget(qb)
+        tr1.addStretch(1)
+        tcl.addLayout(tr1)
+
+        self.timer_action_keys = ["lock_sleep", "sleep", "shutdown"]
+        self.timer_action_combo = QComboBox()
+        self.timer_action_combo.addItems([
+            "Kunci Semua App + Tidurkan Layar",
+            "Hanya Tidurkan Layar (Sleep)",
+            "Matikan STB Total (Shutdown)",
+        ])
+        tcl.addWidget(self.timer_action_combo)
+
+        tr2 = QHBoxLayout()
+        b_st = _make_btn("Mulai Timer", "primary")
+        b_st.clicked.connect(self._on_start_timer)
+        b_ct = _make_btn("Batalkan Timer", "secondary")
+        b_ct.clicked.connect(self._on_cancel_timer)
+        tr2.addWidget(b_st)
+        tr2.addWidget(b_ct)
+        tr2.addStretch(1)
+        tcl.addLayout(tr2)
+        cols.addWidget(tc, 1)
+
+        # Right: Night Schedule
+        sc_card = QFrame()
+        sc_card.setProperty("card", "surface")
+        scl = QVBoxLayout(sc_card)
+        scl.setContentsMargins(16, 14, 16, 14)
+        scl.setSpacing(10)
+        sh = QHBoxLayout()
+        sh.addWidget(IconBadge("moon", "sky", small=True))
+        sk = QLabel("JADWAL JAM MALAM OTOMATIS (PARENTAL)")
+        sk.setProperty("role", "kicker")
+        sh.addWidget(sk, 1)
+        scl.addLayout(sh)
+
+        self.sched_state_lbl = QLabel("Otomatis kunci app & tidurkan TV setiap malam (mis. 22:00) dan buka pagi hari (06:00). Tahan reboot!")
+        self.sched_state_lbl.setProperty("role", "muted")
+        self.sched_state_lbl.setWordWrap(True)
+        scl.addWidget(self.sched_state_lbl)
+
+        sr1 = QHBoxLayout()
+        self.sched_lock_edit = QLineEdit("22:00")
+        self.sched_lock_edit.setFixedWidth(74)
+        self.sched_unlock_edit = QLineEdit("06:00")
+        self.sched_unlock_edit.setFixedWidth(74)
+        sr1.addWidget(QLabel("Jam Kunci:"))
+        sr1.addWidget(self.sched_lock_edit)
+        sr1.addWidget(QLabel("Jam Buka:"))
+        sr1.addWidget(self.sched_unlock_edit)
+        sr1.addStretch(1)
+        scl.addLayout(sr1)
+
+        sr2 = QHBoxLayout()
+        b_son = _make_btn("Aktifkan Jadwal", "emerald")
+        b_son.clicked.connect(lambda: self._on_set_schedule(True))
+        b_soff = _make_btn("Matikan Jadwal", "secondary")
+        b_soff.clicked.connect(lambda: self._on_set_schedule(False))
+        sr2.addWidget(b_son)
+        sr2.addWidget(b_soff)
+        sr2.addStretch(1)
+        scl.addLayout(sr2)
+        cols.addWidget(sc_card, 1)
+
+        root.addLayout(cols)
+        root.addStretch(1)
+        sc.setWidget(host)
+        return sc
+
+    def _load_lock_state(self) -> None:
+        serial = self._require_connected()
+        if not serial:
+            return
+        threading.Thread(target=lambda: self.bridge.lock_state_loaded.emit(get_lock_state(serial)), daemon=True).start()
+
+    def _render_lock_state(self, st: LockState) -> None:
+        dev = self._active_device()
+        if dev and dev.is_locked != st.is_locked:
+            dev.is_locked = st.is_locked
+            self.fleet.save()
+            self._render_fleet_list()
+
+        if st.is_locked:
+            self.lock_status_badge.setText(f"TERKUNCI ({st.disabled_count} app)")
+            self.lock_status_badge.setProperty("badge", "offline")
+            self.lock_detail_lbl.setText(f"STB sedang dikunci ({st.disabled_count} app hiburan dibekukan). Alasan: {st.reason or '-'}")
+        else:
+            self.lock_status_badge.setText("Normal / Terbuka")
+            self.lock_status_badge.setProperty("badge", "online")
+            self.lock_detail_lbl.setText("STB dalam kondisi normal (semua aplikasi dapat dibuka).")
+        _repolish(self.lock_status_badge)
+
+        self.timer_state_lbl.setText(f"Timer aktif: {st.timer_desc}" if st.timer_active else "Tidak ada timer aktif.")
+        self.sched_lock_edit.setText(st.schedule_lock_time)
+        self.sched_unlock_edit.setText(st.schedule_unlock_time)
+        if st.schedule_enabled:
+            self.sched_state_lbl.setText(f"Jadwal AKTIF di STB: kunci tiap jam {st.schedule_lock_time}, buka tiap jam {st.schedule_unlock_time}.")
+        else:
+            self.sched_state_lbl.setText("Jadwal jam malam belum aktif. Atur jam kunci & buka lalu klik 'Aktifkan Jadwal'.")
+
+    def _on_lock_stb(self, sleep_screen: bool = True, shutdown_after: bool = False) -> None:
+        serial = self._require_connected()
+        if not serial:
+            return
+        reason = self.lock_reason_edit.text().strip() or "Dikunci oleh admin"
+        self._run_bg(
+            lambda: lock_stb(serial, reason=reason, sleep_screen=sleep_screen, shutdown_after=shutdown_after),
+            "Mengunci aplikasi hiburan di STB...",
+            on_done=lambda ok, _: self._load_lock_state() if ok and not shutdown_after else None,
+        )
+
+    def _on_unlock_stb(self) -> None:
+        serial = self._require_connected()
+        if serial:
+            self._run_bg(lambda: unlock_stb(serial, wake_screen=True), "Membuka kunci STB...", on_done=lambda ok, _: self._load_lock_state() if ok else None)
+
+    def _on_shutdown_stb(self) -> None:
+        serial = self._require_connected()
+        if serial and QMessageBox.question(self, "Matikan STB Total (Shutdown)?", "STB akan mati total hingga power dinyalakan kembali.") == QMessageBox.StandardButton.Yes:
+            self._run_bg(lambda: shutdown_stb(serial), "Mematikan STB...")
+
+    def _on_start_timer(self) -> None:
+        serial = self._require_connected()
+        if not serial:
+            return
+        mins = int(self.timer_min_spin.value())
+        action = self.timer_action_keys[self.timer_action_combo.currentIndex()]
+        self._run_bg(lambda: start_countdown_timer(serial, mins, action), f"Mengaktifkan timer {mins} menit...", on_done=lambda ok, _: self._load_lock_state() if ok else None)
+
+    def _on_cancel_timer(self) -> None:
+        serial = self._require_connected()
+        if serial:
+            self._run_bg(lambda: cancel_countdown_timer(serial), "Membatalkan timer...", on_done=lambda ok, _: self._load_lock_state() if ok else None)
+
+    def _on_set_schedule(self, enabled: bool) -> None:
+        serial = self._require_connected()
+        if not serial:
+            return
+        lt = self.sched_lock_edit.text().strip()
+        ut = self.sched_unlock_edit.text().strip()
+        self._run_bg(
+            lambda: set_night_schedule(serial, enabled, lt, ut),
+            "Menyimpan jadwal jam malam..." if enabled else "Mematikan jadwal...",
+            on_done=lambda ok, _: self._load_lock_state() if ok else None,
+        )
+
+    # ------------------------------------------------------------------
     # PAGE 6: FILE EXPLORER & SYSTEM INFO
     # ------------------------------------------------------------------
     def _build_files_system_page(self) -> QWidget:
@@ -2551,7 +2822,7 @@ def main() -> int:
     win = RrStbControlWindow()
     if smoke:
         # Verify every single page switches & lays out cleanly without exceptions
-        for key in ("fleet", "provision", "dashboard", "apps", "apk", "remote", "files", "settings"):
+        for key in ("fleet", "provision", "dashboard", "apps", "apk", "remote", "lock", "files", "settings"):
             win._switch_page(key)
         win.show()
         QTimer.singleShot(350, app.quit)
