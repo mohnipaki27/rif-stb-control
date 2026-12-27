@@ -12,7 +12,7 @@
 [![UI](https://img.shields.io/badge/UI-GTK4_%7C_Qt6_PySide6-2563eb?style=for-the-badge&logo=qt&logoColor=white)](#️-tech-stack--arsitektur)
 [![Python](https://img.shields.io/badge/Python-3.10+-10b981?style=for-the-badge&logo=python&logoColor=white)](#️-tech-stack--arsitektur)
 [![Tailscale](https://img.shields.io/badge/Remote-Tailscale_P2P-14b8a6?style=for-the-badge&logo=tailscale&logoColor=white)](#-panduan-setup-tailscale-dari-nol-simpel-untuk-pemula--teknisi-10-stb)
-[![Release](https://img.shields.io/badge/Release-v6.4.0-f59e0b?style=for-the-badge&logo=github&logoColor=white)](https://github.com/mohnipaki27/rif-stb-control/releases/latest)
+[![Release](https://img.shields.io/badge/Release-v6.5.0-f59e0b?style=for-the-badge&logo=github&logoColor=white)](https://github.com/mohnipaki27/rif-stb-control/releases/latest)
 [![License](https://img.shields.io/badge/License-MIT-64748b?style=for-the-badge)](LICENSE)
 
 [🪟 Download Windows (.exe)](https://github.com/mohnipaki27/rif-stb-control/releases/latest) •
@@ -25,9 +25,9 @@
 </div>
 
 > [!IMPORTANT]
-> **🎉 Baru di v6.4 — RIF STB Control untuk Windows (`.exe`) & Linux!**
-> - Pengguna **Windows 10 / 11 (64-bit)** cukup unduh installer modern **`RIF-STB-Control-v6.4.0-Windows-Setup.exe`** di halaman **[GitHub Releases](https://github.com/mohnipaki27/rif-stb-control/releases/latest)** (sudah termasuk Python, `adb.exe`, & `scrcpy.exe`, tinggal *Next → Install → Finish*).
-> - Fitur terbaru: **Dashboard Offline Highlight & Proteksi Tombol**, **Indikator Live Sidebar (`Siap` / `Offline`)**, **Status Online/Offline di Dropdown Switcher**, **Rename STB 1-Klik**, **Export / Import JSON**, serta **Kunci STB & Jadwal**!
+> **🎉 Baru di v6.5 — RIF STB Control untuk Windows (`.exe`) & Linux!**
+> - Pengguna **Windows 10 / 11 (64-bit)** cukup unduh installer modern **`RIF-STB-Control-v6.5.0-Windows-Setup.exe`** di halaman **[GitHub Releases](https://github.com/mohnipaki27/rif-stb-control/releases/latest)** (sudah termasuk Python, `adb.exe`, & `scrcpy.exe`, tinggal *Next → Install → Finish*).
+> - Fitur terbaru: **Kartu Info Akun Tailscale Live di Sidebar** (akun, IP lokal, peer online, relay DERP), **Dashboard Offline Highlight & Proteksi Tombol**, **Indikator Live Sidebar (`Siap` / `Offline`)**, **Status Online/Offline di Dropdown**, **Rename 1-Klik**, **Export/Import JSON**, dan **Kunci STB & Jadwal**!
 
 ---
 
@@ -61,7 +61,7 @@ Jadinya dibikin **RIF STB Control** — aplikasi desktop **native Linux** (bukan
 ### 🪟 Windows 10 / 11 (64-bit) — Langsung Pakai (`.exe`)
 Tidak perlu install **Python**, **ADB**, maupun **Scrcpy** — semuanya sudah dibungkus *all-in-one* di dalam installer!
 
-1. Unduh **`RIF-STB-Control-v6.4.0-Windows-Setup.exe`** di halaman **[Releases terbaru](https://github.com/mohnipaki27/rif-stb-control/releases/latest)** *(tersedia juga versi `Windows-Portable.zip` tanpa install)*.
+1. Unduh **`RIF-STB-Control-v6.5.0-Windows-Setup.exe`** di halaman **[Releases terbaru](https://github.com/mohnipaki27/rif-stb-control/releases/latest)** *(tersedia juga versi `Windows-Portable.zip` tanpa install)*.
 2. Jalankan installer → **Next → Install → Finish**.
 3. **Untuk kontrol di 1 Wi-Fi / LAN yang sama:** langsung pakai, **0 alat tambahan**.
 4. **Untuk remote STB beda Wi-Fi / beda kota:** kamu **wajib install [Tailscale for Windows](https://tailscale.com/download/windows)** lalu login ke akun Tailscale kamu agar laptop Windows bisa terhubung ke IP `100.x.x.x` STB.
@@ -203,7 +203,7 @@ Semua rilis Windows (`.exe` dan `.zip`) di repo ini dibangun **100% otomatis dar
 
 Cara cek hash di PowerShell Windows sebelum menjalankan installer:
 ```powershell
-Get-FileHash RIF-STB-Control-v6.4.0-Windows-Setup.exe -Algorithm SHA256
+Get-FileHash RIF-STB-Control-v6.5.0-Windows-Setup.exe -Algorithm SHA256
 ```
 Cocokkan hasilnya dengan isi file `SHA256SUMS.txt` di halaman Release.
 
@@ -241,7 +241,9 @@ Folder `core/` sengaja dipisah bersih dari UI Linux supaya kode intinya bisa dip
 | **Installer & Packaging** | Universal Linux Installer, Arch `PKGBUILD`, Inno Setup `.exe` | [`install.sh`](install.sh), [`packaging/`](packaging/) |
 
 ### 🗺️ Changelog & Roadmap
-- [x] **v6.4 — Live Offline Guard, Sidebar Status & Switcher Indicators (Terbaru):**
+- [x] **v6.5 — Kartu Info Akun Tailscale Live di Sidebar (Terbaru):**
+  - Panel khusus **Tailscale VPN** di sidebar menampilkan nama akun, email/login Tailscale, IP PC ini (`100.x.x.x`), hostname perangkat, jumlah peer online di Tailnet, region relay DERP, versi Tailscale, dan tombol refresh cepat (0% beban ke STB).
+- [x] **v6.4 — Live Offline Guard, Sidebar Status & Switcher Indicators:**
   - **Dashboard Offline Highlight & Proteksi Tombol:** Banner peringatan merah + highlight Hero saat STB mati/offline, sekaligus menonaktifkan tombol kontrol Dashboard otomatis agar tidak salah klik.
   - **Indikator Live Sidebar (`Siap` / `Offline`):** Bagian menu **Kontrol STB Aktif** (`Dashboard` – `File & Sistem`) menampilkan dot hijau + badge **`Siap`** saat terhubung atau dot merah + badge **`Offline`** saat STB mati.
   - **Status Online/Offline di Dropdown Switcher:** Pilihan STB pada dropdown **STB Aktif Saat Ini** langsung memperlihatkan status koneksi setiap STB (`Online` / `Offline` / `Belum dicek`).

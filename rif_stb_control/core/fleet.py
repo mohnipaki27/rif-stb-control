@@ -36,6 +36,83 @@ class TailscalePeer:
 
 
 @dataclass
+class TailscaleAccountInfo:
+    installed: bool = False
+    connected: bool = False
+    backend_state: str = ""
+    display_name: str = ""
+    login_name: str = ""
+    tailnet_name: str = ""
+    hostname: str = ""
+    self_ip: str = ""
+    relay: str = ""
+    version: str = ""
+    magic_dns: bool = False
+    peers_online: int = 0
+    peers_total: int = 0
+    error: str = ""
+
+
+def get_tailscale_account_info() -> TailscaleAccountInfo:
+    """Reads local Tailscale account, device, relay & peer summary (0% STB traffic)."""
+    info = TailscaleAccountInfo()
+    ts = get_tailscale_bin()
+    if not ts:
+        info.error = "Tailscale belum terpasang di komputer ini."
+        return info
+
+    info.installed = True
+    rc, out, err = _run([ts, "status", "--json"], timeout=4.0)
+    if not out:
+        info.error = err or "Layanan Tailscale tidak merespons."
+        return info
+
+    try:
+        data = json.loads(out)
+    except Exception as exc:
+        info.error = f"JSON Tailscale tidak valid: {exc}"
+        return info
+
+    state = str(data.get("BackendState") or "")
+    info.backend_state = state
+    info.version = str(data.get("Version") or "").split("-")[0]
+
+    ct = data.get("CurrentTailnet") or {}
+    info.tailnet_name = str(ct.get("Name") or "")
+    info.magic_dns = bool(ct.get("MagicDNSEnabled", False))
+
+    self_node = data.get("Self") or {}
+    info.hostname = str(self_node.get("HostName") or "")
+    info.relay = str(self_node.get("Relay") or "").upper()
+    self_ips = [ip for ip in (self_node.get("TailscaleIPs") or []) if ":" not in ip]
+    if self_ips:
+        info.self_ip = self_ips[0]
+
+    uid = self_node.get("UserID")
+    users = data.get("User") or {}
+    user_obj = users.get(str(uid)) if uid is not None else None
+    if not user_obj and users:
+        user_obj = next(iter(users.values()))
+    if isinstance(user_obj, dict):
+        info.display_name = str(user_obj.get("DisplayName") or "")
+        info.login_name = str(user_obj.get("LoginName") or "")
+
+    peers = data.get("Peer") or {}
+    info.peers_total = len(peers)
+    info.peers_online = sum(1 for p in peers.values() if isinstance(p, dict) and p.get("Online"))
+
+    info.connected = (state == "Running") and bool(self_node.get("Online", False) or info.self_ip)
+    if not info.connected:
+        if state == "NeedsLogin":
+            info.error = "Tailscale belum login — buka Tailscale & login akun."
+        elif state == "Stopped":
+            info.error = "Tailscale sedang berhenti (Stopped)."
+        elif rc != 0:
+            info.error = err or f"Status Tailscale: {state or 'Offline'}"
+    return info
+
+
+@dataclass
 class LanDiscoveredHost:
     ip: str
     port: int

@@ -73,6 +73,47 @@ QFrame#SwitcherBox {
     border-radius: 11px;
 }
 
+QFrame#TailscaleCard {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 rgba(13, 148, 136, 0.16), stop:0.55 #121a28, stop:1 #0e1522);
+    border: 1px solid rgba(45, 212, 191, 0.30);
+    border-radius: 12px;
+}
+QFrame#TailscaleCard[tsState="warn"] {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 rgba(245, 158, 11, 0.14), stop:0.6 #131926, stop:1 #0f1520);
+    border: 1px solid rgba(245, 158, 11, 0.36);
+}
+QFrame#TailscaleCard[tsState="off"] {
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #131b29, stop:1 #0f1520);
+    border: 1px solid rgba(148, 163, 184, 0.16);
+}
+QFrame#TailscaleMetaGrid {
+    background-color: rgba(9, 13, 20, 0.58);
+    border: 1px solid rgba(148, 163, 184, 0.12);
+    border-radius: 8px;
+}
+QLabel[role="tsName"] {
+    font-size: 12px;
+    font-weight: 700;
+    color: #f8fafc;
+}
+QLabel[role="tsLogin"] {
+    font-size: 10.5px;
+    font-weight: 600;
+    color: #7dd3fc;
+}
+QLabel[role="tsKvK"] {
+    font-size: 9px;
+    font-weight: 700;
+    color: #64748b;
+    letter-spacing: 0.4px;
+}
+QLabel[role="tsKvV"] {
+    font-family: "Cascadia Mono", "Consolas", monospace;
+    font-size: 10.5px;
+    font-weight: 700;
+    color: #e2e8f0;
+}
+
 QFrame#SidebarFooter {
     background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #131b29, stop:1 #0f1520);
     border: 1px solid rgba(148, 163, 184, 0.15);

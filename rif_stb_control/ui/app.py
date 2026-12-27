@@ -47,7 +47,13 @@ from ..core.adb_engine import (
     uninstall_app,
 )
 from ..core.config import AppConfig, FleetStore, StbDevice
-from ..core.fleet import batch_install_apk, batch_run_action, probe_fleet_parallel
+from ..core.fleet import (
+    TailscaleAccountInfo,
+    batch_install_apk,
+    batch_run_action,
+    get_tailscale_account_info,
+    probe_fleet_parallel,
+)
 from ..core.locker import (
     LockState,
     cancel_countdown_timer,
@@ -133,6 +139,7 @@ class RifStbControlWindow(Adw.ApplicationWindow):
             self._set_status_state("offline", "Belum ada STB")
 
         self._schedule_auto_refresh()
+        self._refresh_tailscale_account()
 
     def _on_close_request(self, *_) -> bool:
         if self._refresh_source_id is not None:
@@ -173,7 +180,7 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         rb.append(Gtk.Image.new_from_icon_name("view-refresh-symbolic"))
         rb.append(Gtk.Label(label="Perbarui"))
         ref_btn.set_child(rb)
-        ref_btn.connect("clicked", lambda *_: self.refresh_status(manual=True))
+        ref_btn.connect("clicked", lambda *_: (self.refresh_status(manual=True), self._refresh_tailscale_account()))
         right_box.append(ref_btn)
         header.pack_end(right_box)
         toolbar_view.add_top_bar(header)
@@ -300,6 +307,69 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         spacer.set_vexpand(True)
         rail.append(spacer)
 
+        # Tailscale Account Info Card
+        self.ts_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        self.ts_card.add_css_class("sidebar-ts-card")
+
+        ts_hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        ts_ico = Gtk.Image.new_from_icon_name("network-vpn-symbolic")
+        ts_ico.set_pixel_size(14)
+        ts_hdr.append(ts_ico)
+        ts_k = Gtk.Label(label="TAILSCALE VPN", xalign=0)
+        ts_k.add_css_class("card-kicker")
+        ts_k.set_hexpand(True)
+        ts_hdr.append(ts_k)
+
+        self.ts_status_pill = Gtk.Label(label="● Cek...")
+        self.ts_status_pill.add_css_class("nav-pill-checking")
+        self.ts_status_pill.set_valign(Gtk.Align.CENTER)
+        ts_hdr.append(self.ts_status_pill)
+
+        ts_ref = Gtk.Button(icon_name="view-refresh-symbolic")
+        ts_ref.add_css_class("flat")
+        ts_ref.set_tooltip_text("Perbarui info akun Tailscale")
+        ts_ref.connect("clicked", lambda *_: self._refresh_tailscale_account(manual=True))
+        ts_hdr.append(ts_ref)
+        self.ts_card.append(ts_hdr)
+
+        self.ts_name_lbl = Gtk.Label(label="Memeriksa akun...", xalign=0)
+        self.ts_name_lbl.add_css_class("ts-account-name")
+        self.ts_name_lbl.set_ellipsize(3)
+        self.ts_card.append(self.ts_name_lbl)
+
+        self.ts_login_lbl = Gtk.Label(label="—", xalign=0)
+        self.ts_login_lbl.add_css_class("ts-account-login")
+        self.ts_login_lbl.set_ellipsize(3)
+        self.ts_card.append(self.ts_login_lbl)
+
+        ts_grid = Gtk.Grid(row_spacing=5, column_spacing=8)
+        ts_grid.add_css_class("ts-meta-grid")
+        ts_grid.set_column_homogeneous(True)
+
+        def _ts_kv(col_i: int, row_i: int, key_txt: str) -> Gtk.Label:
+            b = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
+            kl = Gtk.Label(label=key_txt, xalign=0)
+            kl.add_css_class("ts-kv-k")
+            vl = Gtk.Label(label="—", xalign=0)
+            vl.add_css_class("ts-kv-v")
+            vl.set_ellipsize(3)
+            b.append(kl)
+            b.append(vl)
+            ts_grid.attach(b, col_i, row_i, 1, 1)
+            return vl
+
+        self.ts_ip_val = _ts_kv(0, 0, "IP PC INI")
+        self.ts_host_val = _ts_kv(1, 0, "PERANGKAT")
+        self.ts_peers_val = _ts_kv(0, 1, "PEER AKTIF")
+        self.ts_relay_val = _ts_kv(1, 1, "RELAY / VER")
+        self.ts_card.append(ts_grid)
+
+        self.ts_hint_lbl = Gtk.Label(label="", xalign=0, wrap=True)
+        self.ts_hint_lbl.add_css_class("brand-device")
+        self.ts_hint_lbl.set_visible(False)
+        self.ts_card.append(self.ts_hint_lbl)
+        rail.append(self.ts_card)
+
         # Sidebar Connection Footer
         foot = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         foot.add_css_class("sidebar-footer")
@@ -328,7 +398,70 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         credit_lbl.set_margin_top(6)
         rail.append(credit_lbl)
 
-        return rail
+        sb_scroll = Gtk.ScrolledWindow()
+        sb_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        sb_scroll.set_propagate_natural_width(True)
+        sb_scroll.set_child(rail)
+        return sb_scroll
+
+    def _refresh_tailscale_account(self, manual: bool = False) -> None:
+        def worker() -> None:
+            info = get_tailscale_account_info()
+            GLib.idle_add(self._on_tailscale_account_loaded, info, manual)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_tailscale_account_loaded(self, info: TailscaleAccountInfo, manual: bool) -> None:
+        for cls in ("sidebar-ts-card-warn", "sidebar-ts-card-off"):
+            self.ts_card.remove_css_class(cls)
+        for cls in ("nav-pill-ready", "nav-pill-offline", "nav-pill-checking"):
+            self.ts_status_pill.remove_css_class(cls)
+
+        if info.connected:
+            self.ts_status_pill.set_label("● Aktif")
+            self.ts_status_pill.add_css_class("nav-pill-ready")
+            self.ts_name_lbl.set_label(info.display_name or info.login_name or "Tailscale Terhubung")
+            sub = info.login_name or info.tailnet_name or "Tailnet Aktif"
+            self.ts_login_lbl.set_label(sub)
+            self.ts_login_lbl.set_tooltip_text(
+                f"Akun: {info.login_name or '-'}\nTailnet: {info.tailnet_name or '-'}\nMagicDNS: {'Aktif' if info.magic_dns else 'Nonaktif'}"
+            )
+            self.ts_ip_val.set_label(info.self_ip or "—")
+            self.ts_host_val.set_label(info.hostname or "—")
+            self.ts_peers_val.set_label(f"{info.peers_online}/{info.peers_total} Online")
+            rv = f"{info.relay or '-'} • v{info.version}" if info.version else (info.relay or "—")
+            self.ts_relay_val.set_label(rv)
+            self.ts_hint_lbl.set_visible(False)
+            if manual:
+                self._toast(f"Tailscale aktif ({info.login_name or info.self_ip})")
+        elif info.installed:
+            self.ts_card.add_css_class("sidebar-ts-card-warn")
+            self.ts_status_pill.set_label("● Login" if info.backend_state == "NeedsLogin" else "● Nonaktif")
+            self.ts_status_pill.add_css_class("nav-pill-checking")
+            self.ts_name_lbl.set_label(info.display_name or "Tailscale Belum Aktif")
+            self.ts_login_lbl.set_label(info.login_name or info.backend_state or "Offline")
+            self.ts_ip_val.set_label(info.self_ip or "—")
+            self.ts_host_val.set_label(info.hostname or "—")
+            self.ts_peers_val.set_label(f"{info.peers_online}/{info.peers_total}")
+            self.ts_relay_val.set_label(f"v{info.version}" if info.version else "—")
+            self.ts_hint_lbl.set_label(info.error or "Aktifkan Tailscale untuk remote lintas kota.")
+            self.ts_hint_lbl.set_visible(True)
+            if manual:
+                self._toast(info.error or "Tailscale belum aktif.")
+        else:
+            self.ts_card.add_css_class("sidebar-ts-card-off")
+            self.ts_status_pill.set_label("Belum Ada")
+            self.ts_status_pill.add_css_class("nav-pill-offline")
+            self.ts_name_lbl.set_label("Tailscale Belum Terpasang")
+            self.ts_login_lbl.set_label("Mode Lokal (LAN / Wi-Fi)")
+            self.ts_ip_val.set_label("—")
+            self.ts_host_val.set_label("—")
+            self.ts_peers_val.set_label("—")
+            self.ts_relay_val.set_label("—")
+            self.ts_hint_lbl.set_label("Pasang Tailscale di PC jika ingin remote STB beda kota.")
+            self.ts_hint_lbl.set_visible(True)
+            if manual:
+                self._toast("Tailscale belum terpasang di komputer ini.")
 
     def _make_nav_button(self, key: str, label: str, icon_name: str, track_status: bool = False) -> Gtk.Button:
         btn = Gtk.Button()
@@ -2772,6 +2905,7 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         self._update_mode_labels()
         if prev_auto != self.cfg.auto_refresh or prev_int != self.cfg.refresh_interval:
             self._schedule_auto_refresh()
+        self._refresh_tailscale_account()
 
     def _update_mode_labels(self) -> None:
         if self.cfg.auto_refresh:

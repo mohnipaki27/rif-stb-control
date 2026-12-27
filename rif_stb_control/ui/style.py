@@ -140,6 +140,57 @@ headerbar {
     font-size: 9px;
 }
 
+.sidebar-ts-card {
+    background: linear-gradient(155deg, rgba(13, 148, 136, 0.14) 0%, #121a28 55%, #0e1522 100%);
+    border: 1px solid rgba(45, 212, 191, 0.28);
+    border-radius: 14px;
+    padding: 10px 11px;
+    margin-bottom: 6px;
+}
+
+.sidebar-ts-card-warn {
+    background: linear-gradient(155deg, rgba(245, 158, 11, 0.12) 0%, #131926 60%, #0f1520 100%);
+    border: 1px solid rgba(245, 158, 11, 0.34);
+}
+
+.sidebar-ts-card-off {
+    background: linear-gradient(180deg, #131b29 0%, #0f1520 100%);
+    border: 1px solid rgba(148, 163, 184, 0.16);
+}
+
+.ts-account-name {
+    font-size: 12.5px;
+    font-weight: 700;
+    color: #f8fafc;
+}
+
+.ts-account-login {
+    font-size: 11px;
+    font-weight: 600;
+    color: #7dd3fc;
+}
+
+.ts-meta-grid {
+    background-color: rgba(9, 13, 20, 0.56);
+    border: 1px solid rgba(148, 163, 184, 0.12);
+    border-radius: 9px;
+    padding: 6px 8px;
+}
+
+.ts-kv-k {
+    font-size: 9.5px;
+    font-weight: 700;
+    color: #64748b;
+    letter-spacing: 0.4px;
+}
+
+.ts-kv-v {
+    font-family: monospace;
+    font-size: 10.5px;
+    font-weight: 700;
+    color: #e2e8f0;
+}
+
 .sidebar-footer {
     background: linear-gradient(180deg, #131b29 0%, #0f1520 100%);
     border: 1px solid rgba(148, 163, 184, 0.14);

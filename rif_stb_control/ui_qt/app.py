@@ -72,7 +72,13 @@ from ..core.adb_engine import (
     uninstall_app,
 )
 from ..core.config import AppConfig, FleetStore, StbDevice
-from ..core.fleet import batch_install_apk, batch_run_action, probe_fleet_parallel
+from ..core.fleet import (
+    TailscaleAccountInfo,
+    batch_install_apk,
+    batch_run_action,
+    get_tailscale_account_info,
+    probe_fleet_parallel,
+)
 from ..core.locker import (
     LockState,
     cancel_countdown_timer,
@@ -152,6 +158,7 @@ class UiBridge(QObject):
     scrcpy_running = Signal(bool)
     record_running = Signal(bool)
     bg_finished = Signal(bool, str, object)
+    ts_account_loaded = Signal(object, bool)
     show_text = Signal(str, str)
     toast = Signal(str)
     log = Signal(str)
@@ -232,6 +239,7 @@ class RifStbControlWindow(QMainWindow):
             self._set_status_state("offline", "Belum ada STB")
 
         self._schedule_auto_refresh()
+        self._refresh_tailscale_account()
 
     def _connect_bridge(self) -> None:
         b = self.bridge
@@ -254,6 +262,7 @@ class RifStbControlWindow(QMainWindow):
         b.scrcpy_running.connect(self._set_scrcpy_running)
         b.record_running.connect(self._set_record_running)
         b.bg_finished.connect(self._on_bg_finished)
+        b.ts_account_loaded.connect(self._on_tailscale_account_loaded)
         b.show_text.connect(lambda t, c: TextViewerDialog(self, t, c).exec())
         b.toast.connect(self._toast)
         b.log.connect(self._log)
@@ -303,7 +312,7 @@ class RifStbControlWindow(QMainWindow):
         tl.addWidget(self.header_mode_badge)
 
         ref_btn = _make_btn("Perbarui", "secondary")
-        ref_btn.clicked.connect(lambda: self.refresh_status(manual=True))
+        ref_btn.clicked.connect(lambda: (self.refresh_status(manual=True), self._refresh_tailscale_account()))
         tl.addWidget(ref_btn)
         outer.addWidget(top_bar)
 
@@ -470,6 +479,72 @@ class RifStbControlWindow(QMainWindow):
 
         lay.addStretch(1)
 
+        # Tailscale Account Info Card
+        self.ts_card = QFrame()
+        self.ts_card.setObjectName("TailscaleCard")
+        self.ts_card.setProperty("tsState", "ok")
+        tsl = QVBoxLayout(self.ts_card)
+        tsl.setContentsMargins(10, 9, 10, 9)
+        tsl.setSpacing(5)
+
+        ts_hdr = QHBoxLayout()
+        ts_hdr.setSpacing(6)
+        ts_k = QLabel("TAILSCALE VPN")
+        ts_k.setProperty("role", "kicker")
+        ts_hdr.addWidget(ts_k, 1)
+
+        self.ts_status_pill = QLabel("● Cek...")
+        self.ts_status_pill.setProperty("navPill", "checking")
+        ts_hdr.addWidget(self.ts_status_pill)
+
+        ts_ref = _make_btn("↻", "secondary")
+        ts_ref.setStyleSheet("padding: 1px 6px; font-size: 11px;")
+        ts_ref.setToolTip("Perbarui info akun Tailscale")
+        ts_ref.clicked.connect(lambda: self._refresh_tailscale_account(manual=True))
+        ts_hdr.addWidget(ts_ref)
+        tsl.addLayout(ts_hdr)
+
+        self.ts_name_lbl = QLabel("Memeriksa akun...")
+        self.ts_name_lbl.setProperty("role", "tsName")
+        tsl.addWidget(self.ts_name_lbl)
+
+        self.ts_login_lbl = QLabel("—")
+        self.ts_login_lbl.setProperty("role", "tsLogin")
+        tsl.addWidget(self.ts_login_lbl)
+
+        ts_grid_box = QFrame()
+        ts_grid_box.setObjectName("TailscaleMetaGrid")
+        tg = QGridLayout(ts_grid_box)
+        tg.setContentsMargins(8, 6, 8, 6)
+        tg.setHorizontalSpacing(8)
+        tg.setVerticalSpacing(5)
+
+        def _qt_ts_kv(r: int, c: int, ktxt: str) -> QLabel:
+            b = QVBoxLayout()
+            b.setSpacing(1)
+            b.setContentsMargins(0, 0, 0, 0)
+            kl = QLabel(ktxt)
+            kl.setProperty("role", "tsKvK")
+            vl = QLabel("—")
+            vl.setProperty("role", "tsKvV")
+            b.addWidget(kl)
+            b.addWidget(vl)
+            tg.addLayout(b, r, c)
+            return vl
+
+        self.ts_ip_val = _qt_ts_kv(0, 0, "IP PC INI")
+        self.ts_host_val = _qt_ts_kv(0, 1, "PERANGKAT")
+        self.ts_peers_val = _qt_ts_kv(1, 0, "PEER AKTIF")
+        self.ts_relay_val = _qt_ts_kv(1, 1, "RELAY / VER")
+        tsl.addWidget(ts_grid_box)
+
+        self.ts_hint_lbl = QLabel("")
+        self.ts_hint_lbl.setStyleSheet("font-size: 10.5px; color: #94a3b8;")
+        self.ts_hint_lbl.setWordWrap(True)
+        self.ts_hint_lbl.hide()
+        tsl.addWidget(self.ts_hint_lbl)
+        lay.addWidget(self.ts_card)
+
         # Connection Footer
         foot = QFrame()
         foot.setObjectName("SidebarFooter")
@@ -491,7 +566,77 @@ class RifStbControlWindow(QMainWindow):
         ver.setAlignment(Qt.AlignmentFlag.AlignCenter)
         ver.setStyleSheet("font-size: 10.5px; color: #64748b; padding-top: 4px;")
         lay.addWidget(ver)
-        return sb
+
+        sb_scroll = QScrollArea()
+        sb_scroll.setWidgetResizable(True)
+        sb_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        sb_scroll.setFixedWidth(258)
+        sb_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        sb_scroll.setWidget(sb)
+        return sb_scroll
+
+    def _refresh_tailscale_account(self, manual: bool = False) -> None:
+        threading.Thread(
+            target=lambda: self.bridge.ts_account_loaded.emit(get_tailscale_account_info(), manual),
+            daemon=True,
+        ).start()
+
+    def _on_tailscale_account_loaded(self, info: TailscaleAccountInfo, manual: bool) -> None:
+        def _cut(s: str, n: int) -> str:
+            return (s[: n - 1] + "…") if len(s) > n else s
+
+        if info.connected:
+            self.ts_card.setProperty("tsState", "ok")
+            self.ts_status_pill.setText("● Aktif")
+            self.ts_status_pill.setProperty("navPill", "ready")
+            name_full = info.display_name or info.login_name or "Tailscale Terhubung"
+            sub_full = info.login_name or info.tailnet_name or "Tailnet Aktif"
+            self.ts_name_lbl.setText(_cut(name_full, 26))
+            self.ts_name_lbl.setToolTip(name_full)
+            self.ts_login_lbl.setText(_cut(sub_full, 28))
+            self.ts_login_lbl.setToolTip(
+                f"Akun: {info.login_name or '-'}\nTailnet: {info.tailnet_name or '-'}\nMagicDNS: {'Aktif' if info.magic_dns else 'Nonaktif'}"
+            )
+            self.ts_ip_val.setText(info.self_ip or "—")
+            self.ts_host_val.setText(_cut(info.hostname or "—", 13))
+            self.ts_host_val.setToolTip(info.hostname or "")
+            self.ts_peers_val.setText(f"{info.peers_online}/{info.peers_total} Online")
+            rv = f"{info.relay or '-'} • v{info.version}" if info.version else (info.relay or "—")
+            self.ts_relay_val.setText(_cut(rv, 14))
+            self.ts_relay_val.setToolTip(rv)
+            self.ts_hint_lbl.hide()
+            if manual:
+                self._toast(f"Tailscale aktif ({info.login_name or info.self_ip})")
+        elif info.installed:
+            self.ts_card.setProperty("tsState", "warn")
+            self.ts_status_pill.setText("● Login" if info.backend_state == "NeedsLogin" else "● Nonaktif")
+            self.ts_status_pill.setProperty("navPill", "checking")
+            self.ts_name_lbl.setText(info.display_name or "Tailscale Belum Aktif")
+            self.ts_login_lbl.setText(info.login_name or info.backend_state or "Offline")
+            self.ts_ip_val.setText(info.self_ip or "—")
+            self.ts_host_val.setText(info.hostname or "—")
+            self.ts_peers_val.setText(f"{info.peers_online}/{info.peers_total}")
+            self.ts_relay_val.setText(f"v{info.version}" if info.version else "—")
+            self.ts_hint_lbl.setText(info.error or "Aktifkan Tailscale untuk remote lintas kota.")
+            self.ts_hint_lbl.show()
+            if manual:
+                self._toast(info.error or "Tailscale belum aktif.")
+        else:
+            self.ts_card.setProperty("tsState", "off")
+            self.ts_status_pill.setText("Belum Ada")
+            self.ts_status_pill.setProperty("navPill", "offline")
+            self.ts_name_lbl.setText("Tailscale Belum Terpasang")
+            self.ts_login_lbl.setText("Mode Lokal (LAN / Wi-Fi)")
+            self.ts_ip_val.setText("—")
+            self.ts_host_val.setText("—")
+            self.ts_peers_val.setText("—")
+            self.ts_relay_val.setText("—")
+            self.ts_hint_lbl.setText("Pasang Tailscale di PC jika ingin remote STB beda kota.")
+            self.ts_hint_lbl.show()
+            if manual:
+                self._toast("Tailscale belum terpasang di komputer ini.")
+        _repolish(self.ts_card)
+        _repolish(self.ts_status_pill)
 
     def _switch_page(self, page_key: str) -> None:
         titles = {
@@ -2456,6 +2601,7 @@ class RifStbControlWindow(QMainWindow):
         self.cfg.save()
         self._update_mode_labels()
         self._schedule_auto_refresh()
+        self._refresh_tailscale_account()
 
     def _update_mode_labels(self) -> None:
         self.header_mode_badge.setText(f"Auto {self.cfg.refresh_interval} dtk" if self.cfg.auto_refresh else "On-Demand • 0% Loop")

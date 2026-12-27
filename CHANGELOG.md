@@ -2,6 +2,10 @@
 
 Catatan perubahan setiap rilis **RIF STB Control** (*Developed by Ruang Rifai*).
 
+## [6.5.0] — Kartu Info Akun Tailscale Live di Sidebar
+- **Panel Tailscale VPN di Sidebar:** Menampilkan detail akun Tailscale yang terhubung di komputer ini secara lengkap: status (`Aktif` / `Login` / `Nonaktif` / `Belum Ada`), nama akun, login email, IP Tailscale PC ini, hostname perangkat, jumlah peer online di Tailnet, region relay DERP & versi Tailscale, plus tombol refresh on-demand.
+- Sidebar mendukung auto-scroll halus di layar rendah agar kartu Tailscale dan footer koneksi STB tidak pernah terpotong.
+
 ## [6.4.0] — Live Offline Guard, Sidebar Status & Switcher Indicators
 - **Highlight Offline & Proteksi Tombol Dashboard:** Kartu Hero berubah highlight merah + muncul banner *"STB Sedang Mati / Offline"* dengan tombol **Coba Sambungkan Ulang**. Seluruh tombol kontrol di Dashboard otomatis dinonaktifkan saat STB offline agar tidak salah klik.
 - **Indikator Live Sidebar (`Siap` / `Offline`):** Bagian menu **Kontrol STB Aktif** (`Dashboard` s/d `File & Sistem`) kini menampilkan dot hijau + badge `Siap` saat terhubung, dot merah + badge `Offline` saat STB mati, dan dot kuning saat memeriksa.
