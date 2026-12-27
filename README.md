@@ -4,14 +4,15 @@
 
 # RR STB Control
 
-**Aplikasi desktop Linux native untuk kontrol & manajemen banyak STB Android TV — lewat Wi-Fi, Hotspot HP, kabel LAN, maupun lintas kota pakai Tailscale.**
+**Aplikasi desktop native untuk Linux & Windows (`.exe`) — kontrol & manajemen 1 sampai 100+ STB Android TV lewat Wi-Fi, Hotspot HP, LAN, maupun lintas kota pakai Tailscale.**
 
 *Developed by **Ruang Rifai***
 
-[![Platform](https://img.shields.io/badge/Platform-Linux-0ea5e9?style=for-the-badge&logo=linux&logoColor=white)](#-instalasi-cepat)
-[![UI](https://img.shields.io/badge/UI-GTK4_%2B_Libadwaita-2563eb?style=for-the-badge&logo=gnome&logoColor=white)](#️-tech-stack--arsitektur)
+[![Platform](https://img.shields.io/badge/Platform-Linux_%7C_Windows-0ea5e9?style=for-the-badge&logo=linux&logoColor=white)](#-instalasi-cepat)
+[![UI](https://img.shields.io/badge/UI-GTK4_%7C_Qt6_PySide6-2563eb?style=for-the-badge&logo=qt&logoColor=white)](#️-tech-stack--arsitektur)
 [![Python](https://img.shields.io/badge/Python-3.10+-10b981?style=for-the-badge&logo=python&logoColor=white)](#️-tech-stack--arsitektur)
-[![Tailscale](https://img.shields.io/badge/Remote-Tailscale_P2P-14b8a6?style=for-the-badge&logo=tailscale&logoColor=white)](#-setup-teknisi-10-stb-lintas-kota)
+[![Tailscale](https://img.shields.io/badge/Remote-Tailscale_P2P-14b8a6?style=for-the-badge&logo=tailscale&logoColor=white)](#-panduan-setup-tailscale-dari-nol-simpel-untuk-pemula--teknisi-10-stb)
+[![Release](https://img.shields.io/github/v/release/mohnipaki27/rr-stb-control?style=for-the-badge&color=f59e0b)](https://github.com/mohnipaki27/rr-stb-control/releases/latest)
 [![License](https://img.shields.io/badge/License-MIT-64748b?style=for-the-badge)](LICENSE)
 
 [⚡ Instalasi](#-instalasi-cepat) •
@@ -50,6 +51,12 @@ Jadinya dibikin **RR STB Control** — aplikasi desktop **native Linux** (bukan 
 
 ## ⚡ Instalasi Cepat
 
+### 🪟 Windows 10 / 11 (64-bit) — Langsung Pakai (`.exe`)
+1. Unduh installer modern **`RR-STB-Control-v6.0.0-Windows-Setup.exe`** di halaman **[Releases terbaru](https://github.com/mohnipaki27/rr-stb-control/releases/latest)** *(sudah **termasuk `adb.exe` & `scrcpy.exe`** di dalamnya — tidak perlu install alat tambahan!)*.
+2. Klik dua kali → **Next → Install → Finish**. *(Tersedia juga versi `Windows-Portable.zip` tanpa install).*
+3. Untuk remote STB beda kota/jaringan, pasang **[Tailscale for Windows](https://tailscale.com/download/windows)** lalu login akun kamu.
+
+### 🐧 Linux (1 Baris — Semua Distro)
 Cukup clone lalu jalankan `./install.sh`. Script otomatis mendeteksi distro Linux kamu (**Arch / CachyOS / Manjaro**, **Ubuntu / Debian / Mint / Pop!_OS**, **Fedora / Nobara**, **openSUSE**) dan memasang semua dependensi yang belum ada (`GTK 4`, `Libadwaita`, `PyGObject`, `PyCairo`, `ADB`, `Scrcpy`, `Tailscale`, dan terminal).
 
 ```bash
@@ -197,12 +204,13 @@ Folder `core/` sengaja dipisah bersih dari UI Linux supaya kode intinya bisa dip
 | :--- | :--- | :--- |
 | **Core Engine (OS-Agnostic)** | Python 3 (ADB, Fleet, Provisioner, Config) | [`rr_stb_control/core/`](rr_stb_control/core/) |
 | **Linux Desktop UI** | GTK 4 + Libadwaita + PyCairo + GTK4 CSS | [`rr_stb_control/ui/`](rr_stb_control/ui/) |
-| **Interactive Shell** | Bash + Android `mksh` PTY | [`rr_stb_control/scripts/stb-shell.sh`](rr_stb_control/scripts/stb-shell.sh) |
-| **Installer & Packaging** | Universal Bash Installer + Arch `PKGBUILD` | [`install.sh`](install.sh), [`packaging/arch/PKGBUILD`](packaging/arch/PKGBUILD) |
+| **Windows Desktop UI** | Qt 6 (PySide6) + QPainter 60 FPS + QSS | [`rr_stb_control/ui_qt/`](rr_stb_control/ui_qt/) |
+| **Interactive Shell** | Bash + PowerShell + Android `mksh` PTY | [`rr_stb_control/scripts/`](rr_stb_control/scripts/) |
+| **Installer & Packaging** | Universal Linux Installer, Arch `PKGBUILD`, Inno Setup `.exe` | [`install.sh`](install.sh), [`packaging/`](packaging/) |
 
 ### 🗺️ Roadmap
 - [x] **v5.0 — Linux Native Edition:** Multi-STB Fleet, Batch Install APK, 1-Klik Tailscale & Magisk Wizard, Universal Linux Installer.
-- [ ] **v6.0 — Windows Edition (`.exe`):** Porting UI Windows menggunakan `core/` yang sama + bundle `adb.exe` & `scrcpy.exe`.
+- [x] **v6.0 — Windows Native Edition (`.exe`):** UI Qt 6 (PySide6) + bundle `adb.exe` & `scrcpy.exe` + Modern Inno Setup Installer & auto-build GitHub Actions.
 
 ---
 

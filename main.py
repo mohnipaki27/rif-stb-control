@@ -3,7 +3,16 @@
 
 import sys
 
-from rr_stb_control.ui.app import main
+
+def main() -> int:
+    if sys.platform == "win32":
+        from rr_stb_control.ui_qt.app import main as win_main
+
+        return win_main()
+    from rr_stb_control.ui.app import main as linux_main
+
+    return linux_main()
+
 
 if __name__ == "__main__":
     sys.exit(main())

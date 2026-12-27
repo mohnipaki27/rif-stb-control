@@ -338,7 +338,7 @@ def provision_tailscale_on_stb(
 
     emit(0.76, "Memasang binary dan script auto-start boot (tanpa sentuh /system)...")
     boot_script = _build_boot_script(chk.has_tun)
-    with tempfile.NamedTemporaryFile("w", delete=False, encoding="utf-8") as tf:
+    with tempfile.NamedTemporaryFile("w", delete=False, encoding="utf-8", newline="\n") as tf:
         tf.write(boot_script)
         local_boot_path = tf.name
     try:

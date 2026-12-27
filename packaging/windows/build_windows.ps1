@@ -1,0 +1,104 @@
+﻿# ==============================================================================
+#  RR STB Control — Automated Windows Build & Modern Installer Script
+#  Bundles: PySide6 App + ADB + Scrcpy -> Standalone .exe + Inno Setup Installer
+# ==============================================================================
+$ErrorActionPreference = "Stop"
+
+$RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
+Set-Location $RepoRoot
+
+$Version = "6.0.0"
+$BuildTools = Join-Path $RepoRoot "build_tools"
+$ScrcpyDir = Join-Path $BuildTools "scrcpy"
+$ReleaseOut = Join-Path $RepoRoot "release_out"
+
+Write-Host "=== [1/6] Installing Python build dependencies ===" -ForegroundColor Cyan
+python -m pip install --upgrade pip
+python -m pip install -r (Join-Path $RepoRoot "packaging\windows\requirements-windows.txt")
+
+Write-Host "=== [2/6] Compiling Python sources & running headless Qt6 smoke test ===" -ForegroundColor Cyan
+python -m py_compile main.py main_windows.py rr_stb_control\__init__.py rr_stb_control\core\adb_engine.py rr_stb_control\core\config.py rr_stb_control\core\fleet.py rr_stb_control\core\provisioner.py rr_stb_control\ui_qt\app.py rr_stb_control\ui_qt\dialogs.py rr_stb_control\ui_qt\style.py rr_stb_control\ui_qt\widgets.py
+
+$env:QT_QPA_PLATFORM = "offscreen"
+python main_windows.py --smoke-test
+if ($LASTEXITCODE -ne 0) { throw "Source smoke test failed!" }
+
+Write-Host "=== [3/6] Downloading official Scrcpy + ADB bundle (Windows x64) ===" -ForegroundColor Cyan
+if (Test-Path $BuildTools) { Remove-Item -Recurse -Force $BuildTools }
+New-Item -ItemType Directory -Force -Path $ScrcpyDir | Out-Null
+
+$headers = @{ "User-Agent" = "RR-STB-Control-Builder" }
+if ($env:GITHUB_TOKEN) { $headers["Authorization"] = "Bearer $($env:GITHUB_TOKEN)" }
+$rel = Invoke-RestMethod -Uri "https://api.github.com/repos/Genymobile/scrcpy/releases/latest" -Headers $headers
+$asset = $rel.assets | Where-Object { $_.name -match "scrcpy-win64-.*\.zip$" } | Select-Object -First 1
+if (-not $asset) { throw "Could not locate official scrcpy-win64 zip asset!" }
+
+$zipPath = Join-Path $BuildTools $asset.name
+Write-Host "Downloading $($asset.name)..." -ForegroundColor Gray
+Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zipPath -UseBasicParsing
+
+$extractTmp = Join-Path $BuildTools "extract"
+Expand-Archive -Path $zipPath -DestinationPath $extractTmp -Force
+$innerDir = Get-ChildItem -Path $extractTmp -Directory | Select-Object -First 1
+if ($innerDir) {
+    Copy-Item -Path (Join-Path $innerDir.FullName "*") -Destination $ScrcpyDir -Recurse -Force
+} else {
+    Copy-Item -Path (Join-Path $extractTmp "*") -Destination $ScrcpyDir -Recurse -Force
+}
+if (-not (Test-Path (Join-Path $ScrcpyDir "scrcpy.exe"))) { throw "scrcpy.exe missing after extract!" }
+if (-not (Test-Path (Join-Path $ScrcpyDir "adb.exe"))) { throw "adb.exe missing after extract!" }
+Write-Host "Bundled scrcpy.exe + adb.exe ready!" -ForegroundColor Green
+
+Write-Host "=== [4/6] Building RR-STB-Control.exe with PyInstaller ===" -ForegroundColor Cyan
+if (Test-Path "dist") { Remove-Item -Recurse -Force "dist" }
+if (Test-Path "build") { Remove-Item -Recurse -Force "build" }
+
+python -m PyInstaller `
+    --noconfirm `
+    --onedir `
+    --windowed `
+    --name "RR-STB-Control" `
+    --icon "assets\rr-stb-control.ico" `
+    --add-data "assets;assets" `
+    --add-data "rr_stb_control\scripts\stb-shell.ps1;rr_stb_control\scripts" `
+    --exclude-module "gi" `
+    --exclude-module "cairo" `
+    --exclude-module "rr_stb_control.ui" `
+    main_windows.py
+
+# Place bundled scrcpy + adb right next to RR-STB-Control.exe under tools\scrcpy
+$bundleTools = Join-Path $RepoRoot "dist\RR-STB-Control\tools\scrcpy"
+New-Item -ItemType Directory -Force -Path $bundleTools | Out-Null
+Copy-Item -Path (Join-Path $ScrcpyDir "*") -Destination $bundleTools -Recurse -Force
+# Also copy assets beside exe for direct icon references in Inno Setup
+$bundleAssets = Join-Path $RepoRoot "dist\RR-STB-Control\assets"
+New-Item -ItemType Directory -Force -Path $bundleAssets | Out-Null
+Copy-Item -Path (Join-Path $RepoRoot "assets\*") -Destination $bundleAssets -Force
+
+Write-Host "=== [5/6] Smoke-testing compiled RR-STB-Control.exe ===" -ForegroundColor Cyan
+$builtExe = Join-Path $RepoRoot "dist\RR-STB-Control\RR-STB-Control.exe"
+$env:QT_QPA_PLATFORM = "offscreen"
+$p = Start-Process -FilePath $builtExe -ArgumentList "--smoke-test" -NoNewWindow -PassThru -Wait
+if ($p.ExitCode -ne 0) { throw "Compiled RR-STB-Control.exe smoke test failed with exit code $($p.ExitCode)!" }
+Write-Host "Compiled .exe smoke test PASSED!" -ForegroundColor Green
+
+Write-Host "=== [6/6] Packaging Modern Setup Installer (.exe) & Portable ZIP ===" -ForegroundColor Cyan
+if (Test-Path $ReleaseOut) { Remove-Item -Recurse -Force $ReleaseOut }
+New-Item -ItemType Directory -Force -Path $ReleaseOut | Out-Null
+
+$portableZip = Join-Path $ReleaseOut "RR-STB-Control-v$Version-Windows-Portable.zip"
+Compress-Archive -Path (Join-Path $RepoRoot "dist\RR-STB-Control\*") -DestinationPath $portableZip -Force
+Write-Host "Created: $portableZip" -ForegroundColor Green
+
+$iscc = Get-Command "ISCC.exe" -ErrorAction SilentlyContinue
+if (-not $iscc) {
+    $cand = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+    if (Test-Path $cand) { $iscc = Get-Item $cand }
+}
+if (-not $iscc) { throw "Inno Setup 6 (ISCC.exe) not found!" }
+
+& $iscc.FullName (Join-Path $RepoRoot "packaging\windows\installer.iss")
+if ($LASTEXITCODE -ne 0) { throw "Inno Setup compilation failed!" }
+
+Get-ChildItem $ReleaseOut | Format-Table Name, @{Label="SizeMB";Expression={[math]::Round($_.Length/1MB, 2)}}
+Write-Host "=== BUILD COMPLETED 100% CLEAN ===" -ForegroundColor Green

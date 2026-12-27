@@ -1,0 +1,431 @@
+from __future__ import annotations
+
+import math
+
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
+from PySide6.QtGui import (
+    QColor,
+    QFont,
+    QLinearGradient,
+    QPainter,
+    QPainterPath,
+    QPen,
+    QRadialGradient,
+)
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
+
+
+BADGE_PALETTES: dict[str, tuple[QColor, QColor, QColor]] = {
+    "sky": (QColor(56, 189, 248, 42), QColor(56, 189, 248, 92), QColor("#38bdf8")),
+    "emerald": (QColor(16, 185, 129, 42), QColor(16, 185, 129, 92), QColor("#34d399")),
+    "amber": (QColor(245, 158, 11, 42), QColor(245, 158, 11, 92), QColor("#fbbf24")),
+    "coral": (QColor(244, 63, 94, 42), QColor(244, 63, 94, 92), QColor("#fb7185")),
+    "teal": (QColor(20, 184, 166, 42), QColor(20, 184, 166, 92), QColor("#2dd4bf")),
+    "blue": (QColor(59, 130, 246, 42), QColor(59, 130, 246, 92), QColor("#60a5fa")),
+}
+
+
+class IconBadge(QWidget):
+    """Dead-center colored squircle vector badge (HiDPI crisp on Windows without external icon themes)."""
+
+    def __init__(self, glyph: str, tone: str = "sky", small: bool = False, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._glyph = glyph
+        self._tone = tone
+        self._small = small
+        sz = 28 if small else 36
+        self.setFixedSize(sz, sz)
+
+    def set_tone(self, tone: str) -> None:
+        self._tone = tone
+        self.update()
+
+    def paintEvent(self, _ev) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        bg, bd, fg = BADGE_PALETTES.get(self._tone, BADGE_PALETTES["sky"])
+        r = 8.0 if self._small else 10.0
+        rect = QRectF(0.75, 0.75, self.width() - 1.5, self.height() - 1.5)
+        p.setBrush(bg)
+        p.setPen(QPen(bd, 1.1))
+        p.drawRoundedRect(rect, r, r)
+
+        # Draw crisp centered vector glyph inside inner box
+        cx = self.width() / 2.0
+        cy = self.height() / 2.0
+        s = 6.2 if self._small else 8.0
+        pen = QPen(fg, 1.65, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+        p.setPen(pen)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+
+        g = self._glyph
+        if g == "tv":
+            p.drawRoundedRect(QRectF(cx - s, cy - s * 0.72, s * 2, s * 1.25), 2.0, 2.0)
+            p.drawLine(QPointF(cx - s * 0.45, cy + s * 0.85), QPointF(cx + s * 0.45, cy + s * 0.85))
+        elif g == "monitor":
+            p.drawRoundedRect(QRectF(cx - s, cy - s * 0.75, s * 2, s * 1.5), 2.0, 2.0)
+            p.drawLine(QPointF(cx - s * 0.65, cy + s * 0.15), QPointF(cx - s * 0.25, cy - s * 0.35))
+            p.drawLine(QPointF(cx - s * 0.25, cy - s * 0.35), QPointF(cx + s * 0.15, cy + s * 0.25))
+            p.drawLine(QPointF(cx + s * 0.15, cy + s * 0.25), QPointF(cx + s * 0.65, cy - s * 0.2))
+        elif g == "vol_down":
+            p.drawPolygon([QPointF(cx - s * 0.7, cy - s * 0.28), QPointF(cx - s * 0.25, cy - s * 0.28), QPointF(cx + s * 0.2, cy - s * 0.68), QPointF(cx + s * 0.2, cy + s * 0.68), QPointF(cx - s * 0.25, cy + s * 0.28), QPointF(cx - s * 0.7, cy + s * 0.28)])
+            p.drawLine(QPointF(cx + s * 0.5, cy), QPointF(cx + s * 0.9, cy))
+        elif g == "vol_up":
+            p.drawPolygon([QPointF(cx - s * 0.75, cy - s * 0.28), QPointF(cx - s * 0.3, cy - s * 0.28), QPointF(cx + s * 0.12, cy - s * 0.68), QPointF(cx + s * 0.12, cy + s * 0.68), QPointF(cx - s * 0.3, cy + s * 0.28), QPointF(cx - s * 0.75, cy + s * 0.28)])
+            p.drawLine(QPointF(cx + s * 0.42, cy), QPointF(cx + s * 0.9, cy))
+            p.drawLine(QPointF(cx + s * 0.66, cy - s * 0.24), QPointF(cx + s * 0.66, cy + s * 0.24))
+        elif g == "vol_mute":
+            p.drawPolygon([QPointF(cx - s * 0.75, cy - s * 0.28), QPointF(cx - s * 0.3, cy - s * 0.28), QPointF(cx + s * 0.12, cy - s * 0.68), QPointF(cx + s * 0.12, cy + s * 0.68), QPointF(cx - s * 0.3, cy + s * 0.28), QPointF(cx - s * 0.75, cy + s * 0.28)])
+            p.drawLine(QPointF(cx + s * 0.42, cy - s * 0.26), QPointF(cx + s * 0.88, cy + s * 0.26))
+            p.drawLine(QPointF(cx + s * 0.88, cy - s * 0.26), QPointF(cx + s * 0.42, cy + s * 0.26))
+        elif g == "camera":
+            p.drawRoundedRect(QRectF(cx - s * 0.9, cy - s * 0.55, s * 1.8, s * 1.25), 2.2, 2.2)
+            p.drawEllipse(QPointF(cx, cy + s * 0.08), s * 0.35, s * 0.35)
+        elif g == "apk":
+            p.drawRoundedRect(QRectF(cx - s * 0.78, cy - s * 0.78, s * 1.56, s * 1.56), 2.5, 2.5)
+            p.drawLine(QPointF(cx, cy - s * 0.42), QPointF(cx, cy + s * 0.42))
+            p.drawLine(QPointF(cx - s * 0.36, cy + s * 0.08), QPointF(cx, cy + s * 0.44))
+            p.drawLine(QPointF(cx + s * 0.36, cy + s * 0.08), QPointF(cx, cy + s * 0.44))
+        elif g == "apps":
+            d = s * 0.45
+            for dx in (-d, d):
+                for dy in (-d, d):
+                    p.drawRoundedRect(QRectF(cx + dx - s * 0.28, cy + dy - s * 0.28, s * 0.56, s * 0.56), 1.4, 1.4)
+        elif g == "broom":
+            p.drawLine(QPointF(cx - s * 0.6, cy + s * 0.6), QPointF(cx + s * 0.6, cy - s * 0.6))
+            p.drawLine(QPointF(cx - s * 0.75, cy + s * 0.25), QPointF(cx - s * 0.25, cy + s * 0.75))
+            p.drawEllipse(QPointF(cx + s * 0.48, cy + s * 0.48), s * 0.14, s * 0.14)
+        elif g == "upload":
+            p.drawLine(QPointF(cx, cy + s * 0.5), QPointF(cx, cy - s * 0.6))
+            p.drawLine(QPointF(cx - s * 0.45, cy - s * 0.15), QPointF(cx, cy - s * 0.62))
+            p.drawLine(QPointF(cx + s * 0.45, cy - s * 0.15), QPointF(cx, cy - s * 0.62))
+            p.drawLine(QPointF(cx - s * 0.72, cy + s * 0.72), QPointF(cx + s * 0.72, cy + s * 0.72))
+        elif g == "gear":
+            p.drawEllipse(QPointF(cx, cy), s * 0.45, s * 0.45)
+            for k in range(6):
+                a = math.radians(k * 60)
+                p.drawLine(
+                    QPointF(cx + s * 0.55 * math.cos(a), cy + s * 0.55 * math.sin(a)),
+                    QPointF(cx + s * 0.85 * math.cos(a), cy + s * 0.85 * math.sin(a)),
+                )
+        elif g == "vpn":
+            p.drawEllipse(QPointF(cx, cy), s * 0.78, s * 0.78)
+            p.drawLine(QPointF(cx - s * 0.76, cy), QPointF(cx + s * 0.76, cy))
+            p.drawEllipse(QPointF(cx, cy), s * 0.36, s * 0.78)
+        elif g == "moon":
+            p.drawArc(QRectF(cx - s * 0.72, cy - s * 0.72, s * 1.44, s * 1.44), 45 * 16, 250 * 16)
+        elif g == "reboot":
+            p.drawArc(QRectF(cx - s * 0.72, cy - s * 0.72, s * 1.44, s * 1.44), 130 * 16, 280 * 16)
+            p.drawLine(QPointF(cx, cy - s * 0.88), QPointF(cx, cy - s * 0.15))
+        elif g == "remote":
+            p.drawRoundedRect(QRectF(cx - s * 0.58, cy - s * 0.85, s * 1.16, s * 1.70), 3.0, 3.0)
+            p.drawEllipse(QPointF(cx, cy - s * 0.25), s * 0.22, s * 0.22)
+        elif g == "keyboard":
+            p.drawRoundedRect(QRectF(cx - s * 0.92, cy - s * 0.55, s * 1.84, s * 1.10), 2.2, 2.2)
+            p.drawLine(QPointF(cx - s * 0.45, cy + s * 0.2), QPointF(cx + s * 0.45, cy + s * 0.2))
+        elif g == "folder":
+            path = QPainterPath()
+            path.moveTo(cx - s * 0.85, cy - s * 0.62)
+            path.lineTo(cx - s * 0.15, cy - s * 0.62)
+            path.lineTo(cx + s * 0.05, cy - s * 0.38)
+            path.lineTo(cx + s * 0.85, cy - s * 0.38)
+            path.lineTo(cx + s * 0.85, cy + s * 0.65)
+            path.lineTo(cx - s * 0.85, cy + s * 0.65)
+            path.closeSubpath()
+            p.drawPath(path)
+        elif g == "fleet":
+            p.drawRoundedRect(QRectF(cx - s * 0.85, cy - s * 0.75, s * 0.72, s * 0.62), 1.6, 1.6)
+            p.drawRoundedRect(QRectF(cx + s * 0.13, cy - s * 0.75, s * 0.72, s * 0.62), 1.6, 1.6)
+            p.drawRoundedRect(QRectF(cx - s * 0.36, cy + s * 0.15, s * 0.72, s * 0.62), 1.6, 1.6)
+        elif g == "key":
+            p.drawEllipse(QPointF(cx - s * 0.35, cy), s * 0.36, s * 0.36)
+            p.drawLine(QPointF(cx + s * 0.02, cy), QPointF(cx + s * 0.82, cy))
+            p.drawLine(QPointF(cx + s * 0.55, cy), QPointF(cx + s * 0.55, cy + s * 0.32))
+        else:
+            p.drawEllipse(QPointF(cx, cy), s * 0.6, s * 0.6)
+
+
+class TileButton(QPushButton):
+    """Tactile 2-line Control Center button with centered colored IconBadge."""
+
+    def __init__(self, title: str, subtitle: str, glyph: str, tone: str, danger: bool = False) -> None:
+        super().__init__()
+        self.setProperty("tile", "danger" if danger else "normal")
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setMinimumHeight(56)
+
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(10, 8, 10, 8)
+        lay.setSpacing(10)
+        lay.addWidget(IconBadge(glyph, tone, small=False))
+
+        col = QVBoxLayout()
+        col.setSpacing(1)
+        col.setContentsMargins(0, 0, 0, 0)
+        t = QLabel(title)
+        t.setStyleSheet("font-size: 12.5px; font-weight: 700; color: #f1f5f9; background: transparent;")
+        s = QLabel(subtitle)
+        s.setStyleSheet("font-size: 10.5px; color: #7c8ca3; background: transparent;")
+        col.addWidget(t)
+        col.addWidget(s)
+        lay.addLayout(col, 1)
+
+
+class HeroWaveWidget(QWidget):
+    """Ambient animated spotlight + drifting dual sine waves behind Hero content."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._phase = 0.0
+        self._state = "checking"
+        self._timer = QTimer(self)
+        self._timer.setInterval(33)
+        self._timer.timeout.connect(self._tick)
+
+    def set_state(self, state: str) -> None:
+        self._state = state
+        self.update()
+
+    def showEvent(self, ev) -> None:
+        super().showEvent(ev)
+        self._timer.start()
+
+    def hideEvent(self, ev) -> None:
+        super().hideEvent(ev)
+        self._timer.stop()
+
+    def _tick(self) -> None:
+        speed = 0.045 if self._state == "online" else (0.075 if self._state == "checking" else 0.012)
+        self._phase = (self._phase + speed) % (math.tau * 4)
+        self.update()
+
+    def paintEvent(self, _ev) -> None:
+        w, h = self.width(), self.height()
+        if w <= 0 or h <= 0:
+            return
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+
+        if self._state == "online":
+            c1, c2 = (16, 185, 129), (56, 189, 248)
+        elif self._state == "checking":
+            c1, c2 = (245, 158, 11), (56, 189, 248)
+        else:
+            c1, c2 = (244, 63, 94), (100, 116, 139)
+
+        # Rounded clip
+        clip = QPainterPath()
+        clip.addRoundedRect(QRectF(0, 0, w, h), 17, 17)
+        p.setClipPath(clip)
+
+        spot = QRadialGradient(w * 0.82, h * 0.18, max(w * 0.55, 120.0))
+        spot.setColorAt(0.0, QColor(*c2, 44))
+        spot.setColorAt(0.55, QColor(*c1, 18))
+        spot.setColorAt(1.0, QColor(0, 0, 0, 0))
+        p.fillRect(0, 0, w, h, spot)
+
+        amp_scale = 1.0 if self._state == "online" else (0.65 if self._state == "checking" else 0.22)
+        waves = [
+            (c2, 42, 1.8, 0.011, 1.0, h * 0.76, 11.0 * amp_scale),
+            (c1, 52, 1.5, 0.016, -1.35, h * 0.82, 8.0 * amp_scale),
+        ]
+        for rgb, alpha, lw, freq, mult, base_y, amp in waves:
+            path = QPainterPath()
+            step = 10
+            for x in range(0, w + step, step):
+                fade = min(1.0, max(0.0, (x - w * 0.15) / max(w * 0.45, 1.0)))
+                y = base_y + math.sin(x * freq + self._phase * mult) * amp * fade
+                if x == 0:
+                    path.moveTo(x, y)
+                else:
+                    path.lineTo(x, y)
+
+            fill_path = QPainterPath(path)
+            fill_path.lineTo(w, h)
+            fill_path.lineTo(0, h)
+            fill_path.closeSubpath()
+            fg = QLinearGradient(0, base_y - 14, 0, h)
+            fg.setColorAt(0.0, QColor(*rgb, int(alpha * 0.55)))
+            fg.setColorAt(1.0, QColor(*rgb, 0))
+            p.fillPath(fill_path, fg)
+
+            p.setPen(QPen(QColor(*rgb, min(255, int(alpha * 1.7))), lw))
+            p.drawPath(path)
+
+
+class LiveActivityBarsWidget(QWidget):
+    """5-bar animated activity visualizer beside active TV app title."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._phase = 0.0
+        self._mode = "offline"
+        self.setFixedSize(34, 24)
+        self._timer = QTimer(self)
+        self._timer.setInterval(45)
+        self._timer.timeout.connect(self._tick)
+
+    def set_mode(self, mode: str) -> None:
+        self._mode = mode
+        self.update()
+
+    def showEvent(self, ev) -> None:
+        super().showEvent(ev)
+        self._timer.start()
+
+    def hideEvent(self, ev) -> None:
+        super().hideEvent(ev)
+        self._timer.stop()
+
+    def _tick(self) -> None:
+        if self._mode != "offline":
+            self._phase += 0.24 if self._mode == "video" else 0.10
+            self.update()
+
+    def paintEvent(self, _ev) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        bar_w, gap, count = 3.6, 3.2, 5
+        total_w = count * bar_w + (count - 1) * gap
+        x0 = (self.width() - total_w) / 2.0
+
+        if self._mode == "video":
+            color = QColor(250, 166, 38, 235)
+        elif self._mode == "ui":
+            color = QColor(41, 204, 143, 235)
+        else:
+            color = QColor(97, 107, 128, 220)
+
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(color)
+        for i in range(count):
+            if self._mode == "offline":
+                frac = 0.22
+            elif self._mode == "video":
+                frac = 0.28 + 0.68 * abs(math.sin(self._phase + i * 0.95))
+            else:
+                frac = 0.30 + 0.32 * abs(math.sin(self._phase + i * 0.7))
+            bh = max(4.0, (self.height() - 4.0) * frac)
+            x = x0 + i * (bar_w + gap)
+            y = (self.height() - bh) / 2.0
+            p.drawRoundedRect(QRectF(x, y, bar_w, bh), bar_w / 2.0, bar_w / 2.0)
+
+
+class StudioGaugeWidget(QWidget):
+    """60 FPS hardware-studio circular instrument gauge with 24 perimeter ticks."""
+
+    def __init__(
+        self,
+        title: str,
+        color_start: tuple[int, int, int] = (38, 158, 250),
+        color_end: tuple[int, int, int] = (16, 199, 158),
+        size: int = 136,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.title = title
+        self.c_start = QColor(*color_start)
+        self.c_end = QColor(*color_end)
+        self._current = 0.0
+        self._target = 0.0
+        self._display_value = "—"
+        self._subtitle = "Menunggu"
+        self.setMinimumSize(size, size)
+
+        self._timer = QTimer(self)
+        self._timer.setInterval(16)
+        self._timer.timeout.connect(self._tick)
+
+    def set_colors(self, start: tuple[int, int, int], end: tuple[int, int, int]) -> None:
+        self.c_start = QColor(*start)
+        self.c_end = QColor(*end)
+        self.update()
+
+    def set_value(self, fraction: float, display_value: str, subtitle: str) -> None:
+        self._target = max(0.0, min(1.0, fraction))
+        self._display_value = display_value
+        self._subtitle = subtitle
+        if not self._timer.isActive():
+            self._timer.start()
+        self.update()
+
+    def _tick(self) -> None:
+        diff = self._target - self._current
+        if abs(diff) < 0.003:
+            self._current = self._target
+            self._timer.stop()
+        else:
+            self._current += diff * 0.14
+        self.update()
+
+    def paintEvent(self, _ev) -> None:
+        w, h = self.width(), self.height()
+        cx, cy = w / 2.0, h / 2.0
+        radius = min(w, h) / 2.0 - 15.0
+        if radius < 16:
+            return
+
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+
+        # 24 instrument ticks (135 deg -> 405 deg clockwise in screen coords)
+        tick_count = 24
+        for i in range(tick_count + 1):
+            frac = i / tick_count
+            ang = math.radians(135.0 + 270.0 * frac)
+            is_major = (i % 6 == 0)
+            r_in = radius + 6.0
+            r_out = radius + (10.5 if is_major else 8.5)
+            lit = frac <= self._current + 0.01 and self._current > 0.01
+            if lit:
+                col = QColor(self.c_end.red(), self.c_end.green(), self.c_end.blue(), 185 if is_major else 105)
+            else:
+                col = QColor(255, 255, 255, 42 if is_major else 22)
+            p.setPen(QPen(col, 1.6 if is_major else 1.0))
+            p.drawLine(
+                QPointF(cx + r_in * math.cos(ang), cy + r_in * math.sin(ang)),
+                QPointF(cx + r_out * math.cos(ang), cy + r_out * math.sin(ang)),
+            )
+
+        arc_rect = QRectF(cx - radius, cy - radius, radius * 2.0, radius * 2.0)
+
+        # Track arc (Qt angles: 0=3 o'clock, positive=CCW; 225 deg -> -270 deg CW)
+        p.setPen(QPen(QColor(255, 255, 255, 20), 7.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        p.drawArc(arc_rect, int(225 * 16), int(-270 * 16))
+
+        if self._current > 0.005:
+            span = -270.0 * self._current
+            grad = QLinearGradient(cx - radius, cy + radius, cx + radius, cy - radius)
+            grad.setColorAt(0.0, self.c_start)
+            grad.setColorAt(1.0, self.c_end)
+
+            bloom = QLinearGradient(cx - radius, cy + radius, cx + radius, cy - radius)
+            bloom.setColorAt(0.0, QColor(self.c_start.red(), self.c_start.green(), self.c_start.blue(), 55))
+            bloom.setColorAt(1.0, QColor(self.c_end.red(), self.c_end.green(), self.c_end.blue(), 55))
+
+            p.setPen(QPen(bloom, 13.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            p.drawArc(arc_rect, int(225 * 16), int(span * 16))
+
+            p.setPen(QPen(grad, 7.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            p.drawArc(arc_rect, int(225 * 16), int(span * 16))
+
+            tip_rad = math.radians(135.0 + 270.0 * self._current)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(255, 255, 255, 240))
+            p.drawEllipse(QPointF(cx + radius * math.cos(tip_rad), cy + radius * math.sin(tip_rad)), 2.8, 2.8)
+
+        # Text labels
+        f_top = QFont("Segoe UI", 8, QFont.Weight.Bold)
+        p.setFont(f_top)
+        p.setPen(QColor("#94a3b8"))
+        p.drawText(QRectF(cx - 56, cy - 30, 112, 16), Qt.AlignmentFlag.AlignCenter, self.title)
+
+        f_val = QFont("Segoe UI", 15, QFont.Weight.Bold)
+        p.setFont(f_val)
+        p.setPen(QColor("#f8fafc"))
+        p.drawText(QRectF(cx - 56, cy - 12, 112, 26), Qt.AlignmentFlag.AlignCenter, self._display_value)
+
+        f_sub = QFont("Segoe UI", 8)
+        p.setFont(f_sub)
+        p.setPen(QColor("#94a3b8"))
+        p.drawText(QRectF(cx - 58, cy + 16, 116, 16), Qt.AlignmentFlag.AlignCenter, self._subtitle[:20])

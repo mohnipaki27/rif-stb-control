@@ -80,27 +80,40 @@ def discover_tailscale_peers() -> tuple[list[TailscalePeer], str]:
 
 
 def _detect_local_ipv4_subnets() -> list[ipaddress.IPv4Network]:
-    """Detects private IPv4 /24 subnets attached to local LAN/Wi-Fi interfaces (excludes Tailscale 100.64/10)."""
+    """Detects private IPv4 /24 subnets on Linux and Windows (excludes loopback & Tailscale 100.64/10)."""
+    import sys
+
     nets: list[ipaddress.IPv4Network] = []
-    rc, out, _ = _run(["ip", "-4", "addr", "show"], timeout=3.0)
-    if rc == 0:
-        for m in re.finditer(r"inet\s+(\d+\.\d+\.\d+\.\d+)/(\d+)", out):
-            ip_s, prefix = m.group(1), int(m.group(2))
+    ts_net = ipaddress.IPv4Network("100.64.0.0/10")
+
+    def _add_ip(ip_s: str) -> None:
+        try:
             ip_obj = ipaddress.IPv4Address(ip_s)
-            if ip_obj.is_loopback or ip_obj in ipaddress.IPv4Network("100.64.0.0/10"):
-                continue
-            if not ip_obj.is_private:
-                continue
-            net = ipaddress.IPv4Network(f"{ip_s}/24", strict=False)
-            if net not in nets:
-                nets.append(net)
+        except ValueError:
+            return
+        if ip_obj.is_loopback or ip_obj in ts_net or not ip_obj.is_private:
+            return
+        net = ipaddress.IPv4Network(f"{ip_s}/24", strict=False)
+        if net not in nets:
+            nets.append(net)
+
+    if sys.platform == "win32":
+        rc, out, _ = _run(["ipconfig"], timeout=4.0)
+        if rc == 0:
+            for m in re.finditer(r"IPv4[^:\n]*:\s*(\d+\.\d+\.\d+\.\d+)", out):
+                _add_ip(m.group(1))
+    else:
+        rc, out, _ = _run(["ip", "-4", "addr", "show"], timeout=3.0)
+        if rc == 0:
+            for m in re.finditer(r"inet\s+(\d+\.\d+\.\d+\.\d+)/(\d+)", out):
+                _add_ip(m.group(1))
+
     if not nets:
         try:
             s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
             s.connect(("8.8.8.8", 80))
-            local_ip = s.getsockname()[0]
+            _add_ip(s.getsockname()[0])
             s.close()
-            nets.append(ipaddress.IPv4Network(f"{local_ip}/24", strict=False))
         except Exception:
             pass
     return nets

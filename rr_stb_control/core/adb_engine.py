@@ -8,6 +8,7 @@ import shlex
 import shutil
 import socket
 import subprocess
+import sys
 import time
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -15,6 +16,45 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from .config import AppConfig, StbDevice
+
+IS_WINDOWS = sys.platform == "win32"
+
+
+def app_base_dir() -> Path:
+    """Returns project root or PyInstaller bundle directory."""
+    if getattr(sys, "frozen", False):
+        if hasattr(sys, "_MEIPASS"):
+            return Path(sys._MEIPASS)
+        return Path(sys.executable).resolve().parent
+    return Path(__file__).resolve().parent.parent.parent
+
+
+def _bundled_tool_candidates(rel_paths: tuple[str, ...]) -> list[str]:
+    roots = [app_base_dir()]
+    if getattr(sys, "frozen", False):
+        exe_dir = Path(sys.executable).resolve().parent
+        if exe_dir not in roots:
+            roots.insert(0, exe_dir)
+    out: list[str] = []
+    for r in roots:
+        for rel in rel_paths:
+            out.append(str(r / rel))
+    return out
+
+
+def subprocess_hidden_kwargs() -> dict:
+    """Prevents black CMD console window flashing on Windows background subprocesses."""
+    if IS_WINDOWS and hasattr(subprocess, "CREATE_NO_WINDOW"):
+        return {"creationflags": subprocess.CREATE_NO_WINDOW}
+    return {}
+
+
+def open_local_path(path: str) -> None:
+    """Opens a local file or folder with the OS default viewer (Linux & Windows)."""
+    if IS_WINDOWS:
+        os.startfile(path)  # type: ignore[attr-defined]
+    else:
+        subprocess.Popen(["xdg-open", path], start_new_session=True)
 
 # Friendly names & hardware-video flag for common Android TV apps
 KNOWN_TV_APPS: dict[str, tuple[str, bool]] = {
@@ -53,17 +93,30 @@ VIDEO_KEYWORDS = ("youtube", "meetube", "smarttube", "iptv", "player", "netflix"
 
 
 def find_binary(name: str, extra_paths: tuple[str, ...] = ()) -> str:
-    """OS-agnostic executable lookup (works on Linux and future Windows)."""
+    """OS-agnostic executable lookup (prefers bundled tools on Windows, then PATH)."""
+    for p in extra_paths:
+        path_obj = Path(p)
+        if path_obj.is_file() and (IS_WINDOWS or os.access(p, os.X_OK)):
+            return str(path_obj)
     found = shutil.which(name)
     if found:
         return found
-    for p in extra_paths:
-        if Path(p).is_file() and os.access(p, os.X_OK):
-            return p
     return ""
 
 
 def get_adb_bin() -> str:
+    if IS_WINDOWS:
+        local_app = os.environ.get("LOCALAPPDATA", "")
+        prog_files = os.environ.get("ProgramFiles", r"C:\Program Files")
+        candidates = tuple(
+            _bundled_tool_candidates(("tools/adb/adb.exe", "tools/adb.exe", "tools/scrcpy/adb.exe"))
+            + [
+                str(Path(local_app) / "Android" / "Sdk" / "platform-tools" / "adb.exe"),
+                str(Path(prog_files) / "Android" / "platform-tools" / "adb.exe"),
+                r"C:\platform-tools\adb.exe",
+            ]
+        )
+        return find_binary("adb.exe", candidates) or find_binary("adb")
     return find_binary(
         "adb",
         (
@@ -75,15 +128,37 @@ def get_adb_bin() -> str:
 
 
 def get_scrcpy_bin() -> str:
+    if IS_WINDOWS:
+        candidates = tuple(_bundled_tool_candidates(("tools/scrcpy/scrcpy.exe", "tools/scrcpy.exe")))
+        return find_binary("scrcpy.exe", candidates) or find_binary("scrcpy")
     return find_binary("scrcpy", ("/usr/bin/scrcpy", "/usr/local/bin/scrcpy"))
 
 
 def get_tailscale_bin() -> str:
+    if IS_WINDOWS:
+        prog_files = os.environ.get("ProgramFiles", r"C:\Program Files")
+        candidates = (
+            str(Path(prog_files) / "Tailscale" / "tailscale.exe"),
+            r"C:\Program Files\Tailscale\tailscale.exe",
+        )
+        return find_binary("tailscale.exe", candidates) or find_binary("tailscale")
     return find_binary("tailscale", ("/usr/bin/tailscale", "/usr/local/bin/tailscale"))
 
 
 def detect_terminal_emulator(preferred: str = "auto") -> tuple[str, str]:
-    """Returns (name, full_path) for an installed Linux terminal emulator."""
+    """Returns (name, full_path) for an installed terminal emulator (Linux & Windows)."""
+    if IS_WINDOWS:
+        win_candidates = ["wt.exe", "pwsh.exe", "powershell.exe", "cmd.exe"]
+        if preferred and preferred != "auto":
+            p = find_binary(preferred)
+            if p:
+                return preferred, p
+        for name in win_candidates:
+            p = find_binary(name)
+            if p:
+                return name, p
+        return "", ""
+
     candidates = [
         "kitty",
         "alacritty",
@@ -147,8 +222,11 @@ def _run(cmd: list[str], timeout: float = 10.0) -> tuple[int, str, str]:
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=timeout,
             check=False,
+            **subprocess_hidden_kwargs(),
         )
         return proc.returncode, proc.stdout.strip(), proc.stderr.strip()
     except subprocess.TimeoutExpired:
@@ -487,6 +565,38 @@ def launch_terminal_shell(cfg: AppConfig, serial: str, device_name: str) -> tupl
     adb = get_adb_bin()
     if not adb:
         return False, "ADB tidak ditemukan."
+
+    mode = "root" if cfg.terminal_root else "user"
+    title = f"RR STB Control — {device_name} ({serial})"
+
+    if IS_WINDOWS:
+        ps_helper = app_base_dir() / "rr_stb_control" / "scripts" / "stb-shell.ps1"
+        if not ps_helper.exists():
+            ps_helper = Path(__file__).resolve().parent.parent / "scripts" / "stb-shell.ps1"
+        wt = find_binary("wt.exe")
+        pwsh = find_binary("pwsh.exe") or find_binary("powershell.exe")
+        if not pwsh:
+            return False, "PowerShell tidak ditemukan di Windows."
+        ps_args = [
+            pwsh,
+            "-NoProfile",
+            "-ExecutionPolicy", "Bypass",
+            "-File", str(ps_helper),
+            "-Serial", serial,
+            "-Mode", mode,
+            "-DeviceName", device_name,
+            "-AdbBin", adb,
+        ]
+        try:
+            if wt:
+                subprocess.Popen([wt, "--title", title, *ps_args])
+                return True, f"Windows Terminal dibuka ke {device_name} ({serial})."
+            flags = getattr(subprocess, "CREATE_NEW_CONSOLE", 0)
+            subprocess.Popen(ps_args, creationflags=flags)
+            return True, f"PowerShell dibuka ke {device_name} ({serial})."
+        except Exception as exc:
+            return False, f"Gagal membuka terminal Windows: {exc}"
+
     helper = Path(__file__).resolve().parent.parent / "scripts" / "stb-shell.sh"
     if not helper.exists():
         return False, f"Script terminal hilang: {helper}"
@@ -495,8 +605,6 @@ def launch_terminal_shell(cfg: AppConfig, serial: str, device_name: str) -> tupl
     if not term_path:
         return False, "Tidak ditemukan emulator terminal (kitty / alacritty / konsole / gnome-terminal / xterm)."
 
-    mode = "root" if cfg.terminal_root else "user"
-    title = f"RR STB Control — {device_name} ({serial})"
     script_args = ["bash", str(helper), serial, mode, device_name, adb]
 
     if term_name == "kitty":
@@ -637,6 +745,9 @@ def install_apk_silent_streaming(
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
+            encoding="utf-8",
+            errors="replace",
+            **subprocess_hidden_kwargs(),
         )
         assert proc.stdout is not None
         buf = ""
@@ -715,7 +826,13 @@ def take_screenshot(serial: str, device_slug: str = "stb") -> tuple[bool, str, b
     safe_slug = re.sub(r"[^a-zA-Z0-9_-]+", "-", device_slug).strip("-") or "stb"
     out_file = out_dir / f"{safe_slug}-{datetime.now().strftime('%Y%m%d-%H%M%S')}.png"
     try:
-        proc = subprocess.run([adb, "-s", serial, "exec-out", "screencap", "-p"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=15)
+        proc = subprocess.run(
+            [adb, "-s", serial, "exec-out", "screencap", "-p"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=15,
+            **subprocess_hidden_kwargs(),
+        )
         if proc.returncode != 0 or len(proc.stdout) < 128:
             return False, proc.stderr.decode(errors="ignore") or "Gagal mengambil screenshot.", False
         out_file.write_bytes(proc.stdout)

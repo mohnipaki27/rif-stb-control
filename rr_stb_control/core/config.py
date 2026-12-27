@@ -1,15 +1,22 @@
 from __future__ import annotations
 
 import json
+import os
+import sys
 import uuid
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Optional
 
-CONFIG_DIR = Path.home() / ".config" / "rr-stb-control"
+if sys.platform == "win32":
+    CONFIG_DIR = Path(os.environ.get("APPDATA") or (Path.home() / "AppData" / "Roaming")) / "RR-STB-Control"
+    CACHE_DIR = Path(os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local")) / "RR-STB-Control" / "cache"
+else:
+    CONFIG_DIR = Path.home() / ".config" / "rr-stb-control"
+    CACHE_DIR = Path.home() / ".cache" / "rr-stb-control"
+
 CONFIG_FILE = CONFIG_DIR / "config.json"
 DEVICES_FILE = CONFIG_DIR / "devices.json"
-CACHE_DIR = Path.home() / ".cache" / "rr-stb-control"
 
 
 @dataclass
