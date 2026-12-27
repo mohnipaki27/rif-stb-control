@@ -56,9 +56,15 @@ Jadinya dibikin **RR STB Control** — aplikasi desktop **native Linux** (bukan 
 ## ⚡ Instalasi Cepat
 
 ### 🪟 Windows 10 / 11 (64-bit) — Langsung Pakai (`.exe`)
-1. Unduh installer modern **`RR-STB-Control-v6.0.0-Windows-Setup.exe`** di halaman **[Releases terbaru](https://github.com/mohnipaki27/rr-stb-control/releases/latest)** *(sudah **termasuk `adb.exe` & `scrcpy.exe`** di dalamnya — tidak perlu install alat tambahan!)*.
-2. Klik dua kali → **Next → Install → Finish**. *(Tersedia juga versi `Windows-Portable.zip` tanpa install).*
-3. Untuk remote STB beda kota/jaringan, pasang **[Tailscale for Windows](https://tailscale.com/download/windows)** lalu login akun kamu.
+Tidak perlu install **Python**, **ADB**, maupun **Scrcpy** — semuanya sudah dibungkus *all-in-one* di dalam installer!
+
+1. Unduh **`RR-STB-Control-v6.0.0-Windows-Setup.exe`** di halaman **[Releases terbaru](https://github.com/mohnipaki27/rr-stb-control/releases/latest)** *(tersedia juga versi `Windows-Portable.zip` tanpa install)*.
+2. Jalankan installer → **Next → Install → Finish**.
+3. **Untuk kontrol di 1 Wi-Fi / LAN yang sama:** langsung pakai, **0 alat tambahan**.
+4. **Untuk remote STB beda Wi-Fi / beda kota:** kamu **wajib install [Tailscale for Windows](https://tailscale.com/download/windows)** lalu login ke akun Tailscale kamu agar laptop Windows bisa terhubung ke IP `100.x.x.x` STB.
+
+> [!TIP]
+> Kenapa Tailscale tidak ikut dibundel di dalam `.exe`? Karena Tailscale adalah layanan VPN sistem Windows yang butuh driver jaringan resmi & login akun milik kamu sendiri — cukup install sekali dari link resmi di atas.
 
 ### 🐧 Linux (1 Baris — Semua Distro)
 Cukup clone lalu jalankan `./install.sh`. Script otomatis mendeteksi distro Linux kamu (**Arch / CachyOS / Manjaro**, **Ubuntu / Debian / Mint / Pop!_OS**, **Fedora / Nobara**, **openSUSE**) dan memasang semua dependensi yang belum ada (`GTK 4`, `Libadwaita`, `PyGObject`, `PyCairo`, `ADB`, `Scrcpy`, `Tailscale`, dan terminal).
@@ -87,9 +93,9 @@ makepkg -si
 </details>
 
 <details>
-<summary><b>🪟 Pengguna Windows 11 / Windows 10 (via WSL2 + WSLg)</b></summary>
+<summary><b>🪟 Alternatif: Menjalankan Versi Linux di Windows via WSL2 + WSLg (Opsional)</b></summary>
 
-Sambil menunggu versi native Windows `.exe` (v6.0), pengguna **Windows 11** (atau Windows 10 terbaru dengan **WSLg**) sudah bisa langsung menjalankan RR STB Control lewat **WSL2 Ubuntu**:
+Versi native Windows `.exe` sudah tersedia di atas, tapi kalau kamu tetap ingin menjalankan versi Linux di **Windows 11 / 10 (WSLg)** lewat **WSL2 Ubuntu**:
 
 1. Buka terminal **WSL2 Ubuntu**, lalu install seperti biasa:
    ```bash
@@ -124,10 +130,10 @@ Sambil menunggu versi native Windows `.exe` (v6.0), pengguna **Windows 11** (ata
 
 ```mermaid
 flowchart LR
-    A["1. ./install.sh<br/>Auto-install dependensi"] --> B["2. Buka RR STB Control<br/>Halaman Daftar STB"]
+    A["1. Install RR STB Control<br/>Windows .exe / Linux ./install.sh"] --> B["2. Buka RR STB Control<br/>Halaman Daftar STB"]
     B --> C{"Pakai di mana?"}
-    C -- "1 Jaringan (Wi-Fi / Hotspot / LAN)" --> D["Klik Scan LAN<br/>Langsung kontrol STB"]
-    C -- "Lintas Kota / Klien" --> E["Setup STB Baru 1-Klik<br/>Pasang Tailscale + Boot Magisk"]
+    C -- "1 Jaringan (Wi-Fi / Hotspot / LAN)" --> D["Klik Scan LAN / Wi-Fi<br/>Langsung kontrol STB"]
+    C -- "Lintas Kota / Klien" --> E["Install & Login Tailscale<br/>lalu Setup STB 1-Klik"]
     E --> F["STB Otomatis Masuk Fleet<br/>Siap Remote Dari Mana Saja"]
 ```
 
@@ -137,13 +143,15 @@ flowchart LR
 
 Kalau kamu mau kontrol STB dari **beda Wi-Fi / beda kota** (misal STB di rumah orang tua atau di rumah 20 klien), pakai **Tailscale** (gratis sampai 100 perangkat!). Ikuti 4 langkah mudah ini:
 
-### Langkah 1 — Buat Akun Tailscale Gratis (Cukup Sekali)
-1. Buka **[tailscale.com](https://tailscale.com)** lalu klik **Get Started / Sign up** (bisa langsung login pakai akun **Google / GitHub**).
-2. Di laptop Linux kamu, login ke akun Tailscale yang baru dibuat:
-   ```bash
-   sudo tailscale up
-   ```
-   Buka link login yang muncul di terminal lalu klik **Connect**. Selesai — laptop kamu sudah masuk jaringan privat Tailscale!
+### Langkah 1 — Pasang & Login Tailscale di Laptop / PC (Cukup Sekali)
+1. Buka **[tailscale.com](https://tailscale.com)** lalu daftar gratis (bisa langsung login pakai akun **Google / GitHub**).
+2. Hubungkan komputer kamu ke akun Tailscale tersebut:
+   - **Di Windows:** Unduh & install **[Tailscale for Windows](https://tailscale.com/download/windows)**, buka dari tray pojok kanan bawah, lalu klik **Log in**.
+   - **Di Linux:** Tailscale sudah otomatis dipasang oleh `./install.sh`, tinggal jalankan:
+     ```bash
+     sudo tailscale up
+     ```
+     Lalu buka link login yang muncul di terminal dan klik **Connect**.
 
 ### Langkah 2 — Buat Kunci Otomatis (*Reusable Auth Key*)
 Biar kamu bisa mendaftarkan 1 sampai 100 STB dengan 1 klik (dan **bebas kadaluarsa permanen** tanpa klik *Disable key expiry* satu-satu!):
