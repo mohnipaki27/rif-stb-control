@@ -1,0 +1,187 @@
+from __future__ import annotations
+
+import json
+import uuid
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Optional
+
+CONFIG_DIR = Path.home() / ".config" / "rr-stb-control"
+CONFIG_FILE = CONFIG_DIR / "config.json"
+DEVICES_FILE = CONFIG_DIR / "devices.json"
+CACHE_DIR = Path.home() / ".cache" / "rr-stb-control"
+
+
+@dataclass
+class StbDevice:
+    """Represents one managed Android TV / STB device (LAN and/or Tailscale)."""
+
+    id: str = field(default_factory=lambda: uuid.uuid4().hex[:10])
+    name: str = "STB Baru"
+    group: str = "Umum"
+    tailscale_ip: str = ""
+    lan_ip: str = ""
+    adb_port: int = 5555
+    connection_mode: str = "auto_ts"  # auto_ts | auto_lan | tailscale | lan
+    notes: str = ""
+    last_model: str = ""
+    last_android: str = ""
+    last_sdk: int = 0
+    last_abi: str = ""
+    last_rooted: bool = False
+
+    def preferred_ip(self) -> str:
+        if self.connection_mode == "lan":
+            return self.lan_ip or self.tailscale_ip
+        if self.connection_mode == "tailscale":
+            return self.tailscale_ip or self.lan_ip
+        if self.connection_mode == "auto_lan":
+            return self.lan_ip or self.tailscale_ip
+        return self.tailscale_ip or self.lan_ip
+
+    def endpoint_summary(self) -> str:
+        parts = []
+        if self.tailscale_ip:
+            parts.append(f"TS: {self.tailscale_ip}")
+        if self.lan_ip:
+            parts.append(f"LAN: {self.lan_ip}")
+        return " • ".join(parts) if parts else "Belum ada IP"
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "StbDevice":
+        valid = {k: v for k, v in data.items() if k in cls.__dataclass_fields__}
+        dev = cls(**valid)
+        if not dev.id:
+            dev.id = uuid.uuid4().hex[:10]
+        return dev
+
+
+@dataclass
+class AppConfig:
+    """Global application preferences (zero personal IPs or secrets)."""
+
+    active_device_id: str = ""
+    auto_refresh: bool = False  # Always OFF by default -> 0% background loop
+    pause_when_unfocused: bool = True
+    refresh_interval: int = 30
+
+    # Adaptive Scrcpy settings (audio auto-gated on SDK >= 30)
+    scrcpy_codec: str = "auto"  # auto | vp8 | h264 | h265
+    scrcpy_max_size: str = "720"  # 720 | 1080 | 0
+    scrcpy_bitrate: str = "4M"  # 2M | 4M | 8M | 12M
+    scrcpy_max_fps: str = "30"  # 24 | 30 | 60
+    scrcpy_audio: bool = False
+    scrcpy_fullscreen: bool = False
+    scrcpy_stay_awake: bool = True
+
+    # Terminal settings
+    terminal_app: str = "auto"  # auto | kitty | alacritty | konsole | gnome-terminal | xfce4-terminal | xterm
+    terminal_root: bool = True
+
+    @classmethod
+    def load(cls) -> "AppConfig":
+        if CONFIG_FILE.exists():
+            try:
+                data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+                valid = {k: v for k, v in data.items() if k in cls.__dataclass_fields__}
+                return cls(**valid)
+            except Exception:
+                pass
+        cfg = cls()
+        cfg.save()
+        return cfg
+
+    def save(self) -> None:
+        CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+        CONFIG_FILE.write_text(json.dumps(asdict(self), indent=2), encoding="utf-8")
+
+
+class FleetStore:
+    """Manages persistent multi-STB device inventory (1 to 100+ devices)."""
+
+    def __init__(self, devices: Optional[list[StbDevice]] = None) -> None:
+        self.devices: list[StbDevice] = devices or []
+
+    @classmethod
+    def load(cls) -> "FleetStore":
+        if DEVICES_FILE.exists():
+            try:
+                raw = json.loads(DEVICES_FILE.read_text(encoding="utf-8"))
+                items = raw.get("devices", []) if isinstance(raw, dict) else raw
+                devs = [StbDevice.from_dict(d) for d in items if isinstance(d, dict)]
+                return cls(devs)
+            except Exception:
+                pass
+        return cls([])
+
+    def save(self) -> None:
+        CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+        payload = {"version": 1, "devices": [asdict(d) for d in self.devices]}
+        DEVICES_FILE.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+
+    def get(self, device_id: str) -> Optional[StbDevice]:
+        for d in self.devices:
+            if d.id == device_id:
+                return d
+        return None
+
+    def find_by_ip(self, ip: str) -> Optional[StbDevice]:
+        ip = ip.strip()
+        if not ip:
+            return None
+        for d in self.devices:
+            if d.tailscale_ip == ip or d.lan_ip == ip:
+                return d
+        return None
+
+    def upsert(self, dev: StbDevice) -> StbDevice:
+        for i, existing in enumerate(self.devices):
+            if existing.id == dev.id:
+                self.devices[i] = dev
+                self.save()
+                return dev
+        self.devices.append(dev)
+        self.save()
+        return dev
+
+    def remove(self, device_id: str) -> bool:
+        before = len(self.devices)
+        self.devices = [d for d in self.devices if d.id != device_id]
+        if len(self.devices) != before:
+            self.save()
+            return True
+        return False
+
+    def groups(self) -> list[str]:
+        g = sorted({d.group.strip() or "Umum" for d in self.devices})
+        return g
+
+    def export_json(self, dest_path: Path) -> None:
+        payload = {
+            "app": "RR STB Control",
+            "format_version": 1,
+            "devices": [asdict(d) for d in self.devices],
+        }
+        dest_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+
+    def import_json(self, src_path: Path) -> tuple[int, int]:
+        """Imports devices from backup JSON, skipping duplicate IPs. Returns (added, skipped)."""
+        raw = json.loads(src_path.read_text(encoding="utf-8"))
+        items = raw.get("devices", []) if isinstance(raw, dict) else raw
+        added = 0
+        skipped = 0
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            dev = StbDevice.from_dict(item)
+            if (dev.tailscale_ip and self.find_by_ip(dev.tailscale_ip)) or (
+                dev.lan_ip and self.find_by_ip(dev.lan_ip)
+            ):
+                skipped += 1
+                continue
+            dev.id = uuid.uuid4().hex[:10]
+            self.devices.append(dev)
+            added += 1
+        if added > 0:
+            self.save()
+        return added, skipped

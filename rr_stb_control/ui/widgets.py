@@ -1,0 +1,306 @@
+from __future__ import annotations
+
+import math
+from typing import Optional
+
+import cairo
+import gi
+
+gi.require_version("Gtk", "4.0")
+from gi.repository import GLib, Gtk
+
+
+class HeroWaveCanvas(Gtk.DrawingArea):
+    """Smooth layered ambient signal waveform rendered behind the Hero banner."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._phase = 0.0
+        self._state = "checking"  # online | offline | checking
+        self._anim_id: Optional[int] = None
+        self.set_hexpand(True)
+        self.set_vexpand(True)
+        self.set_draw_func(self._on_draw)
+        self.connect("map", self._start_anim)
+        self.connect("unmap", self._stop_anim)
+
+    def set_state(self, state: str) -> None:
+        self._state = state
+        self.queue_draw()
+
+    def _start_anim(self, *_) -> None:
+        if self._anim_id is None:
+            self._anim_id = GLib.timeout_add(33, self._tick)
+
+    def _stop_anim(self, *_) -> None:
+        if self._anim_id is not None:
+            GLib.source_remove(self._anim_id)
+            self._anim_id = None
+
+    def _tick(self) -> bool:
+        if not self.get_mapped():
+            return True
+        speed = 0.045 if self._state == "online" else (0.075 if self._state == "checking" else 0.012)
+        self._phase = (self._phase + speed) % (math.tau * 4)
+        self.queue_draw()
+        return True
+
+    def _on_draw(self, _area: Gtk.DrawingArea, cr: cairo.Context, w: int, h: int) -> None:
+        if w <= 0 or h <= 0:
+            return
+
+        if self._state == "online":
+            c1, c2 = (0.06, 0.72, 0.51), (0.22, 0.74, 0.97)
+        elif self._state == "checking":
+            c1, c2 = (0.96, 0.62, 0.04), (0.22, 0.74, 0.97)
+        else:
+            c1, c2 = (0.94, 0.27, 0.27), (0.40, 0.45, 0.55)
+
+        spot = cairo.RadialGradient(w * 0.82, h * 0.18, 10, w * 0.82, h * 0.18, w * 0.55)
+        spot.add_color_stop_rgba(0.0, *c2, 0.18)
+        spot.add_color_stop_rgba(0.55, *c1, 0.07)
+        spot.add_color_stop_rgba(1.0, 0.0, 0.0, 0.0, 0.0)
+        cr.set_source(spot)
+        cr.paint()
+
+        amp_scale = 1.0 if self._state == "online" else (0.65 if self._state == "checking" else 0.22)
+        waves = [
+            (c2, 0.16, 1.8, 0.011, 1.0, h * 0.76, 11.0 * amp_scale),
+            (c1, 0.20, 1.5, 0.016, -1.35, h * 0.82, 8.0 * amp_scale),
+        ]
+        for color, alpha, lw, freq, mult, base_y, amp in waves:
+            cr.new_path()
+            step = 8
+            for x in range(0, w + step, step):
+                fade = min(1.0, max(0.0, (x - w * 0.15) / (w * 0.45)))
+                y = base_y + math.sin(x * freq + self._phase * mult) * amp * fade
+                if x == 0:
+                    cr.move_to(x, y)
+                else:
+                    cr.line_to(x, y)
+            cr.line_to(w, h)
+            cr.line_to(0, h)
+            cr.close_path()
+            fill_grad = cairo.LinearGradient(0, base_y - 14, 0, h)
+            fill_grad.add_color_stop_rgba(0.0, *color, alpha * 0.55)
+            fill_grad.add_color_stop_rgba(1.0, *color, 0.0)
+            cr.set_source(fill_grad)
+            cr.fill()
+
+            cr.new_path()
+            for x in range(0, w + step, step):
+                fade = min(1.0, max(0.0, (x - w * 0.15) / (w * 0.45)))
+                y = base_y + math.sin(x * freq + self._phase * mult) * amp * fade
+                if x == 0:
+                    cr.move_to(x, y)
+                else:
+                    cr.line_to(x, y)
+            stroke_grad = cairo.LinearGradient(w * 0.18, 0, w, 0)
+            stroke_grad.add_color_stop_rgba(0.0, *color, 0.0)
+            stroke_grad.add_color_stop_rgba(0.45, *color, alpha * 1.9)
+            stroke_grad.add_color_stop_rgba(1.0, *color, alpha * 0.9)
+            cr.set_line_width(lw)
+            cr.set_source(stroke_grad)
+            cr.stroke()
+
+
+class LiveActivityBars(Gtk.DrawingArea):
+    """Sleek animated 5-bar activity visualizer beside the active TV app."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._phase = 0.0
+        self._mode = "offline"  # video | ui | offline
+        self._anim_id: Optional[int] = None
+        self.set_content_width(34)
+        self.set_content_height(24)
+        self.set_valign(Gtk.Align.CENTER)
+        self.set_draw_func(self._on_draw)
+        self.connect("map", self._start)
+        self.connect("unmap", self._stop)
+
+    def set_mode(self, mode: str) -> None:
+        self._mode = mode
+        self.queue_draw()
+
+    def _start(self, *_) -> None:
+        if self._anim_id is None:
+            self._anim_id = GLib.timeout_add(45, self._tick)
+
+    def _stop(self, *_) -> None:
+        if self._anim_id is not None:
+            GLib.source_remove(self._anim_id)
+            self._anim_id = None
+
+    def _tick(self) -> bool:
+        if not self.get_mapped():
+            return True
+        if self._mode != "offline":
+            self._phase += 0.24 if self._mode == "video" else 0.10
+            self.queue_draw()
+        return True
+
+    def _on_draw(self, _area: Gtk.DrawingArea, cr: cairo.Context, w: int, h: int) -> None:
+        bar_w = 3.6
+        gap = 3.2
+        count = 5
+        total_w = count * bar_w + (count - 1) * gap
+        x0 = (w - total_w) / 2.0
+
+        if self._mode == "video":
+            color = (0.98, 0.65, 0.15)
+        elif self._mode == "ui":
+            color = (0.16, 0.80, 0.56)
+        else:
+            color = (0.38, 0.42, 0.50)
+
+        for i in range(count):
+            if self._mode == "offline":
+                frac = 0.22
+            elif self._mode == "video":
+                frac = 0.28 + 0.68 * abs(math.sin(self._phase + i * 0.95))
+            else:
+                frac = 0.30 + 0.32 * abs(math.sin(self._phase + i * 0.7))
+
+            bh = max(4.0, (h - 4.0) * frac)
+            x = x0 + i * (bar_w + gap)
+            y = (h - bh) / 2.0
+            r = bar_w / 2.0
+            cr.set_source_rgba(*color, 0.92)
+            cr.new_sub_path()
+            cr.arc(x + r, y + r, r, math.pi, 0)
+            cr.arc(x + r, y + bh - r, r, 0, math.pi)
+            cr.close_path()
+            cr.fill()
+
+
+class StudioGauge(Gtk.DrawingArea):
+    """Hardware-studio 60 FPS Cairo circular instrument gauge with precision perimeter ticks."""
+
+    def __init__(
+        self,
+        title: str,
+        color_start: tuple[float, float, float] = (0.15, 0.62, 0.98),
+        color_end: tuple[float, float, float] = (0.06, 0.78, 0.62),
+        size: int = 132,
+    ) -> None:
+        super().__init__()
+        self.title = title
+        self.color_start = color_start
+        self.color_end = color_end
+        self._current = 0.0
+        self._target = 0.0
+        self._display_value = "—"
+        self._subtitle = "Menunggu"
+        self._anim_id: Optional[int] = None
+
+        self.set_content_width(size)
+        self.set_content_height(size)
+        self.set_hexpand(True)
+        self.set_draw_func(self._on_draw)
+
+    def set_colors(self, start: tuple[float, float, float], end: tuple[float, float, float]) -> None:
+        self.color_start = start
+        self.color_end = end
+        self.queue_draw()
+
+    def set_value(self, fraction: float, display_value: str, subtitle: str) -> None:
+        self._target = max(0.0, min(1.0, fraction))
+        self._display_value = display_value
+        self._subtitle = subtitle
+        if self._anim_id is None:
+            self._anim_id = GLib.timeout_add(16, self._tick_animation)
+        self.queue_draw()
+
+    def _tick_animation(self) -> bool:
+        diff = self._target - self._current
+        if abs(diff) < 0.003:
+            self._current = self._target
+            self._anim_id = None
+            self.queue_draw()
+            return False
+        self._current += diff * 0.14
+        self.queue_draw()
+        return True
+
+    def _on_draw(self, _area: Gtk.DrawingArea, cr: cairo.Context, width: int, height: int) -> None:
+        cx = width / 2.0
+        cy = height / 2.0
+        radius = min(width, height) / 2.0 - 13.0
+        if radius < 12:
+            return
+
+        start_angle = math.radians(135)
+        sweep_total = math.radians(270)
+        end_bg = start_angle + sweep_total
+
+        tick_count = 24
+        for i in range(tick_count + 1):
+            frac = i / tick_count
+            ang = start_angle + sweep_total * frac
+            is_major = (i % 6 == 0)
+            r_in = radius + 6.0
+            r_out = radius + (10.5 if is_major else 8.5)
+            lit = frac <= self._current + 0.01 and self._current > 0.01
+            if lit:
+                cr.set_source_rgba(*self.color_end, 0.72 if is_major else 0.40)
+            else:
+                cr.set_source_rgba(1.0, 1.0, 1.0, 0.16 if is_major else 0.08)
+            cr.set_line_width(1.6 if is_major else 1.0)
+            cr.move_to(cx + r_in * math.cos(ang), cy + r_in * math.sin(ang))
+            cr.line_to(cx + r_out * math.cos(ang), cy + r_out * math.sin(ang))
+            cr.stroke()
+
+        cr.set_line_cap(cairo.LINE_CAP_ROUND)
+
+        cr.set_line_width(7.5)
+        cr.set_source_rgba(1.0, 1.0, 1.0, 0.07)
+        cr.arc(cx, cy, radius, start_angle, end_bg)
+        cr.stroke()
+
+        if self._current > 0.005:
+            active_end = start_angle + sweep_total * self._current
+            grad = cairo.LinearGradient(cx - radius, cy + radius, cx + radius, cy - radius)
+            grad.add_color_stop_rgba(0.0, *self.color_start, 1.0)
+            grad.add_color_stop_rgba(1.0, *self.color_end, 1.0)
+
+            bloom = cairo.LinearGradient(cx - radius, cy + radius, cx + radius, cy - radius)
+            bloom.add_color_stop_rgba(0.0, *self.color_start, 0.22)
+            bloom.add_color_stop_rgba(1.0, *self.color_end, 0.22)
+            cr.set_line_width(13.0)
+            cr.set_source(bloom)
+            cr.arc(cx, cy, radius, start_angle, active_end)
+            cr.stroke()
+
+            cr.set_line_width(7.5)
+            cr.set_source(grad)
+            cr.arc(cx, cy, radius, start_angle, active_end)
+            cr.stroke()
+
+            dx = cx + radius * math.cos(active_end)
+            dy = cy + radius * math.sin(active_end)
+            cr.set_source_rgba(1.0, 1.0, 1.0, 0.95)
+            cr.arc(dx, dy, 2.8, 0, math.tau)
+            cr.fill()
+
+        cr.select_font_face("Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
+        cr.set_font_size(9.0)
+        t_ext = cr.text_extents(self.title)
+        cr.set_source_rgba(0.58, 0.64, 0.74, 1.0)
+        cr.move_to(cx - t_ext.width / 2.0 - t_ext.x_bearing, cy - 19.0)
+        cr.show_text(self.title)
+
+        cr.select_font_face("Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
+        cr.set_font_size(19.5)
+        ext = cr.text_extents(self._display_value)
+        cr.set_source_rgba(0.96, 0.98, 1.0, 1.0)
+        cr.move_to(cx - ext.width / 2.0 - ext.x_bearing, cy + 3.0)
+        cr.show_text(self._display_value)
+
+        cr.select_font_face("Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_NORMAL)
+        cr.set_font_size(10.0)
+        sub = self._subtitle[:22]
+        s_ext = cr.text_extents(sub)
+        cr.set_source_rgba(0.60, 0.67, 0.78, 1.0)
+        cr.move_to(cx - s_ext.width / 2.0 - s_ext.x_bearing, cy + 23.0)
+        cr.show_text(sub)

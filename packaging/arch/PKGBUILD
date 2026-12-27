@@ -1,0 +1,58 @@
+# Maintainer: Ruang Rifai
+pkgname=rr-stb-control
+pkgver=5.0.0
+pkgrel=1
+pkgdesc="Universal Multi-STB Android TV Fleet & Remote Control Center (Tailscale, Scrcpy, APK, Terminal) — Developed by Ruang Rifai"
+arch=('any')
+url="https://github.com/mohnipaki27/rr-stb-control"
+license=('MIT')
+depends=(
+  'python'
+  'python-gobject'
+  'python-cairo'
+  'gtk4'
+  'libadwaita'
+  'android-tools'
+)
+optdepends=(
+  'scrcpy: remote layar & rekam layar STB'
+  'tailscale: remote STB lintas jaringan / antar kota'
+  'kitty: terminal interaktif default'
+  'alacritty: alternatif terminal interaktif'
+)
+
+package() {
+  local src_root="${startdir}/../.."
+  install -dm755 "${pkgdir}/usr/share/${pkgname}"
+  cp -r "${src_root}/main.py" "${src_root}/rr_stb_control" "${src_root}/assets" "${pkgdir}/usr/share/${pkgname}/"
+  chmod +x "${pkgdir}/usr/share/${pkgname}/main.py" "${pkgdir}/usr/share/${pkgname}/rr_stb_control/scripts/stb-shell.sh"
+
+  install -dm755 "${pkgdir}/usr/bin"
+  cat > "${pkgdir}/usr/bin/${pkgname}" <<EOF
+#!/usr/bin/env bash
+exec python3 /usr/share/${pkgname}/main.py "\$@"
+EOF
+  chmod 755 "${pkgdir}/usr/bin/${pkgname}"
+
+  for sz in 48 64 128 256 512; do
+    install -Dm644 "${src_root}/assets/${pkgname}-${sz}.png" "${pkgdir}/usr/share/icons/hicolor/${sz}x${sz}/apps/${pkgname}.png"
+  done
+  install -Dm644 "${src_root}/assets/${pkgname}.svg" "${pkgdir}/usr/share/icons/hicolor/scalable/apps/${pkgname}.svg"
+
+  install -Dm644 /dev/stdin "${pkgdir}/usr/share/applications/${pkgname}.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=RR STB Control
+GenericName=Multi-STB Fleet Manager
+Comment=Kontrol & Manajemen Multi-STB Android TV • Developed by Ruang Rifai
+Exec=/usr/bin/${pkgname}
+Icon=${pkgname}
+Terminal=false
+Categories=Utility;Network;AudioVideo;System;
+Keywords=rr stb control;ruang rifai;stb;b860;hg680;scrcpy;adb;tailscale;remote;tv;
+StartupNotify=true
+StartupWMClass=id.ruangrifai.RrStbControl
+EOF
+
+  install -Dm644 "${src_root}/LICENSE" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+}

@@ -1,0 +1,154 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <!-- Squircle background gradient -->
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1b1730"/>
+      <stop offset="52%" stop-color="#12101f"/>
+      <stop offset="100%" stop-color="#0b1324"/>
+    </linearGradient>
+
+    <!-- Soft ambient glow behind STB -->
+    <radialGradient id="ambientViolet" cx="35%" cy="28%" r="55%">
+      <stop offset="0%" stop-color="#c4b5fd" stop-opacity="0.34"/>
+      <stop offset="55%" stop-color="#7c3aed" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#7c3aed" stop-opacity="0"/>
+    </radialGradient>
+
+    <radialGradient id="ambientCyan" cx="72%" cy="74%" r="52%">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.30"/>
+      <stop offset="55%" stop-color="#0284c7" stop-opacity="0.08"/>
+      <stop offset="100%" stop-color="#0284c7" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Subtle border gloss -->
+    <linearGradient id="borderGloss" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#e9d5ff" stop-opacity="0.45"/>
+      <stop offset="45%" stop-color="#94a3b8" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#38bdf8" stop-opacity="0.35"/>
+    </linearGradient>
+
+    <!-- STB top chassis metallic gradient -->
+    <linearGradient id="stbTop" x1="15%" y1="0%" x2="85%" y2="100%">
+      <stop offset="0%" stop-color="#39364f"/>
+      <stop offset="45%" stop-color="#252336"/>
+      <stop offset="100%" stop-color="#191726"/>
+    </linearGradient>
+
+    <!-- STB front panel gradient -->
+    <linearGradient id="stbFront" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1b1a28"/>
+      <stop offset="50%" stop-color="#11101a"/>
+      <stop offset="100%" stop-color="#0b0b12"/>
+    </linearGradient>
+
+    <!-- STB front bevel rim -->
+    <linearGradient id="stbRim" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#a78bfa" stop-opacity="0.55"/>
+      <stop offset="50%" stop-color="#e2e8f0" stop-opacity="0.75"/>
+      <stop offset="100%" stop-color="#38bdf8" stop-opacity="0.65"/>
+    </linearGradient>
+
+    <!-- Glowing LED strip -->
+    <linearGradient id="ledGlow" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#34d399"/>
+      <stop offset="50%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#a78bfa"/>
+    </linearGradient>
+
+    <!-- Signal wave gradient -->
+    <linearGradient id="waveGrad" x1="0%" y1="100%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#a78bfa"/>
+      <stop offset="55%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#34d399"/>
+    </linearGradient>
+
+    <!-- Drop shadow for STB -->
+    <filter id="stbShadow" x="-20%" y="-20%" width="140%" height="160%">
+      <feDropShadow dx="0" dy="20" stdDeviation="16" flood-color="#000000" flood-opacity="0.62"/>
+    </filter>
+
+    <!-- Neon glow filter for LED & waves -->
+    <filter id="neonGlow" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="5" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+
+    <!-- Subtle floor reflection -->
+    <radialGradient id="floorGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.32"/>
+      <stop offset="60%" stop-color="#8b5cf6" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#000000" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <!-- Outer rounded squircle container -->
+  <rect x="24" y="24" width="464" height="464" rx="112" ry="112" fill="url(#bgGrad)"/>
+  <rect x="24" y="24" width="464" height="464" rx="112" ry="112" fill="url(#ambientViolet)"/>
+  <rect x="24" y="24" width="464" height="464" rx="112" ry="112" fill="url(#ambientCyan)"/>
+  <rect x="27" y="27" width="458" height="458" rx="109" ry="109" fill="none" stroke="url(#borderGloss)" stroke-width="5"/>
+
+  <!-- Subtle futuristic grid dots in upper background -->
+  <g fill="#d0bcff" opacity="0.08">
+    <circle cx="110" cy="102" r="2.5"/><circle cx="150" cy="102" r="2.5"/><circle cx="190" cy="102" r="2.5"/>
+    <circle cx="322" cy="102" r="2.5"/><circle cx="362" cy="102" r="2.5"/><circle cx="402" cy="102" r="2.5"/>
+    <circle cx="110" cy="142" r="2.5"/><circle cx="402" cy="142" r="2.5"/>
+  </g>
+
+  <!-- Wireless / Tailscale Signal Arcs above the STB -->
+  <g fill="none" stroke="url(#waveGrad)" stroke-linecap="round" filter="url(#neonGlow)">
+    <path d="M 196 164 A 76 76 0 0 1 316 164" stroke-width="11" opacity="0.95"/>
+    <path d="M 164 134 A 118 118 0 0 1 348 134" stroke-width="10" opacity="0.65"/>
+    <path d="M 226 194 A 38 38 0 0 1 286 194" stroke-width="11" opacity="1"/>
+  </g>
+  <!-- Center signal emitter dot -->
+  <circle cx="256" cy="212" r="9" fill="#34d399" filter="url(#neonGlow)"/>
+
+  <!-- Ambient floor glow under STB -->
+  <ellipse cx="256" cy="390" rx="158" ry="26" fill="url(#floorGlow)"/>
+
+  <!-- Sleek Modern Set-Top Box (STB H860 V2) -->
+  <g filter="url(#stbShadow)">
+    <!-- Rubber feet -->
+    <rect x="108" y="366" width="38" height="12" rx="6" fill="#09090f"/>
+    <rect x="366" y="366" width="38" height="12" rx="6" fill="#09090f"/>
+
+    <!-- Top angled lid (sleek 3D trapezoid perspective) -->
+    <path d="M 122 246 L 390 246 Q 406 246 413 260 L 434 304 Q 438 312 426 314 L 86 314 Q 74 312 78 304 L 99 260 Q 106 246 122 246 Z"
+          fill="url(#stbTop)" stroke="#4c4869" stroke-width="2"/>
+
+    <!-- Subtle top ventilation grooves / accent lines on STB lid -->
+    <line x1="156" y1="268" x2="356" y2="268" stroke="#d0bcff" stroke-opacity="0.14" stroke-width="3" stroke-linecap="round"/>
+    <line x1="138" y1="282" x2="374" y2="282" stroke="#38bdf8" stroke-opacity="0.10" stroke-width="2.5" stroke-linecap="round"/>
+
+    <!-- Subtle geometric TV/play emblem embossed on STB top -->
+    <polygon points="247,269 247,291 268,280" fill="#d0bcff" opacity="0.28"/>
+
+    <!-- Front chassis faceplate -->
+    <rect x="76" y="302" width="360" height="70" rx="16" ry="16" fill="url(#stbFront)" stroke="#2e2b42" stroke-width="2.5"/>
+
+    <!-- Crisp top front edge highlight -->
+    <line x1="94" y1="304" x2="418" y2="304" stroke="url(#stbRim)" stroke-width="2.5" stroke-linecap="round"/>
+
+    <!-- Recessed glossy dark glass display strip on front panel -->
+    <rect x="96" y="317" width="320" height="40" rx="10" ry="10" fill="#07070d" stroke="#222036" stroke-width="1.5"/>
+
+    <!-- Power LED button (left side of front panel) -->
+    <circle cx="122" cy="337" r="9.5" fill="#10b981" opacity="0.25"/>
+    <circle cx="122" cy="337" r="5.5" fill="#34d399" filter="url(#neonGlow)"/>
+
+    <!-- Network & Signal micro LEDs -->
+    <circle cx="146" cy="337" r="3.2" fill="#38bdf8" filter="url(#neonGlow)"/>
+    <circle cx="160" cy="337" r="3.2" fill="#c4b5fd" opacity="0.85"/>
+
+    <!-- Sleek illuminated status light bar in center-right -->
+    <rect x="188" y="333.5" width="128" height="7" rx="3.5" fill="url(#ledGlow)" filter="url(#neonGlow)"/>
+
+    <!-- IR receiver pill + subtle port detail on right -->
+    <rect x="348" y="330" width="22" height="14" rx="7" fill="#171626" stroke="#312e4a" stroke-width="1.5"/>
+    <circle cx="359" cy="337" r="3.2" fill="#38bdf8" opacity="0.5"/>
+    <rect x="382" y="332" width="16" height="10" rx="3" fill="#171626" stroke="#312e4a" stroke-width="1.5"/>
+  </g>
+</svg>

@@ -1,0 +1,877 @@
+from __future__ import annotations
+
+import json
+import os
+import platform
+import re
+import shlex
+import shutil
+import socket
+import subprocess
+import time
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+from typing import Callable, Optional
+
+from .config import AppConfig, StbDevice
+
+# Friendly names & hardware-video flag for common Android TV apps
+KNOWN_TV_APPS: dict[str, tuple[str, bool]] = {
+    "io.yash.meetube.tv": ("MeeTube TV", True),
+    "com.teamsmart.videomanager.tv": ("SmartTube", True),
+    "com.liskovsoft.smarttubetv.beta": ("SmartTube Beta", True),
+    "com.google.android.youtube.tv": ("YouTube TV", True),
+    "com.netflix.ninja": ("Netflix TV", True),
+    "com.disney.disneyplus": ("Disney+ Hotstar", True),
+    "com.vidio.android.tv": ("Vidio TV", True),
+    "com.amazon.amazonvideo.livingroom": ("Prime Video", True),
+    "org.xbmc.kodi": ("Kodi", True),
+    "org.videolan.vlc": ("VLC Player", True),
+    "com.mxtech.videoplayer.ad": ("MX Player", True),
+    "com.nst.iptvsmarterstvbox": ("IPTV Smarters", True),
+    "ar.tvplayer.tv": ("TiviMate IPTV", True),
+    "com.ottnavigator.app": ("OTT Navigator", True),
+    "com.idtv.go": ("IDTV Go", True),
+    "com.idtvgo.app": ("IDTV Go", True),
+    "com.boxproject.launcher": ("Box Project", False),
+    "com.rrdroid.launcher": ("RRDroid Launcher", False),
+    "com.google.android.tvlauncher": ("Android TV Home", False),
+    "com.spocky.projengmenu": ("Projectivy Launcher", False),
+    "com.wolf.firelauncher": ("Wolf Launcher", False),
+    "com.android.tv.settings": ("Setelan Android TV", False),
+    "com.android.settings": ("Setelan Android", False),
+    "com.topjohnwu.magisk": ("Magisk Manager", False),
+    "com.android.vending": ("Google Play Store", False),
+    "com.android.chrome": ("Google Chrome", False),
+    "com.estrongs.android.pop": ("ES File Explorer", False),
+    "com.alphainventor.filemanager": ("File Manager+", False),
+    "com.lonelycatgames.Xplore": ("X-plore File Manager", False),
+}
+
+VIDEO_KEYWORDS = ("youtube", "meetube", "smarttube", "iptv", "player", "netflix", "vidio", "kodi", "vlc", "tivimate", "ott", "stream")
+
+
+def find_binary(name: str, extra_paths: tuple[str, ...] = ()) -> str:
+    """OS-agnostic executable lookup (works on Linux and future Windows)."""
+    found = shutil.which(name)
+    if found:
+        return found
+    for p in extra_paths:
+        if Path(p).is_file() and os.access(p, os.X_OK):
+            return p
+    return ""
+
+
+def get_adb_bin() -> str:
+    return find_binary(
+        "adb",
+        (
+            "/opt/android-sdk/platform-tools/adb",
+            "/usr/bin/adb",
+            str(Path.home() / "Android/Sdk/platform-tools/adb"),
+        ),
+    )
+
+
+def get_scrcpy_bin() -> str:
+    return find_binary("scrcpy", ("/usr/bin/scrcpy", "/usr/local/bin/scrcpy"))
+
+
+def get_tailscale_bin() -> str:
+    return find_binary("tailscale", ("/usr/bin/tailscale", "/usr/local/bin/tailscale"))
+
+
+def detect_terminal_emulator(preferred: str = "auto") -> tuple[str, str]:
+    """Returns (name, full_path) for an installed Linux terminal emulator."""
+    candidates = [
+        "kitty",
+        "alacritty",
+        "ghostty",
+        "wezterm",
+        "konsole",
+        "gnome-terminal",
+        "xfce4-terminal",
+        "foot",
+        "xterm",
+    ]
+    if preferred and preferred != "auto":
+        p = find_binary(preferred)
+        if p:
+            return preferred, p
+    for name in candidates:
+        p = find_binary(name)
+        if p:
+            return name, p
+    return "", ""
+
+
+@dataclass
+class DependencyCheck:
+    name: str
+    installed: bool
+    path: str
+    required: bool
+    hint: str
+
+
+def check_system_dependencies() -> list[DependencyCheck]:
+    adb = get_adb_bin()
+    scrcpy = get_scrcpy_bin()
+    ts = get_tailscale_bin()
+    t_name, t_path = detect_terminal_emulator("auto")
+    return [
+        DependencyCheck("ADB (Android Platform Tools)", bool(adb), adb or "Tidak ditemukan", True, "Wajib untuk koneksi dan kontrol STB"),
+        DependencyCheck("Scrcpy", bool(scrcpy), scrcpy or "Tidak ditemukan", False, "Untuk remote layar dan rekam STB"),
+        DependencyCheck("Tailscale", bool(ts), ts or "Tidak ditemukan", False, "Untuk remote STB lintas jaringan / antar kota"),
+        DependencyCheck(f"Terminal ({t_name or 'Emulator'})", bool(t_path), t_path or "Tidak ditemukan", False, "Untuk fitur Terminal STB interaktif"),
+    ]
+
+
+def friendly_app_info(pkg: str) -> tuple[str, bool]:
+    if not pkg:
+        return "Home / Launcher", False
+    if pkg in KNOWN_TV_APPS:
+        return KNOWN_TV_APPS[pkg]
+    low = pkg.lower()
+    is_vid = any(k in low for k in VIDEO_KEYWORDS)
+    parts = [p for p in pkg.split(".") if p not in ("com", "org", "net", "io", "android", "app", "tv")]
+    label = " ".join(p.capitalize() for p in parts[-2:]) if parts else pkg
+    return label, is_vid
+
+
+def _run(cmd: list[str], timeout: float = 10.0) -> tuple[int, str, str]:
+    try:
+        proc = subprocess.run(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+        return proc.returncode, proc.stdout.strip(), proc.stderr.strip()
+    except subprocess.TimeoutExpired:
+        return -1, "", "Timeout"
+    except FileNotFoundError:
+        return -2, "", f"Perintah tidak ditemukan: {cmd[0]}"
+    except Exception as exc:
+        return -3, "", str(exc)
+
+
+def _tcp_reachable(ip: str, port: int, timeout: float = 1.6) -> tuple[bool, Optional[float]]:
+    if not ip:
+        return False, None
+    t0 = time.monotonic()
+    try:
+        with socket.create_connection((ip, port), timeout=timeout):
+            return True, (time.monotonic() - t0) * 1000.0
+    except OSError:
+        return False, None
+
+
+def get_tailscale_peer_route(ip: str) -> str:
+    ts = get_tailscale_bin()
+    if not ts or not ip:
+        return "Tailscale"
+    rc, out, _ = _run([ts, "status", "--json"], timeout=3.0)
+    if rc != 0 or not out:
+        return "Tailscale"
+    try:
+        data = json.loads(out)
+        for peer in (data.get("Peer") or {}).values():
+            if ip in (peer.get("TailscaleIPs") or []):
+                cur_addr = peer.get("CurAddr") or ""
+                relay = peer.get("Relay") or ""
+                if cur_addr:
+                    return f"Tailscale Direct ({cur_addr.split(':')[0]})"
+                if relay:
+                    return f"Tailscale Relay ({relay})"
+                return "Tailscale"
+    except Exception:
+        pass
+    return "Tailscale"
+
+
+@dataclass
+class StbStatus:
+    device_id: str = ""
+    connected: bool = False
+    serial: str = ""
+    active_ip: str = ""
+    via_label: str = "Terputus"
+    latency_ms: Optional[float] = None
+    checked_at: str = "—"
+
+    # Auto-detected universal STB capabilities
+    model: str = "Android TV"
+    board: str = ""
+    android_ver: str = "Android"
+    sdk_int: int = 0
+    abi: str = ""
+    is_rooted: bool = False
+    is_amlogic: bool = False
+
+    # Hardware metrics
+    cpu_temp_c: Optional[float] = None
+    cpu_freq_mhz: Optional[int] = None
+    cpu_gov: str = ""
+    ram_used_mb: int = 0
+    ram_total_mb: int = 0
+    ram_percent: float = 0.0
+    storage_used: str = "—"
+    storage_total: str = "—"
+    storage_percent: float = 0.0
+    uptime_str: str = "—"
+
+    # Active TV screen state
+    foreground_pkg: str = ""
+    foreground_name: str = ""
+    foreground_activity: str = ""
+    foreground_is_video: bool = False
+    recent_apps: list[str] = field(default_factory=list)
+    error: str = ""
+
+
+@dataclass
+class InstalledApp:
+    package: str
+    name: str
+    version: str
+    is_system: bool
+
+
+@dataclass
+class RemoteFileEntry:
+    name: str
+    full_path: str
+    is_dir: bool
+    size: str = ""
+
+
+@dataclass
+class StbDeviceDetails:
+    model: str = "—"
+    board: str = "—"
+    android_ver: str = "—"
+    sdk: str = "—"
+    abi: str = "—"
+    kernel: str = "—"
+    cpu_info: str = "—"
+    resolution: str = "—"
+    lan_ip: str = "—"
+    tailscale_ip: str = "—"
+    root_info: str = "—"
+    tailscaled_info: str = "—"
+
+
+def probe_device(device: StbDevice) -> StbStatus:
+    """Probes any Android TV / STB in a single lightweight batched ADB shell call (0% loop)."""
+    st = StbStatus(device_id=device.id, checked_at=datetime.now().strftime("%H:%M:%S"))
+    adb = get_adb_bin()
+    if not adb:
+        st.error = "ADB belum terpasang. Jalankan ./install.sh untuk memasang dependensi."
+        return st
+
+    candidates: list[tuple[str, str, float]] = []
+    if device.connection_mode == "tailscale":
+        if device.tailscale_ip:
+            candidates = [(device.tailscale_ip, "tailscale", 2.4)]
+    elif device.connection_mode == "lan":
+        if device.lan_ip:
+            candidates = [(device.lan_ip, "lan", 0.9)]
+    elif device.connection_mode == "auto_lan":
+        if device.lan_ip:
+            candidates.append((device.lan_ip, "lan", 0.7))
+        if device.tailscale_ip:
+            candidates.append((device.tailscale_ip, "tailscale", 2.4))
+    else:  # auto_ts
+        if device.tailscale_ip:
+            candidates.append((device.tailscale_ip, "tailscale", 2.2))
+        if device.lan_ip:
+            candidates.append((device.lan_ip, "lan", 0.8))
+
+    if not candidates:
+        st.error = "IP Tailscale atau IP LAN STB belum diisi."
+        return st
+
+    chosen_ip = ""
+    chosen_kind = ""
+    latency = None
+    for ip, kind, tout in candidates:
+        ok, ms = _tcp_reachable(ip, device.adb_port, timeout=tout)
+        if ok:
+            chosen_ip = ip
+            chosen_kind = kind
+            latency = ms
+            break
+
+    if not chosen_ip:
+        st.error = "Port ADB tidak merespons (STB mati, atau LAN/Tailscale belum aktif)."
+        return st
+
+    serial = f"{chosen_ip}:{device.adb_port}"
+    _run([adb, "connect", serial], timeout=5.0)
+    rc, state_out, err = _run([adb, "-s", serial, "get-state"], timeout=4.0)
+    if rc != 0 or "device" not in state_out:
+        st.error = err or "ADB belum terotorisasi atau gagal konek."
+        return st
+
+    st.connected = True
+    st.serial = serial
+    st.active_ip = chosen_ip
+    st.latency_ms = latency
+    st.via_label = "LAN Lokal" if chosen_kind == "lan" else get_tailscale_peer_route(chosen_ip)
+
+    # Single universal lightweight telemetry + capability query
+    shell_script = (
+        "echo MODEL=$(getprop ro.product.model);"
+        "echo BOARD=$(getprop ro.board.platform)/$(getprop ro.hardware);"
+        "echo AVER=$(getprop ro.build.version.release);"
+        "echo SDK=$(getprop ro.build.version.sdk);"
+        "echo ABI=$(getprop ro.product.cpu.abi);"
+        "ROOT=$(su -c id 2>/dev/null | grep -q uid=0 && echo 1 || echo 0);"
+        "echo ROOT=$ROOT;"
+        "TEMP=''; for z in /sys/class/thermal/thermal_zone*/temp; do "
+        "  if [ -r \"$z\" ]; then v=$(cat \"$z\" 2>/dev/null); "
+        "  case \"$v\" in ''|*[!0-9]*) ;; *) if [ \"$v\" -gt 1000 ]; then TEMP=$v; break; fi ;; esac; fi; done;"
+        "echo TEMP=$TEMP;"
+        "echo FREQ=$(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq 2>/dev/null);"
+        "echo GOV=$(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null);"
+        "echo MEM=$(awk '/MemTotal|MemAvailable|MemFree|Buffers|^Cached:/{printf \"%s=%s \",$1,$2}' /proc/meminfo 2>/dev/null);"
+        "echo DISK=$(df -h /data 2>/dev/null | tail -n 1);"
+        "echo UP=$(uptime 2>/dev/null);"
+        "echo FOCUS=$(dumpsys window windows 2>/dev/null | grep -E 'mCurrentFocus|mFocusedApp' | head -n 3 | tr '\\n' '|');"
+        "echo RECENTS=$(dumpsys activity recents 2>/dev/null | grep -E 'realActivity=' | head -n 6 | tr '\\n' '|')"
+    )
+    rc, out, _ = _run([adb, "-s", serial, "shell", shell_script], timeout=6.0)
+    if rc != 0:
+        return st
+
+    kv: dict[str, str] = {}
+    for line in out.splitlines():
+        if "=" in line:
+            k, v = line.split("=", 1)
+            kv[k.strip()] = v.strip()
+
+    if kv.get("MODEL"):
+        st.model = kv["MODEL"]
+    st.board = kv.get("BOARD", "")
+    board_low = (st.board + " " + st.model).lower()
+    st.is_amlogic = any(x in board_low for x in ("amlogic", "gxl", "g12", "meson", "s905", "b860", "hg680", "akari"))
+
+    if kv.get("AVER"):
+        st.android_ver = f"Android {kv['AVER']}"
+    try:
+        st.sdk_int = int(kv.get("SDK", "0") or 0)
+    except ValueError:
+        st.sdk_int = 0
+    st.abi = kv.get("ABI", "")
+    st.is_rooted = kv.get("ROOT") == "1"
+
+    # Temperature
+    raw_t = kv.get("TEMP", "")
+    if raw_t.isdigit():
+        t_val = int(raw_t)
+        st.cpu_temp_c = (t_val / 1000.0) if t_val > 200 else float(t_val)
+
+    raw_f = kv.get("FREQ", "")
+    if raw_f.isdigit():
+        st.cpu_freq_mhz = int(raw_f) // 1000
+    st.cpu_gov = kv.get("GOV", "")
+
+    # Memory
+    mem_map: dict[str, int] = {}
+    for m in re.finditer(r"(\w+):=(\d+)", kv.get("MEM", "")):
+        mem_map[m.group(1)] = int(m.group(2))
+    total_kb = mem_map.get("MemTotal", 0)
+    avail_kb = mem_map.get("MemAvailable", 0)
+    if not avail_kb and total_kb:
+        avail_kb = mem_map.get("MemFree", 0) + mem_map.get("Buffers", 0) + mem_map.get("Cached", 0)
+    if total_kb > 0:
+        used_kb = max(0, total_kb - avail_kb)
+        st.ram_total_mb = total_kb // 1024
+        st.ram_used_mb = used_kb // 1024
+        st.ram_percent = min(1.0, max(0.0, used_kb / total_kb))
+
+    # Disk /data
+    disk_parts = kv.get("DISK", "").split()
+    if len(disk_parts) >= 5:
+        st.storage_total = disk_parts[1]
+        st.storage_used = disk_parts[2]
+        pct = disk_parts[4].rstrip("%")
+        if pct.isdigit():
+            st.storage_percent = min(1.0, int(pct) / 100.0)
+
+    # Uptime
+    up_raw = kv.get("UP", "")
+    m_up = re.search(r"up\s+(.+?),\s+\d+\s+user", up_raw)
+    if m_up:
+        st.uptime_str = m_up.group(1).strip()
+    elif up_raw:
+        st.uptime_str = up_raw.split(",")[0].replace("up", "").strip()
+
+    # Foreground App
+    focus_raw = kv.get("FOCUS", "")
+    m_foc = re.search(r"([a-zA-Z0-9_]+\.[a-zA-Z0-9_.]+)/([a-zA-Z0-9_.$]+)", focus_raw)
+    if m_foc:
+        st.foreground_pkg = m_foc.group(1)
+        st.foreground_activity = m_foc.group(2).split(".")[-1]
+        st.foreground_name, st.foreground_is_video = friendly_app_info(st.foreground_pkg)
+    else:
+        st.foreground_name = "Home / Launcher"
+
+    # Recent Apps
+    recents: list[str] = []
+    for m_rec in re.finditer(r"realActivity=([a-zA-Z0-9_]+\.[a-zA-Z0-9_.]+)/", kv.get("RECENTS", "")):
+        pkg = m_rec.group(1)
+        if pkg not in recents:
+            recents.append(pkg)
+    st.recent_apps = recents[:4]
+
+    return st
+
+
+def build_scrcpy_command(
+    cfg: AppConfig,
+    serial: str,
+    device_name: str,
+    status: Optional[StbStatus] = None,
+    record_path: Optional[str] = None,
+) -> list[str]:
+    scrcpy = get_scrcpy_bin()
+    if not scrcpy:
+        raise RuntimeError("scrcpy belum terpasang. Jalankan ./install.sh untuk memasang dependensi.")
+
+    cmd = [
+        scrcpy,
+        "-s", serial,
+        "--window-title", f"RR STB Control — {device_name} ({serial})",
+        "--video-bit-rate", cfg.scrcpy_bitrate,
+        "--max-fps", cfg.scrcpy_max_fps,
+    ]
+
+    # Adaptive codec selection
+    codec = cfg.scrcpy_codec
+    if codec == "auto":
+        if status and status.is_amlogic and (status.sdk_int == 0 or status.sdk_int <= 28):
+            codec = "vp8"
+        else:
+            codec = "h264"
+
+    if codec == "vp8":
+        cmd += ["--video-codec=vp8", "--video-encoder=OMX.google.vp8.encoder"]
+    elif codec == "h265":
+        cmd += ["--video-codec=h265"]
+    else:
+        cmd += ["--video-codec=h264"]
+
+    if cfg.scrcpy_max_size and cfg.scrcpy_max_size != "0":
+        cmd += ["--max-size", cfg.scrcpy_max_size]
+
+    # Adaptive audio: ONLY enabled if STB runs Android 11+ (SDK >= 30)
+    sdk = status.sdk_int if status else 0
+    if not (cfg.scrcpy_audio and sdk >= 30):
+        cmd.append("--no-audio")
+
+    if cfg.scrcpy_fullscreen:
+        cmd.append("--fullscreen")
+    if cfg.scrcpy_stay_awake:
+        cmd.append("--stay-awake")
+    if record_path:
+        cmd += ["--record", record_path]
+    return cmd
+
+
+def launch_terminal_shell(cfg: AppConfig, serial: str, device_name: str) -> tuple[bool, str]:
+    adb = get_adb_bin()
+    if not adb:
+        return False, "ADB tidak ditemukan."
+    helper = Path(__file__).resolve().parent.parent / "scripts" / "stb-shell.sh"
+    if not helper.exists():
+        return False, f"Script terminal hilang: {helper}"
+
+    term_name, term_path = detect_terminal_emulator(cfg.terminal_app)
+    if not term_path:
+        return False, "Tidak ditemukan emulator terminal (kitty / alacritty / konsole / gnome-terminal / xterm)."
+
+    mode = "root" if cfg.terminal_root else "user"
+    title = f"RR STB Control — {device_name} ({serial})"
+    script_args = ["bash", str(helper), serial, mode, device_name, adb]
+
+    if term_name == "kitty":
+        cmd = [
+            term_path,
+            "--title", title,
+            "-o", "background=#0b1019",
+            "-o", "foreground=#e2e8f0",
+            "-o", "window_padding_width=12",
+            *script_args,
+        ]
+    elif term_name == "alacritty":
+        cmd = [term_path, "-T", title, "-e", *script_args]
+    elif term_name == "gnome-terminal":
+        cmd = [term_path, "--title", title, "--", *script_args]
+    elif term_name == "konsole":
+        cmd = [term_path, "-p", f"tabtitle={title}", "-e", *script_args]
+    elif term_name == "xfce4-terminal":
+        cmd = [term_path, "--title", title, "-e", " ".join(shlex.quote(a) for a in script_args)]
+    elif term_name == "wezterm":
+        cmd = [term_path, "start", "--", *script_args]
+    else:
+        cmd = [term_path, "-e", *script_args]
+
+    try:
+        subprocess.Popen(cmd, start_new_session=True)
+        return True, f"Terminal ({term_name}) dibuka ke {device_name} ({serial})."
+    except Exception as exc:
+        return False, f"Gagal membuka terminal: {exc}"
+
+
+# ------------------------------------------------------------------
+# Installed Apps Manager (Third-Party vs System + Versions)
+# ------------------------------------------------------------------
+def list_installed_apps(serial: str) -> list[InstalledApp]:
+    adb = get_adb_bin()
+    if not adb:
+        return []
+    rc3, out3, _ = _run([adb, "-s", serial, "shell", "pm list packages -3"], timeout=10.0)
+    rc_s, out_s, _ = _run([adb, "-s", serial, "shell", "pm list packages -s"], timeout=10.0)
+    user_pkgs = {ln.replace("package:", "").strip() for ln in out3.splitlines() if ln.startswith("package:")} if rc3 == 0 else set()
+    sys_pkgs = {ln.replace("package:", "").strip() for ln in out_s.splitlines() if ln.startswith("package:")} if rc_s == 0 else set()
+
+    # Fast single-pass version map via dumpsys package
+    rc_v, out_v, _ = _run(
+        [adb, "-s", serial, "shell", "dumpsys package packages 2>/dev/null | grep -E 'Package \\[|versionName='"],
+        timeout=14.0,
+    )
+    versions: dict[str, str] = {}
+    if rc_v == 0:
+        cur_pkg = ""
+        for ln in out_v.splitlines():
+            m_p = re.search(r"Package \[([^\]]+)\]", ln)
+            if m_p:
+                cur_pkg = m_p.group(1)
+            elif cur_pkg and "versionName=" in ln and cur_pkg not in versions:
+                versions[cur_pkg] = ln.split("versionName=", 1)[1].strip()
+
+    apps: list[InstalledApp] = []
+    for pkg in sorted(user_pkgs | sys_pkgs):
+        is_sys = pkg in sys_pkgs and pkg not in user_pkgs
+        fname, _ = friendly_app_info(pkg)
+        apps.append(InstalledApp(package=pkg, name=fname, version=versions.get(pkg, "-"), is_system=is_sys))
+    apps.sort(key=lambda a: (a.is_system, a.name.lower()))
+    return apps
+
+
+def launch_app(serial: str, package: str) -> tuple[bool, str]:
+    adb = get_adb_bin()
+    rc, _, err = _run(
+        [adb, "-s", serial, "shell", f"monkey -p {shlex.quote(package)} -c android.intent.category.LEANBACK_LAUNCHER 1 || monkey -p {shlex.quote(package)} -c android.intent.category.LAUNCHER 1"],
+        timeout=10.0,
+    )
+    return (rc == 0, f"Membuka {package}" if rc == 0 else (err or f"Gagal membuka {package}"))
+
+
+def force_stop_app(serial: str, package: str) -> tuple[bool, str]:
+    adb = get_adb_bin()
+    rc, _, err = _run([adb, "-s", serial, "shell", f"am force-stop {shlex.quote(package)}"], timeout=8.0)
+    return (rc == 0, f"{package} dihentikan." if rc == 0 else (err or "Gagal menghentikan aplikasi"))
+
+
+def clear_app_cache(serial: str, package: str) -> tuple[bool, str]:
+    adb = get_adb_bin()
+    q = shlex.quote(package)
+    cmd = f"su -c 'rm -rf /data/data/{q}/cache/* /data/data/{q}/code_cache/* /sdcard/Android/data/{q}/cache/*' 2>/dev/null || rm -rf /sdcard/Android/data/{q}/cache/*"
+    rc, _, err = _run([adb, "-s", serial, "shell", cmd], timeout=10.0)
+    return (rc == 0, f"Cache {package} dibersihkan." if rc == 0 else (err or "Gagal hapus cache"))
+
+
+def uninstall_app(serial: str, package: str) -> tuple[bool, str]:
+    adb = get_adb_bin()
+    rc, out, err = _run([adb, "-s", serial, "uninstall", package], timeout=25.0)
+    if rc == 0 and "Success" in out:
+        return True, f"Aplikasi {package} berhasil dihapus dari STB."
+    # Fallback via root pm uninstall
+    rc2, out2, err2 = _run([adb, "-s", serial, "shell", f"su -c 'pm uninstall {shlex.quote(package)}'"], timeout=25.0)
+    if rc2 == 0 and "Success" in out2:
+        return True, f"Aplikasi {package} berhasil dihapus (root)."
+    return False, (err or out or err2 or out2 or "Gagal menghapus aplikasi.")
+
+
+# ------------------------------------------------------------------
+# Adaptive Silent APK Installer (Root pm install + Non-Root fallback)
+# ------------------------------------------------------------------
+def install_apk_silent_streaming(
+    serial: str,
+    apk_path: str,
+    is_rooted: bool = True,
+    on_progress: Optional[Callable[[float, str], None]] = None,
+) -> tuple[bool, str]:
+    adb = get_adb_bin()
+    if not adb:
+        return False, "ADB tidak ditemukan."
+    p = Path(apk_path)
+    if not p.exists():
+        return False, f"File tidak ditemukan: {apk_path}"
+
+    def emit(frac: float, msg: str) -> None:
+        if on_progress:
+            on_progress(frac, msg)
+
+    if not is_rooted:
+        emit(0.15, f"Menginstall {p.name} via ADB (mode non-root)...")
+        rc, out, err = _run([adb, "-s", serial, "install", "-r", "-g", str(p)], timeout=180.0)
+        if rc == 0 and "Success" in out:
+            emit(1.0, f"{p.name} berhasil diinstall!")
+            return True, f"{p.name} berhasil diinstall/diperbarui di STB."
+        return False, (err or out or "Install APK gagal (non-root).")
+
+    remote_tmp = "/data/local/tmp/_rr_install.apk"
+    emit(0.05, f"Mengunggah {p.name} ke STB...")
+
+    # Stream adb push progress
+    try:
+        proc = subprocess.Popen(
+            [adb, "-s", serial, "push", str(p), remote_tmp],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+        assert proc.stdout is not None
+        buf = ""
+        while True:
+            ch = proc.stdout.read(1)
+            if not ch and proc.poll() is not None:
+                break
+            if ch in ("\r", "\n"):
+                m = re.search(r"\[\s*(\d+)%\]", buf)
+                if m:
+                    pct = int(m.group(1))
+                    emit(0.05 + 0.65 * (pct / 100.0), f"Mengunggah {p.name}... ({pct}%)")
+                buf = ""
+            else:
+                buf += ch
+        rc_push = proc.wait(timeout=180)
+    except Exception as exc:
+        return False, f"Gagal mengunggah APK: {exc}"
+
+    if rc_push != 0:
+        return False, "Gagal mengunggah file APK ke STB."
+
+    emit(0.76, "Menanam aplikasi secara otomatis via Root (pm install -r -d -g)...")
+    rc, out, err = _run(
+        [adb, "-s", serial, "shell", f"su -c 'pm install -r -d -g {remote_tmp} && rm -f {remote_tmp}'"],
+        timeout=180.0,
+    )
+    if rc == 0 and "Success" in out:
+        emit(1.0, f"{p.name} berhasil tertanam tanpa klik di TV!")
+        return True, f"{p.name} berhasil diinstall/diperbarui otomatis via Root."
+
+    # Clean up temp file on error
+    _run([adb, "-s", serial, "shell", f"rm -f {remote_tmp}"], timeout=5.0)
+    return False, (out or err or "Gagal menanam APK via pm install.")
+
+
+# ------------------------------------------------------------------
+# Remote Control, Screenshot, Files & System Tools
+# ------------------------------------------------------------------
+def send_keyevent(serial: str, keycode: str) -> tuple[bool, str]:
+    adb = get_adb_bin()
+    rc, _, err = _run([adb, "-s", serial, "shell", "input", "keyevent", keycode], timeout=5.0)
+    return (rc == 0, f"Tombol {keycode} dikirim." if rc == 0 else err)
+
+
+def send_text(serial: str, text: str, press_enter: bool = False) -> tuple[bool, str]:
+    adb = get_adb_bin()
+    safe = text.replace(" ", "%s")
+    rc, _, err = _run([adb, "-s", serial, "shell", "input", "text", safe], timeout=6.0)
+    if rc == 0 and press_enter:
+        _run([adb, "-s", serial, "shell", "input", "keyevent", "KEYCODE_ENTER"], timeout=5.0)
+    return (rc == 0, "Teks dikirim ke TV." if rc == 0 else err)
+
+
+def open_url_on_tv(serial: str, url: str) -> tuple[bool, str]:
+    adb = get_adb_bin()
+    if not re.match(r"^https?://", url, re.I):
+        url = "https://" + url
+    rc, _, err = _run(
+        [adb, "-s", serial, "shell", "am", "start", "-a", "android.intent.action.VIEW", "-d", url],
+        timeout=8.0,
+    )
+    return (rc == 0, f"Membuka link di TV: {url}" if rc == 0 else err)
+
+
+def open_android_settings(serial: str) -> tuple[bool, str]:
+    adb = get_adb_bin()
+    rc, _, err = _run([adb, "-s", serial, "shell", "am", "start", "-a", "android.settings.SETTINGS"], timeout=8.0)
+    return (rc == 0, "Membuka Setelan Android TV." if rc == 0 else err)
+
+
+def take_screenshot(serial: str, device_slug: str = "stb") -> tuple[bool, str, bool]:
+    adb = get_adb_bin()
+    out_dir = Path.home() / "Pictures" / "RR-STB-Control"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    safe_slug = re.sub(r"[^a-zA-Z0-9_-]+", "-", device_slug).strip("-") or "stb"
+    out_file = out_dir / f"{safe_slug}-{datetime.now().strftime('%Y%m%d-%H%M%S')}.png"
+    try:
+        proc = subprocess.run([adb, "-s", serial, "exec-out", "screencap", "-p"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=15)
+        if proc.returncode != 0 or len(proc.stdout) < 128:
+            return False, proc.stderr.decode(errors="ignore") or "Gagal mengambil screenshot.", False
+        out_file.write_bytes(proc.stdout)
+        # Heuristic: pure black 1080p PNG is very tiny (~7-18 KB)
+        is_black = len(proc.stdout) < 20000
+        return True, str(out_file), is_black
+    except Exception as exc:
+        return False, str(exc), False
+
+
+def list_remote_dir(serial: str, directory: str) -> list[RemoteFileEntry]:
+    adb = get_adb_bin()
+    q = shlex.quote(directory)
+    rc, out, _ = _run(
+        [adb, "-s", serial, "shell", f"su -c 'ls -la {q}' 2>/dev/null || ls -la {q}"],
+        timeout=10.0,
+    )
+    if rc != 0:
+        return []
+    entries: list[RemoteFileEntry] = []
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) < 8 or line.startswith("total"):
+            continue
+        perms = parts[0]
+        if perms[0] not in ("d", "-", "l"):
+            continue
+        name = " ".join(parts[7:])
+        if " -> " in name:
+            name = name.split(" -> ", 1)[0]
+        if name in (".", ".."):
+            continue
+        is_dir = perms[0] == "d"
+        size = "Folder" if is_dir else parts[4]
+        full = f"{directory.rstrip('/')}/{name}"
+        entries.append(RemoteFileEntry(name=name, full_path=full, is_dir=is_dir, size=size))
+    entries.sort(key=lambda e: (not e.is_dir, e.name.lower()))
+    return entries
+
+
+def push_file(serial: str, local_path: str, remote_dir: str = "/sdcard/Download") -> tuple[bool, str]:
+    adb = get_adb_bin()
+    p = Path(local_path)
+    dest = f"{remote_dir.rstrip('/')}/{p.name}"
+    rc, out, err = _run([adb, "-s", serial, "push", str(p), dest], timeout=120.0)
+    return (rc == 0, f"Terkirim ke {dest}" if rc == 0 else (err or out or "Gagal mengirim file"))
+
+
+def pull_file(serial: str, remote_path: str) -> tuple[bool, str]:
+    adb = get_adb_bin()
+    dl_dir = Path.home() / "Downloads" / "RR-STB-Control"
+    dl_dir.mkdir(parents=True, exist_ok=True)
+    dest = dl_dir / Path(remote_path).name
+    rc, out, err = _run([adb, "-s", serial, "pull", remote_path, str(dest)], timeout=120.0)
+    return (rc == 0, f"Diunduh ke {dest}" if rc == 0 else (err or out or "Gagal mengunduh file"))
+
+
+def delete_remote_file(serial: str, remote_path: str) -> tuple[bool, str]:
+    adb = get_adb_bin()
+    q = shlex.quote(remote_path)
+    rc, _, err = _run([adb, "-s", serial, "shell", f"su -c 'rm -rf {q}' 2>/dev/null || rm -rf {q}"], timeout=12.0)
+    return (rc == 0, f"Dihapus: {remote_path}" if rc == 0 else (err or "Gagal menghapus file"))
+
+
+def clear_ram_cache(serial: str) -> tuple[bool, str]:
+    adb = get_adb_bin()
+    cmd = "am kill-all 2>/dev/null; su -c 'sync && echo 3 > /proc/sys/vm/drop_caches' 2>/dev/null || true"
+    rc, _, err = _run([adb, "-s", serial, "shell", cmd], timeout=10.0)
+    return (rc == 0, "RAM & cache kernel dibersihkan." if rc == 0 else err)
+
+
+def trim_all_caches(serial: str) -> tuple[bool, str]:
+    adb = get_adb_bin()
+    rc, _, err = _run([adb, "-s", serial, "shell", "pm trim-caches 512M"], timeout=15.0)
+    return (rc == 0, "Cache semua aplikasi dipangkas." if rc == 0 else (err or "Gagal memangkas cache"))
+
+
+def restart_tailscale_on_stb(serial: str) -> tuple[bool, str]:
+    adb = get_adb_bin()
+    cmd = (
+        "su -c 'if [ -x /data/adb/service.d/tailscale.sh ]; then "
+        "pkill -f tailscaled 2>/dev/null || true; sleep 1; "
+        "nohup sh /data/adb/service.d/tailscale.sh >/dev/null 2>&1 & echo RESTARTED; "
+        "else echo NOT_FOUND; fi'"
+    )
+    rc, out, err = _run([adb, "-s", serial, "shell", cmd], timeout=12.0)
+    if "RESTARTED" in out:
+        return True, "Tailscale daemon di STB sedang di-restart."
+    if "NOT_FOUND" in out:
+        return False, "Script Tailscale STB belum terpasang. Gunakan menu 'Setup STB Baru'."
+    return False, err or out or "Gagal restart Tailscale."
+
+
+def get_tailscale_log(serial: str) -> str:
+    adb = get_adb_bin()
+    _, out, err = _run(
+        [adb, "-s", serial, "shell", "su -c 'tail -n 80 /data/adb/tailscale/tailscaled.log 2>/dev/null || echo Log Tailscale tidak ditemukan.'"],
+        timeout=8.0,
+    )
+    return out or err or "Log kosong."
+
+
+def get_magisk_log(serial: str) -> str:
+    adb = get_adb_bin()
+    _, out, err = _run(
+        [adb, "-s", serial, "shell", "su -c 'tail -n 80 /cache/magisk.log 2>/dev/null || echo Log Magisk tidak ditemukan.'"],
+        timeout=8.0,
+    )
+    return out or err or "Log kosong."
+
+
+def get_device_details(serial: str) -> StbDeviceDetails:
+    adb = get_adb_bin()
+    d = StbDeviceDetails()
+    script = (
+        "echo MODEL=$(getprop ro.product.model);"
+        "echo BOARD=$(getprop ro.board.platform)/$(getprop ro.hardware);"
+        "echo AVER=$(getprop ro.build.version.release);"
+        "echo SDK=$(getprop ro.build.version.sdk);"
+        "echo ABI=$(getprop ro.product.cpu.abi);"
+        "echo KERNEL=$(uname -r);"
+        "echo CPU=$(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq 2>/dev/null)/$(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null);"
+        "echo RES=$(wm size 2>/dev/null | tail -n 1);"
+        "echo LAN=$(ip -4 addr show 2>/dev/null | awk '/inet / && !/127.0.0.1/ && !/100\\./ {sub(/\\/.*/,\"\",$2); print $2; exit}');"
+        "echo TSIP=$(su -c '/data/adb/tailscale/tailscale --socket=/data/adb/tailscale/tailscaled.sock ip -4 2>/dev/null' 2>/dev/null | head -n 1);"
+        "echo MAGISK=$(su -v 2>/dev/null || echo Non-Root);"
+        "echo TSD=$(su -c 'pidof tailscaled 2>/dev/null' 2>/dev/null)"
+    )
+    rc, out, _ = _run([adb, "-s", serial, "shell", script], timeout=8.0)
+    if rc != 0:
+        return d
+    kv: dict[str, str] = {}
+    for ln in out.splitlines():
+        if "=" in ln:
+            k, v = ln.split("=", 1)
+            kv[k.strip()] = v.strip()
+    d.model = kv.get("MODEL") or "—"
+    d.board = kv.get("BOARD") or "—"
+    d.android_ver = f"Android {kv.get('AVER', '?')}"
+    d.sdk = f"SDK {kv.get('SDK', '?')}"
+    d.abi = kv.get("ABI") or "—"
+    d.kernel = kv.get("KERNEL") or "—"
+    c_parts = (kv.get("CPU") or "").split("/")
+    if c_parts and c_parts[0].isdigit():
+        d.cpu_info = f"{int(c_parts[0]) // 1000} MHz ({c_parts[1] if len(c_parts) > 1 else ''})"
+    d.resolution = (kv.get("RES") or "—").replace("Physical size:", "").strip()
+    d.lan_ip = kv.get("LAN") or "—"
+    d.tailscale_ip = kv.get("TSIP") or "Belum terpasang"
+    d.root_info = kv.get("MAGISK") or "Non-Root"
+    d.tailscaled_info = f"Aktif (PID {kv['TSD']})" if kv.get("TSD") else "Tidak aktif"
+    return d
+
+
+def reboot_stb(serial: str, recovery: bool = False) -> tuple[bool, str]:
+    adb = get_adb_bin()
+    args = [adb, "-s", serial, "reboot", "recovery"] if recovery else [adb, "-s", serial, "reboot"]
+    rc, _, err = _run(args, timeout=10.0)
+    label = "Reboot ke Recovery" if recovery else "Reboot STB"
+    return (rc == 0, f"Perintah {label} dikirim." if rc == 0 else (err or f"Gagal {label}"))
