@@ -12,11 +12,12 @@
 [![UI](https://img.shields.io/badge/UI-GTK4_%7C_Qt6_PySide6-2563eb?style=for-the-badge&logo=qt&logoColor=white)](#️-tech-stack--arsitektur)
 [![Python](https://img.shields.io/badge/Python-3.10+-10b981?style=for-the-badge&logo=python&logoColor=white)](#️-tech-stack--arsitektur)
 [![Tailscale](https://img.shields.io/badge/Remote-Tailscale_P2P-14b8a6?style=for-the-badge&logo=tailscale&logoColor=white)](#-panduan-setup-tailscale-dari-nol-simpel-untuk-pemula--teknisi-10-stb)
-[![Release](https://img.shields.io/github/v/release/mohnipaki27/rif-stb-control?style=for-the-badge&color=f59e0b)](https://github.com/mohnipaki27/rif-stb-control/releases/latest)
+[![Release](https://img.shields.io/badge/Release-v6.4.0-f59e0b?style=for-the-badge&logo=github&logoColor=white)](https://github.com/mohnipaki27/rif-stb-control/releases/latest)
 [![License](https://img.shields.io/badge/License-MIT-64748b?style=for-the-badge)](LICENSE)
 
 [🪟 Download Windows (.exe)](https://github.com/mohnipaki27/rif-stb-control/releases/latest) •
 [🐧 Install Linux](#-instalasi-cepat) •
+[📖 Wiki Panduan](https://github.com/mohnipaki27/rif-stb-control/wiki) •
 [✨ Fitur](#-fitur-utama) •
 [🌐 Setup Tailscale](#-panduan-setup-tailscale-dari-nol-simpel-untuk-pemula--teknisi-10-stb) •
 [🔒 Verifikasi Keamanan](#-keamanan--verifikasi-keaslian-file-exe)
