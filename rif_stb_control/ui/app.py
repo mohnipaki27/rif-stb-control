@@ -224,15 +224,28 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         brand.append(b_txt)
         rail.append(brand)
 
-        # Active STB Quick Switcher (1-click switch across 10+ STBs)
-        sw_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        # Active STB Quick Switcher (searchable dropdown + 1-click Rename!)
+        sw_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
         sw_box.add_css_class("sidebar-switcher")
         sw_box.set_margin_bottom(6)
+
+        sw_hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
         sw_k = Gtk.Label(label="STB AKTIF SAAT INI", xalign=0)
         sw_k.add_css_class("card-kicker")
-        sw_box.append(sw_k)
+        sw_k.set_hexpand(True)
+        sw_hdr.append(sw_k)
+
+        b_ren_side = Gtk.Button(icon_name="document-edit-symbolic")
+        b_ren_side.add_css_class("flat")
+        b_ren_side.set_tooltip_text("Rename / Ganti nama STB aktif")
+        b_ren_side.connect("clicked", lambda *_: self._open_quick_rename(self._active_device()))
+        sw_hdr.append(b_ren_side)
+        sw_box.append(sw_hdr)
 
         self.device_switcher = Gtk.DropDown.new_from_strings(["Belum ada STB"])
+        self.device_switcher.set_enable_search(True)
+        self.device_switcher.set_expression(Gtk.PropertyExpression.new(Gtk.StringObject, None, "string"))
+        self.device_switcher.set_search_match_mode(Gtk.StringFilterMatchMode.SUBSTRING)
         self.device_switcher.connect("notify::selected", self._on_switcher_changed)
         sw_box.append(self.device_switcher)
         rail.append(sw_box)
@@ -436,15 +449,13 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         self.fleet_group_dropdown.connect("notify::selected", self._on_fleet_group_changed)
         tb.append(self.fleet_group_dropdown)
 
-        b_exp = Gtk.Button(icon_name="document-save-symbolic")
-        b_exp.add_css_class("btn-secondary")
-        b_exp.set_tooltip_text("Export / Backup Daftar STB (JSON)")
+        b_exp = self._make_btn("Export JSON", "document-save-symbolic")
+        b_exp.set_tooltip_text("Backup seluruh daftar STB ke file JSON (aman untuk pindah / install ulang PC)")
         b_exp.connect("clicked", self._on_export_fleet)
         tb.append(b_exp)
 
-        b_imp = Gtk.Button(icon_name="document-open-symbolic")
-        b_imp.add_css_class("btn-secondary")
-        b_imp.set_tooltip_text("Import Daftar STB dari Backup JSON")
+        b_imp = self._make_btn("Import JSON", "document-open-symbolic")
+        b_imp.set_tooltip_text("Restore daftar STB dari file backup JSON")
         b_imp.connect("clicked", self._on_import_fleet_json)
         tb.append(b_imp)
         root.append(tb)
@@ -662,9 +673,15 @@ class RifStbControlWindow(Adw.ApplicationWindow):
             b_ctrl.connect("clicked", lambda _, did=dev.id: self._select_active_device(did, open_dashboard=True))
             acts.append(b_ctrl)
 
+            b_ren = Gtk.Button(label="Rename")
+            b_ren.add_css_class("btn-secondary")
+            b_ren.set_tooltip_text("Ganti nama STB ini")
+            b_ren.connect("clicked", lambda _, d=dev: self._open_quick_rename(d))
+            acts.append(b_ren)
+
             b_edit = Gtk.Button(icon_name="document-edit-symbolic")
             b_edit.add_css_class("btn-secondary")
-            b_edit.set_tooltip_text("Edit STB")
+            b_edit.set_tooltip_text("Edit detail & IP STB")
             b_edit.connect("clicked", lambda _, d=dev: self._open_device_editor(d))
             acts.append(b_edit)
 
@@ -708,6 +725,53 @@ class RifStbControlWindow(Adw.ApplicationWindow):
 
     def _selected_fleet_devices(self) -> list[StbDevice]:
         return [d for d in self.fleet.devices if d.id in self._fleet_selected_ids]
+
+    def _open_quick_rename(self, dev: Optional[StbDevice]) -> None:
+        if not dev:
+            self._toast("Belum ada STB yang dipilih.")
+            return
+        win = Adw.Window(transient_for=self, modal=True, title="Rename STB", default_width=400, default_height=190)
+        tv = Adw.ToolbarView()
+        hb = Adw.HeaderBar()
+        b_cancel = Gtk.Button(label="Batal")
+        b_cancel.connect("clicked", lambda *_: win.close())
+        hb.pack_start(b_cancel)
+        b_save = Gtk.Button(label="Simpan")
+        b_save.add_css_class("btn-primary")
+        hb.pack_end(b_save)
+        tv.add_top_bar(hb)
+
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        box.set_margin_top(16)
+        box.set_margin_bottom(16)
+        box.set_margin_start(18)
+        box.set_margin_end(18)
+        lbl = Gtk.Label(label=f"Ganti nama tampilan untuk {dev.preferred_ip() or dev.name}:", xalign=0)
+        lbl.add_css_class("card-muted")
+        entry = Gtk.Entry()
+        entry.set_text(dev.name)
+        entry.set_placeholder_text("Nama baru (mis. STB Ruang Tamu / Pak Budi)")
+        box.append(lbl)
+        box.append(entry)
+
+        def do_save(*_) -> None:
+            new_name = entry.get_text().strip()
+            if not new_name:
+                return
+            dev.name = new_name
+            self.fleet.upsert(dev)
+            self._refresh_device_switcher()
+            self._render_fleet_list()
+            if self._active_device() and self._active_device().id == dev.id:
+                self.hero_title.set_label(dev.name)
+            self._toast(f"Nama STB diubah menjadi '{new_name}'.")
+            win.close()
+
+        entry.connect("activate", do_save)
+        b_save.connect("clicked", do_save)
+        tv.set_content(box)
+        win.set_content(tv)
+        win.present()
 
     def _open_device_editor(self, dev: Optional[StbDevice]) -> None:
         def on_saved(saved: StbDevice) -> None:
@@ -1313,6 +1377,13 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         self.hero_title = Gtk.Label(label=__app_name__, xalign=0)
         self.hero_title.add_css_class("page-title")
         title_line.append(self.hero_title)
+
+        b_ren_hero = Gtk.Button(icon_name="document-edit-symbolic")
+        b_ren_hero.add_css_class("flat")
+        b_ren_hero.set_tooltip_text("Rename STB ini")
+        b_ren_hero.set_valign(Gtk.Align.CENTER)
+        b_ren_hero.connect("clicked", lambda *_: self._open_quick_rename(self._active_device()))
+        title_line.append(b_ren_hero)
 
         self.status_badge = Gtk.Label(label="Menunggu")
         self.status_badge.add_css_class("badge-checking")
@@ -2472,6 +2543,27 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         self.root_row.connect("notify::active", self._on_settings_changed)
         term_group.add(self.root_row)
         page.add(term_group)
+
+        # Backup & Restore Fleet JSON
+        bk_group = Adw.PreferencesGroup(
+            title="Backup dan Restore Daftar STB (JSON)",
+            description="Simpan seluruh daftar STB ke file .json sebelum install ulang PC atau pindah komputer (tanpa kunci rahasia).",
+        )
+        bk_row = Adw.ActionRow(
+            title="Export atau Import Daftar STB",
+            subtitle="Pindahkan puluhan STB ke komputer lain dalam 1 klik",
+        )
+        bk_btns = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        bk_btns.set_valign(Gtk.Align.CENTER)
+        b_s_exp = self._make_btn("Export JSON", "document-save-symbolic", primary=True)
+        b_s_exp.connect("clicked", self._on_export_fleet)
+        b_s_imp = self._make_btn("Import JSON", "document-open-symbolic", emerald=True)
+        b_s_imp.connect("clicked", self._on_import_fleet_json)
+        bk_btns.append(b_s_exp)
+        bk_btns.append(b_s_imp)
+        bk_row.add_suffix(bk_btns)
+        bk_group.add(bk_row)
+        page.add(bk_group)
 
         # Live System Dependency Check
         dep_group = Adw.PreferencesGroup(

@@ -13,11 +13,13 @@ from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
     QComboBox,
+    QCompleter,
     QFileDialog,
     QFormLayout,
     QFrame,
     QGridLayout,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QLineEdit,
     QMainWindow,
@@ -365,17 +367,32 @@ class RifStbControlWindow(QMainWindow):
         lay.addLayout(brand)
         lay.addSpacing(8)
 
-        # Active STB Switcher
+        # Active STB Searchable Switcher + Quick Rename
         sw = QFrame()
         sw.setObjectName("SwitcherBox")
         swl = QVBoxLayout(sw)
         swl.setContentsMargins(10, 8, 10, 8)
-        swl.setSpacing(4)
+        swl.setSpacing(5)
+        sw_top = QHBoxLayout()
         swk = QLabel("STB AKTIF SAAT INI")
         swk.setProperty("role", "kicker")
-        swl.addWidget(swk)
+        sw_top.addWidget(swk, 1)
+        b_ren_sw = _make_btn("Rename", "secondary")
+        b_ren_sw.setStyleSheet("padding: 2px 8px; font-size: 10.5px;")
+        b_ren_sw.clicked.connect(lambda: self._open_quick_rename(self._active_device()))
+        sw_top.addWidget(b_ren_sw)
+        swl.addLayout(sw_top)
+
         self.device_switcher = QComboBox()
-        self.device_switcher.currentIndexChanged.connect(self._on_switcher_changed)
+        self.device_switcher.setEditable(True)
+        self.device_switcher.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        self.device_switcher.lineEdit().setPlaceholderText("Cari atau pilih STB...")
+        comp = QCompleter(self.device_switcher.model(), self.device_switcher)
+        comp.setFilterMode(Qt.MatchFlag.MatchContains)
+        comp.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
+        comp.setCompletionMode(QCompleter.CompletionMode.PopupCompletion)
+        self.device_switcher.setCompleter(comp)
+        self.device_switcher.activated.connect(self._on_switcher_changed)
         swl.addWidget(self.device_switcher)
         lay.addWidget(sw)
 
@@ -547,9 +564,11 @@ class RifStbControlWindow(QMainWindow):
         self.fleet_group_combo.currentIndexChanged.connect(self._on_fleet_group_changed)
         tbl.addWidget(self.fleet_group_combo)
 
-        b_exp = _make_btn("Backup JSON", "secondary")
+        b_exp = _make_btn("Export JSON", "secondary")
+        b_exp.setToolTip("Backup seluruh daftar STB ke file .json")
         b_exp.clicked.connect(self._on_export_fleet)
-        b_imp = _make_btn("Restore JSON", "secondary")
+        b_imp = _make_btn("Import JSON", "secondary")
+        b_imp.setToolTip("Restore daftar STB dari file backup .json")
         b_imp.clicked.connect(self._on_import_fleet_json)
         tbl.addWidget(b_exp)
         tbl.addWidget(b_imp)
@@ -726,11 +745,14 @@ class RifStbControlWindow(QMainWindow):
 
             b_ctrl = _make_btn("Aktif" if dev.id == active_id else "Kontrol", "primary" if dev.id == active_id else "secondary")
             b_ctrl.clicked.connect(lambda _=False, did=dev.id: self._select_active_device(did, open_dashboard=True))
+            b_ren = _make_btn("Rename", "secondary")
+            b_ren.clicked.connect(lambda _=False, d=dev: self._open_quick_rename(d))
             b_edit = _make_btn("Edit", "secondary")
             b_edit.clicked.connect(lambda _=False, d=dev: self._open_device_editor(d))
             b_del = _make_btn("Hapus", "danger")
             b_del.clicked.connect(lambda _=False, d=dev: self._confirm_delete_device(d))
             rl.addWidget(b_ctrl)
+            rl.addWidget(b_ren)
             rl.addWidget(b_edit)
             rl.addWidget(b_del)
             self.fleet_list_lay.addWidget(row)
@@ -768,6 +790,25 @@ class RifStbControlWindow(QMainWindow):
 
     def _existing_ips(self) -> set[str]:
         return {ip for d in self.fleet.devices for ip in (d.tailscale_ip, d.lan_ip) if ip}
+
+    def _open_quick_rename(self, dev: Optional[StbDevice]) -> None:
+        if not dev:
+            self._toast("Belum ada STB yang dipilih.")
+            return
+        new_name, ok = QInputDialog.getText(
+            self,
+            "Rename STB",
+            f"Masukkan nama baru untuk {dev.preferred_ip() or dev.name}:",
+            text=dev.name,
+        )
+        if ok and new_name.strip():
+            dev.name = new_name.strip()
+            self.fleet.upsert(dev)
+            self._refresh_device_switcher()
+            self._render_fleet_list()
+            if self._active_device() and self._active_device().id == dev.id:
+                self.hero_title.setText(dev.name)
+            self._toast(f"Nama STB diubah menjadi '{dev.name}'.")
 
     def _open_device_editor(self, dev: Optional[StbDevice]) -> None:
         def on_saved(saved: StbDevice) -> None:
@@ -1256,9 +1297,13 @@ class RifStbControlWindow(QMainWindow):
         trow.setSpacing(10)
         self.hero_title = QLabel(__app_name__)
         self.hero_title.setProperty("role", "pageTitle")
+        b_ren_hero = _make_btn("Rename", "secondary")
+        b_ren_hero.setStyleSheet("padding: 3px 9px; font-size: 11px;")
+        b_ren_hero.clicked.connect(lambda: self._open_quick_rename(self._active_device()))
         self.status_badge = QLabel("Menunggu")
         self.status_badge.setProperty("badge", "checking")
         trow.addWidget(self.hero_title)
+        trow.addWidget(b_ren_hero)
         trow.addWidget(self.status_badge)
         trow.addStretch(1)
         hinfo.addLayout(trow)
@@ -2231,6 +2276,30 @@ class RifStbControlWindow(QMainWindow):
         f2.addRow(self.awake_chk)
         f2.addRow(self.root_chk)
         root.addWidget(c2)
+
+        # Backup & Restore JSON Card
+        c_bk = QFrame()
+        c_bk.setProperty("card", "surface")
+        lbk = QVBoxLayout(c_bk)
+        lbk.setContentsMargins(16, 14, 16, 14)
+        lbk.setSpacing(8)
+        kbk = QLabel("BACKUP & RESTORE DAFTAR STB (JSON)")
+        kbk.setProperty("role", "kicker")
+        lbk.addWidget(kbk)
+        bk_desc = QLabel("Export seluruh daftar STB ke file .json sebelum install ulang Windows atau pindah PC, lalu Import kembali dalam 1 klik (tanpa kunci rahasia).")
+        bk_desc.setProperty("role", "muted")
+        bk_desc.setWordWrap(True)
+        lbk.addWidget(bk_desc)
+        bk_row = QHBoxLayout()
+        b_se = _make_btn("Export JSON (Backup)", "primary")
+        b_se.clicked.connect(self._on_export_fleet)
+        b_si = _make_btn("Import JSON (Restore)", "emerald")
+        b_si.clicked.connect(self._on_import_fleet_json)
+        bk_row.addWidget(b_se)
+        bk_row.addWidget(b_si)
+        bk_row.addStretch(1)
+        lbk.addLayout(bk_row)
+        root.addWidget(c_bk)
 
         # Dependencies & About
         c3 = QFrame()

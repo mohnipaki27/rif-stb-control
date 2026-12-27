@@ -24,10 +24,9 @@
 </div>
 
 > [!IMPORTANT]
-> **🎉 Baru di v6.2 — RIF STB Control untuk Windows (`.exe`) & Linux + Fitur Kunci STB & Jadwal!**
-> - Resmi berganti nama menjadi **RIF STB Control** (*Developed by Ruang Rifai*).
-> - Pengguna **Windows 10 / 11 (64-bit)** cukup unduh installer modern **`RIF-STB-Control-v6.2.0-Windows-Setup.exe`** di halaman **[GitHub Releases](https://github.com/mohnipaki27/rif-stb-control/releases/latest)** (sudah termasuk Python, `adb.exe`, & `scrcpy.exe`, tinggal *Next → Install → Finish*).
-> - Fitur baru dari saran komunitas: **Kunci STB / Buka Kunci** (sewa bulanan & parental), **Batch Kunci/Buka**, **Tanggal Jatuh Tempo Sewa**, **Timer Tidur Mandiri di STB**, dan **Jadwal Jam Malam Otomatis**!
+> **🎉 Baru di v6.3 — RIF STB Control untuk Windows (`.exe`) & Linux!**
+> - Pengguna **Windows 10 / 11 (64-bit)** cukup unduh installer modern **`RIF-STB-Control-v6.3.0-Windows-Setup.exe`** di halaman **[GitHub Releases](https://github.com/mohnipaki27/rif-stb-control/releases/latest)** (sudah termasuk Python, `adb.exe`, & `scrcpy.exe`, tinggal *Next → Install → Finish*).
+> - Fitur terbaru: **Searchable STB Switcher**, **Rename STB 1-Klik**, **Export / Import JSON** (backup & restore daftar STB), serta **Kunci STB & Jadwal** (sewa bulanan / jam malam otomatis)!
 
 ---
 
@@ -61,7 +60,7 @@ Jadinya dibikin **RIF STB Control** — aplikasi desktop **native Linux** (bukan
 ### 🪟 Windows 10 / 11 (64-bit) — Langsung Pakai (`.exe`)
 Tidak perlu install **Python**, **ADB**, maupun **Scrcpy** — semuanya sudah dibungkus *all-in-one* di dalam installer!
 
-1. Unduh **`RIF-STB-Control-v6.2.0-Windows-Setup.exe`** di halaman **[Releases terbaru](https://github.com/mohnipaki27/rif-stb-control/releases/latest)** *(tersedia juga versi `Windows-Portable.zip` tanpa install)*.
+1. Unduh **`RIF-STB-Control-v6.3.0-Windows-Setup.exe`** di halaman **[Releases terbaru](https://github.com/mohnipaki27/rif-stb-control/releases/latest)** *(tersedia juga versi `Windows-Portable.zip` tanpa install)*.
 2. Jalankan installer → **Next → Install → Finish**.
 3. **Untuk kontrol di 1 Wi-Fi / LAN yang sama:** langsung pakai, **0 alat tambahan**.
 4. **Untuk remote STB beda Wi-Fi / beda kota:** kamu **wajib install [Tailscale for Windows](https://tailscale.com/download/windows)** lalu login ke akun Tailscale kamu agar laptop Windows bisa terhubung ke IP `100.x.x.x` STB.
@@ -203,7 +202,7 @@ Semua rilis Windows (`.exe` dan `.zip`) di repo ini dibangun **100% otomatis dar
 
 Cara cek hash di PowerShell Windows sebelum menjalankan installer:
 ```powershell
-Get-FileHash RIF-STB-Control-v6.2.0-Windows-Setup.exe -Algorithm SHA256
+Get-FileHash RIF-STB-Control-v6.3.0-Windows-Setup.exe -Algorithm SHA256
 ```
 Cocokkan hasilnya dengan isi file `SHA256SUMS.txt` di halaman Release.
 
@@ -241,7 +240,11 @@ Folder `core/` sengaja dipisah bersih dari UI Linux supaya kode intinya bisa dip
 | **Installer & Packaging** | Universal Linux Installer, Arch `PKGBUILD`, Inno Setup `.exe` | [`install.sh`](install.sh), [`packaging/`](packaging/) |
 
 ### 🗺️ Changelog & Roadmap
-- [x] **v6.2 — RIF STB Control + Kunci & Jadwal (Terbaru):**
+- [x] **v6.3 — Searchable Switcher, Quick Rename & Backup/Restore JSON (Terbaru):**
+  - **Searchable STB Switcher** di sidebar (cari STB cepat di antara puluhan/ratusan perangkat).
+  - **Rename STB 1-Klik** langsung dari sidebar, Dashboard, dan Daftar STB.
+  - Tombol **Export JSON** & **Import JSON** di Daftar STB dan Pengaturan untuk backup/restore saat install ulang atau ganti PC (tanpa kunci rahasia).
+- [x] **v6.2 — RIF STB Control + Kunci & Jadwal:**
   - Rebrand resmi menjadi **RIF STB Control** (*Developed by Ruang Rifai*).
   - Menu baru **Kunci & Jadwal**: Kunci/Buka Kunci aplikasi hiburan jarak jauh (tahan reboot, 0% hilang data, Tailscale tetap aktif), **Batch Kunci/Buka Kunci**, **Tanggal Jatuh Tempo Sewa**, **Timer Hitung Mundur mandiri di STB**, dan **Jadwal Jam Malam Otomatis** (mis. `22:00` → `06:00`).
 - [x] **v6.0 — Windows Native Edition (`.exe`):** UI Qt 6 (PySide6) + bundle Python, `adb.exe`, & `scrcpy.exe` + Modern Inno Setup Installer + `SHA256SUMS.txt` & GitHub Build Provenance Attestation.
