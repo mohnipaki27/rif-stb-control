@@ -2,6 +2,16 @@
 
 Catatan perubahan setiap rilis **RIF STB Control** (*Developed by Ruang Rifai*).
 
+## [6.6.0] — Scrcpy Sat-Set Low-Latency Tuning & 1-Klik Shortcut Web Tailscale
+- **Tuning Scrcpy "Sat-Set" (Anti Lag & Ringan di STB):**
+  - Profil performa baru: **Sat-Set / Ringan** (default), **Ultra Cepat** (`480p / 1M / 20fps`), **Seimbang**, **Tajam HD**, dan **Custom**.
+  - Otomatis memakai `--video-buffer=0`, `--no-mipmaps`, dan `--video-codec-options=i-frame-interval=2` untuk input yang jauh lebih responsif dan pemulihan frame instan lewat Tailscale/Wi-Fi.
+  - Pada STB Amlogic Android ≤ 9 (software VP8), mode *Sat-Set* memakai `640p / 1.5M / 24fps` agar CPU STB tidak penuh dan remote terasa mulus.
+  - Tambahan pilihan encoder **H.264 Google Software** (`OMX.google.h264.encoder`).
+- **Permudah Setup Tailscale (Langkah 0 di Wizard):**
+  - Tombol cepat 1-klik langsung ke **Web JSON Editor**, **Salin JSON `tag:stb`**, dan **Web Buat Auth Key**.
+  - Panduan diperbarui sesuai tampilan Web Admin Console Tailscale terbaru (`Access controls → JSON editor` & `Settings → Keys`), membedakan Aplikasi Desktop Windows vs Web Console, serta menjelaskan masa aktif Auth Key 90 hari vs STB permanen dan opsi STB non-root.
+
 ## [6.5.0] — Kartu Info Akun Tailscale Live di Sidebar
 - **Panel Tailscale VPN di Sidebar:** Menampilkan detail akun Tailscale yang terhubung di komputer ini secara lengkap: status (`Aktif` / `Login` / `Nonaktif` / `Belum Ada`), nama akun, login email, IP Tailscale PC ini, hostname perangkat, jumlah peer online di Tailnet, region relay DERP & versi Tailscale, plus tombol refresh on-demand.
 - Sidebar mendukung auto-scroll halus di layar rendah agar kartu Tailscale dan footer koneksi STB tidak pernah terpotong.

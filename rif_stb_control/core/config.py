@@ -75,10 +75,11 @@ class AppConfig:
     refresh_interval: int = 30
 
     # Adaptive Scrcpy settings (audio auto-gated on SDK >= 30)
-    scrcpy_codec: str = "auto"  # auto | vp8 | h264 | h265
-    scrcpy_max_size: str = "720"  # 720 | 1080 | 0
-    scrcpy_bitrate: str = "4M"  # 2M | 4M | 8M | 12M
-    scrcpy_max_fps: str = "30"  # 24 | 30 | 60
+    scrcpy_preset: str = "fast"  # fast | ultra | balanced | hd | custom
+    scrcpy_codec: str = "auto"  # auto | vp8 | h264_sw | h264 | h265
+    scrcpy_max_size: str = "640"  # 480 | 540 | 640 | 720 | 1080 | 0
+    scrcpy_bitrate: str = "1.5M"  # 1M | 1.5M | 2M | 4M | 8M | 12M
+    scrcpy_max_fps: str = "24"  # 15 | 20 | 24 | 30 | 60
     scrcpy_audio: bool = False
     scrcpy_fullscreen: bool = False
     scrcpy_stay_awake: bool = True

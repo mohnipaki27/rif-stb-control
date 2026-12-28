@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import subprocess
 import threading
+import webbrowser
 from datetime import datetime
 from pathlib import Path
 from typing import Callable, Optional
@@ -39,6 +40,7 @@ from ..core.adb_engine import (
     pull_file,
     push_file,
     reboot_stb,
+    resolve_scrcpy_profile,
     restart_tailscale_on_stb,
     send_keyevent,
     send_text,
@@ -1207,11 +1209,54 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         ht.append(t2)
         hdr_card.append(ht)
 
-        b_guide = self._make_btn("Panduan Setup Tailscale", "dialog-information-symbolic", primary=True)
+        b_guide = self._make_btn("Panduan Lengkap", "dialog-information-symbolic", primary=True)
         b_guide.set_valign(Gtk.Align.CENTER)
         b_guide.connect("clicked", self._on_show_tailscale_guide)
         hdr_card.append(b_guide)
         root.append(hdr_card)
+
+        # Step 0: 1-Click Tailscale Web Admin Shortcuts (Desktop App vs Web Console)
+        step0 = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=9)
+        step0.add_css_class("surface-card")
+        s0_top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        s0_top.append(self._make_icon_badge("web-browser-symbolic", "ico-teal", small=True))
+        s0_k = Gtk.Label(label="LANGKAH 0 — BUAT TAG & AUTH KEY DI WEB TAILSCALE (BUKAN DI APLIKASI DESKTOP)", xalign=0, wrap=True)
+        s0_k.add_css_class("card-kicker")
+        s0_k.set_hexpand(True)
+        s0_top.append(s0_k)
+        step0.append(s0_top)
+
+        s0_desc = Gtk.Label(
+            label=(
+                "Aplikasi Tailscale di PC hanya untuk menyambungkan PC. Pembuatan tag:stb (Access controls → JSON editor) "
+                "dan Reusable Auth Key (Settings → Keys) dilakukan di Web Admin Console — klik tombol cepat di bawah:"
+            ),
+            xalign=0,
+            wrap=True,
+        )
+        s0_desc.add_css_class("card-muted")
+        step0.append(s0_desc)
+
+        s0_btns = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        b_acl = self._make_btn("1. Buka Web JSON Editor", "web-browser-symbolic")
+        b_acl.connect("clicked", lambda *_: self._open_web_url("https://login.tailscale.com/admin/acls/file"))
+        b_copy_tag = self._make_btn("2. Salin JSON tag:stb", "edit-copy-symbolic", primary=True)
+        b_copy_tag.connect("clicked", self._on_copy_tag_json)
+        b_keys = self._make_btn("3. Buka Web Buat Auth Key", "dialog-password-symbolic", emerald=True)
+        b_keys.connect("clicked", lambda *_: self._open_web_url("https://login.tailscale.com/admin/settings/keys"))
+        s0_btns.append(b_acl)
+        s0_btns.append(b_copy_tag)
+        s0_btns.append(b_keys)
+        step0.append(s0_btns)
+
+        s0_note = Gtk.Label(
+            label="Info: Auth Key maksimal berlaku 90 hari hanya untuk mendaftarkan STB baru — STB yang sudah terdaftar dengan tag:stb tetap aktif permanen (Key expiry: Never). STB non-root bisa pakai aplikasi Tailscale Android biasa.",
+            xalign=0,
+            wrap=True,
+        )
+        s0_note.add_css_class("brand-device")
+        step0.append(s0_note)
+        root.append(step0)
 
         # Step 1: Target LAN STB + Pre-flight Check
         step1 = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
@@ -1458,31 +1503,61 @@ class RifStbControlWindow(Adw.ApplicationWindow):
             self._toast("Setup Tailscale gagal — lihat detail pesan.")
         self.prov_result_lbl.set_visible(True)
 
+    def _open_web_url(self, url: str) -> None:
+        try:
+            webbrowser.open(url)
+            self._toast("Membuka halaman Tailscale Web Admin Console di browser...")
+        except Exception as exc:
+            self._toast(f"Gagal membuka browser: {exc}")
+
+    def _on_copy_tag_json(self, *_) -> None:
+        snippet = '"tagOwners": {\n  "tag:stb": ["autogroup:admin"]\n},'
+        disp = Gdk.Display.get_default()
+        if disp:
+            disp.get_clipboard().set(snippet)
+            self._toast("JSON tag:stb disalin! Tempel di Access controls → JSON editor lalu klik Save.")
+
     def _on_show_tailscale_guide(self, *_) -> None:
         guide = (
-            "PANDUAN CEPAT SETUP TAILSCALE (PEMULA & TEKNISI 10+ STB)\n"
+            "PANDUAN CEPAT SETUP TAILSCALE (WEB ADMIN CONSOLE TERBARU)\n"
             "══════════════════════════════════════════════════════════════\n\n"
-            "1. BUAT AKUN TAILSCALE GRATIS (CUKUP SEKALI)\n"
-            "   • Buka https://tailscale.com lalu daftar gratis (bisa login Google/GitHub).\n"
-            "   • Di terminal laptop Linux, jalankan: sudo tailscale up\n"
-            "   • Buka link login yang muncul lalu klik Connect.\n\n"
-            "2. BUAT AUTH KEY PERMANEN (1 KUNCI UNTUK BANYAK STB)\n"
-            "   • Buka https://login.tailscale.com/admin/acls\n"
-            "   • Tambahkan di Access Controls (ACL) agar STB tidak pernah expired:\n"
-            '       "tagOwners": { "tag:stb": ["autogroup:admin"] }\n'
-            "   • Masuk ke Settings -> Keys -> Generate auth key:\n"
-            "     - Centang Reusable\n"
+            "PENTING — BEDA APLIKASI DESKTOP VS WEB ADMIN CONSOLE:\n"
+            "• Aplikasi Tailscale di PC/Windows cuma punya menu Devices & Settings\n"
+            "  (fungsinya hanya untuk menyambungkan PC ke jaringan Tailscale).\n"
+            "• Pembuatan tag:stb dan Auth Key dilakukan di BROWSER lewat\n"
+            "  Web Admin Console (https://login.tailscale.com/admin).\n\n"
+            "1. PASANG & LOGIN TAILSCALE DI PC (CUKUP SEKALI)\n"
+            "   • Daftar gratis di https://tailscale.com (bisa login Google/GitHub).\n"
+            "   • Linux: jalankan 'sudo tailscale up' lalu login.\n"
+            "   • Windows: install Tailscale for Windows lalu login di tray.\n\n"
+            "2. BUAT TAG PERMANEN (Access controls -> JSON editor)\n"
+            "   • Klik tombol '1. Buka Web JSON Editor' (atau buka\n"
+            "     https://login.tailscale.com/admin/acls/file).\n"
+            "   • Di menu kiri terbaru Tailscale: Access controls -> JSON editor.\n"
+            "   • Klik '2. Salin JSON tag:stb', tempel di dalam blok { ... } lalu Save:\n"
+            '       "tagOwners": {\n'
+            '         "tag:stb": ["autogroup:admin"]\n'
+            "       },\n"
+            "   • Catatan: Selama aturan ACL bawaan belum dihapus, PC langsung bisa\n"
+            "     mengakses STB ber-tag:stb tanpa perlu aturan izin tambahan.\n\n"
+            "3. BUAT REUSABLE AUTH KEY (Settings -> Keys)\n"
+            "   • Klik tombol '3. Buka Web Buat Auth Key' (atau buka\n"
+            "     https://login.tailscale.com/admin/settings/keys).\n"
+            "   • Klik 'Generate auth key...':\n"
+            "     - Centang Reusable (1 kunci untuk banyak STB)\n"
             "     - Centang Tags -> pilih tag:stb\n"
-            "     - Salin kunci (tskey-auth-...)\n\n"
-            "3. PASANG DI STB (1 KLIK — TANPA WAJIB KABEL LAN)\n"
-            "   • Sambungkan laptop & STB ke Wi-Fi / Hotspot HP / LAN yang sama.\n"
-            "   • Klik 'Scan LAN' -> pilih STB -> klik 'Cek Kesiapan STB'.\n"
-            "   • Isi Nama Klien, Grup, Hostname, Tag (tag:stb), dan tempel Auth Key.\n"
-            "   • Klik 'Pasang Tailscale di STB (1-Klik)'.\n\n"
-            "4. SELESAI!\n"
-            "   • Binary Tailscale di-cache otomatis (STB ke-2 s/d ke-50 cuma ~5 detik).\n"
-            "   • Tidak menyentuh partisi /system (100% aman dari bootloop).\n"
-            "   • Auth Key hanya dipakai sekali di RAM & tidak pernah disimpan ke disk.\n"
+            "     - Salin kunci (tskey-auth-...)\n"
+            "   • Catatan masa berlaku 90 hari: Yang expired hanya kunci untuk\n"
+            "     mendaftarkan STB BARU. STB yang sudah terdaftar dengan tag:stb\n"
+            "     tetap aktif PERMANEN (Key expiry: Never) dan tidak perlu daftar ulang!\n\n"
+            "4. PASANG DI STB (1 KLIK — WI-FI / HOTSPOT / LAN)\n"
+            "   • Sambungkan PC & STB ke Wi-Fi / Hotspot HP / LAN yang sama.\n"
+            "   • Klik 'Scan LAN' -> pilih STB -> 'Cek Kesiapan STB'.\n"
+            "   • Isi Nama, Grup, Hostname, Tag (tag:stb), dan tempel Auth Key.\n"
+            "   • Klik 'Pasang Tailscale di STB (1-Klik)'.\n"
+            "   • Catatan STB Non-Root: Fitur 1-Klik daemon auto-start butuh Magisk.\n"
+            "     Untuk STB non-root, cukup pasang aplikasi Tailscale Android biasa\n"
+            "     di STB lalu masukkan IP 100.x.x.x-nya di menu Daftar STB.\n"
         )
         self._show_text_dialog("Panduan Setup Tailscale — RIF STB Control", guide)
 
@@ -2674,17 +2749,34 @@ class RifStbControlWindow(Adw.ApplicationWindow):
 
         # Adaptive Scrcpy Settings
         scrcpy_group = Adw.PreferencesGroup(
-            title="Remote Layar Scrcpy (Adaptif Semua Android TV)",
-            description="Mode Otomatis memakai VP8 pada Amlogic Android 9 agar anti layar hitam, dan H.264 pada perangkat modern.",
+            title="Remote Layar Scrcpy (Tuned Low-Latency)",
+            description="Mode Sat-Set (default) memakai buffer 0ms, keyframe cepat, dan resolusi ringan agar responsif di STB Amlogic maupun lewat Tailscale.",
         )
-        self.codec_keys = ["auto", "vp8", "h264", "h265"]
+        self.preset_keys = ["fast", "ultra", "balanced", "hd", "custom"]
+        self.preset_row = Adw.ComboRow(title="Profil Performa Scrcpy")
+        self.preset_row.set_model(
+            Gtk.StringList.new(
+                [
+                    "Sat-Set / Ringan (Disarankan — responsif dan hemat CPU STB)",
+                    "Ultra Cepat (480p / 1 Mbps / 20 FPS — koneksi pelan atau relay)",
+                    "Seimbang (720p / 2 Mbps / 30 FPS)",
+                    "Tajam HD (1080p / 6 Mbps / 30 FPS — khusus LAN cepat)",
+                    "Custom (Atur Manual di bawah)",
+                ]
+            )
+        )
+        self.preset_row.connect("notify::selected", self._on_settings_changed)
+        scrcpy_group.add(self.preset_row)
+
+        self.codec_keys = ["auto", "vp8", "h264_sw", "h264", "h265"]
         self.codec_row = Adw.ComboRow(title="Video Encoder")
         self.codec_row.set_model(
             Gtk.StringList.new(
                 [
                     "Otomatis (Disarankan — adaptif chipset)",
                     "VP8 — Google Software (Stabil Amlogic S905X)",
-                    "H.264 — Hardware",
+                    "H.264 — Google Software (Alternatif cepat non-HW)",
+                    "H.264 — Hardware (STB Modern)",
                     "H.265 — HEVC (STB Modern)",
                 ]
             )
@@ -2692,21 +2784,21 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         self.codec_row.connect("notify::selected", self._on_settings_changed)
         scrcpy_group.add(self.codec_row)
 
-        self.res_keys = ["720", "1080", "0"]
-        self.res_row = Adw.ComboRow(title="Resolusi Maksimal")
-        self.res_row.set_model(Gtk.StringList.new(["720p", "1080p", "Asli (Original)"]))
+        self.res_keys = ["480", "540", "640", "720", "1080", "0"]
+        self.res_row = Adw.ComboRow(title="Resolusi Maksimal (Mode Custom)")
+        self.res_row.set_model(Gtk.StringList.new(["480p (Paling ringan)", "540p", "640p (Ringan)", "720p", "1080p", "Asli (Original)"]))
         self.res_row.connect("notify::selected", self._on_settings_changed)
         scrcpy_group.add(self.res_row)
 
-        self.bitrate_keys = ["2M", "4M", "8M", "12M"]
-        self.bitrate_row = Adw.ComboRow(title="Bitrate Video")
-        self.bitrate_row.set_model(Gtk.StringList.new(["2 Mbps", "4 Mbps", "8 Mbps", "12 Mbps"]))
+        self.bitrate_keys = ["1M", "1.5M", "2M", "4M", "8M", "12M"]
+        self.bitrate_row = Adw.ComboRow(title="Bitrate Video (Mode Custom)")
+        self.bitrate_row.set_model(Gtk.StringList.new(["1 Mbps", "1.5 Mbps", "2 Mbps", "4 Mbps", "8 Mbps", "12 Mbps"]))
         self.bitrate_row.connect("notify::selected", self._on_settings_changed)
         scrcpy_group.add(self.bitrate_row)
 
-        self.fps_keys = ["24", "30", "60"]
-        self.fps_row = Adw.ComboRow(title="Maksimal FPS")
-        self.fps_row.set_model(Gtk.StringList.new(["24 FPS", "30 FPS", "60 FPS"]))
+        self.fps_keys = ["15", "20", "24", "30", "60"]
+        self.fps_row = Adw.ComboRow(title="Maksimal FPS (Mode Custom)")
+        self.fps_row.set_model(Gtk.StringList.new(["15 FPS", "20 FPS", "24 FPS", "30 FPS", "60 FPS"]))
         self.fps_row.connect("notify::selected", self._on_settings_changed)
         scrcpy_group.add(self.fps_row)
 
@@ -2871,18 +2963,26 @@ class RifStbControlWindow(Adw.ApplicationWindow):
             self.auto_ref_row.set_active(self.cfg.auto_refresh)
             self.pause_unfocus_row.set_active(self.cfg.pause_when_unfocused)
             self.interval_row.set_value(self.cfg.refresh_interval)
+            self.preset_row.set_selected(self.preset_keys.index(self.cfg.scrcpy_preset) if self.cfg.scrcpy_preset in self.preset_keys else 0)
             self.codec_row.set_selected(self.codec_keys.index(self.cfg.scrcpy_codec) if self.cfg.scrcpy_codec in self.codec_keys else 0)
-            self.res_row.set_selected(self.res_keys.index(self.cfg.scrcpy_max_size) if self.cfg.scrcpy_max_size in self.res_keys else 0)
+            self.res_row.set_selected(self.res_keys.index(self.cfg.scrcpy_max_size) if self.cfg.scrcpy_max_size in self.res_keys else 2)
             self.bitrate_row.set_selected(self.bitrate_keys.index(self.cfg.scrcpy_bitrate) if self.cfg.scrcpy_bitrate in self.bitrate_keys else 1)
-            self.fps_row.set_selected(self.fps_keys.index(self.cfg.scrcpy_max_fps) if self.cfg.scrcpy_max_fps in self.fps_keys else 1)
+            self.fps_row.set_selected(self.fps_keys.index(self.cfg.scrcpy_max_fps) if self.cfg.scrcpy_max_fps in self.fps_keys else 2)
             self.audio_row.set_active(self.cfg.scrcpy_audio)
             self.fs_row.set_active(self.cfg.scrcpy_fullscreen)
             self.awake_row.set_active(self.cfg.scrcpy_stay_awake)
             self.term_row.set_selected(self.term_keys.index(self.cfg.terminal_app) if self.cfg.terminal_app in self.term_keys else 0)
             self.root_row.set_active(self.cfg.terminal_root)
+            self._sync_scrcpy_custom_rows()
             self._update_mode_labels()
         finally:
             self._loading_cfg = False
+
+    def _sync_scrcpy_custom_rows(self) -> None:
+        is_custom = self.cfg.scrcpy_preset == "custom"
+        self.res_row.set_sensitive(is_custom)
+        self.bitrate_row.set_sensitive(is_custom)
+        self.fps_row.set_sensitive(is_custom)
 
     def _on_settings_changed(self, *_) -> None:
         if getattr(self, "_loading_cfg", False):
@@ -2892,6 +2992,7 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         self.cfg.auto_refresh = self.auto_ref_row.get_active()
         self.cfg.pause_when_unfocused = self.pause_unfocus_row.get_active()
         self.cfg.refresh_interval = int(self.interval_row.get_value())
+        self.cfg.scrcpy_preset = self.preset_keys[self.preset_row.get_selected()]
         self.cfg.scrcpy_codec = self.codec_keys[self.codec_row.get_selected()]
         self.cfg.scrcpy_max_size = self.res_keys[self.res_row.get_selected()]
         self.cfg.scrcpy_bitrate = self.bitrate_keys[self.bitrate_row.get_selected()]
@@ -2902,20 +3003,21 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         self.cfg.terminal_app = self.term_keys[self.term_row.get_selected()]
         self.cfg.terminal_root = self.root_row.get_active()
         self.cfg.save()
+        self._sync_scrcpy_custom_rows()
         self._update_mode_labels()
         if prev_auto != self.cfg.auto_refresh or prev_int != self.cfg.refresh_interval:
             self._schedule_auto_refresh()
-        self._refresh_tailscale_account()
 
     def _update_mode_labels(self) -> None:
         if self.cfg.auto_refresh:
             self.header_mode_badge.set_label(f"Auto {self.cfg.refresh_interval} dtk")
         else:
             self.header_mode_badge.set_label("On-Demand • 0% Loop")
-        res = "Asli" if self.cfg.scrcpy_max_size == "0" else f"{self.cfg.scrcpy_max_size}p"
+        codec, max_sz, br, fps = resolve_scrcpy_profile(self.cfg, self.status)
+        res = "Asli" if max_sz == "0" else f"{max_sz}p"
         freq = f"{self.status.cpu_freq_mhz} MHz ({self.status.cpu_gov})" if self.status.cpu_freq_mhz else "—"
         audio_s = "Audio ON" if (self.cfg.scrcpy_audio and self.status.sdk_int >= 30) else "No Audio"
-        self.cpu_freq_lbl.set_label(f"CPU: {freq}  •  Scrcpy: {self.cfg.scrcpy_codec.upper()} {res} {self.cfg.scrcpy_max_fps}fps ({audio_s})")
+        self.cpu_freq_lbl.set_label(f"CPU: {freq}  •  Scrcpy: {codec.upper()} {res} {br} {fps}fps ({audio_s})")
 
     def _schedule_auto_refresh(self) -> None:
         if self._refresh_source_id is not None:

@@ -510,6 +510,38 @@ def probe_device(device: StbDevice) -> StbStatus:
     return st
 
 
+def resolve_scrcpy_profile(
+    cfg: AppConfig,
+    status: Optional[StbStatus] = None,
+) -> tuple[str, str, str, str]:
+    """Resolves effective (codec, max_size, bitrate, max_fps) tuned for low-latency STB remote."""
+    is_old_amlogic = bool(status and status.is_amlogic and (status.sdk_int == 0 or status.sdk_int <= 28))
+
+    preset = getattr(cfg, "scrcpy_preset", "fast") or "fast"
+    if preset == "ultra":
+        max_size, bitrate, max_fps = "480", "1M", "20"
+    elif preset == "balanced":
+        max_size, bitrate, max_fps = "720", "2M", "30"
+    elif preset == "hd":
+        max_size, bitrate, max_fps = "1080", "6M", "30"
+    elif preset == "custom":
+        max_size = cfg.scrcpy_max_size or "640"
+        bitrate = cfg.scrcpy_bitrate or "1.5M"
+        max_fps = cfg.scrcpy_max_fps or "24"
+    else:
+        # "fast" (Sat-Set / Ringan — default): ultra-lightweight on SW VP8 Amlogic, crisp 720p on HW encoders
+        if is_old_amlogic:
+            max_size, bitrate, max_fps = "640", "1.5M", "24"
+        else:
+            max_size, bitrate, max_fps = "720", "2M", "30"
+
+    codec = cfg.scrcpy_codec or "auto"
+    if codec == "auto":
+        codec = "vp8" if is_old_amlogic else "h264"
+
+    return codec, max_size, bitrate, max_fps
+
+
 def build_scrcpy_command(
     cfg: AppConfig,
     serial: str,
@@ -521,31 +553,30 @@ def build_scrcpy_command(
     if not scrcpy:
         raise RuntimeError("scrcpy belum terpasang. Jalankan ./install.sh untuk memasang dependensi.")
 
+    codec, max_size, bitrate, max_fps = resolve_scrcpy_profile(cfg, status)
+
     cmd = [
         scrcpy,
         "-s", serial,
         "--window-title", f"RIF STB Control — {device_name} ({serial})",
-        "--video-bit-rate", cfg.scrcpy_bitrate,
-        "--max-fps", cfg.scrcpy_max_fps,
+        "--video-bit-rate", bitrate,
+        "--max-fps", max_fps,
+        "--video-buffer=0",
+        "--no-mipmaps",
+        "--video-codec-options=i-frame-interval=2",
     ]
-
-    # Adaptive codec selection
-    codec = cfg.scrcpy_codec
-    if codec == "auto":
-        if status and status.is_amlogic and (status.sdk_int == 0 or status.sdk_int <= 28):
-            codec = "vp8"
-        else:
-            codec = "h264"
 
     if codec == "vp8":
         cmd += ["--video-codec=vp8", "--video-encoder=OMX.google.vp8.encoder"]
+    elif codec == "h264_sw":
+        cmd += ["--video-codec=h264", "--video-encoder=OMX.google.h264.encoder"]
     elif codec == "h265":
         cmd += ["--video-codec=h265"]
     else:
         cmd += ["--video-codec=h264"]
 
-    if cfg.scrcpy_max_size and cfg.scrcpy_max_size != "0":
-        cmd += ["--max-size", cfg.scrcpy_max_size]
+    if max_size and max_size != "0":
+        cmd += ["--max-size", max_size]
 
     # Adaptive audio: ONLY enabled if STB runs Android 11+ (SDK >= 30)
     sdk = status.sdk_int if status else 0

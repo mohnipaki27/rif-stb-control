@@ -3,6 +3,7 @@ from __future__ import annotations
 import subprocess
 import sys
 import threading
+import webbrowser
 from datetime import datetime
 from pathlib import Path
 from typing import Callable, Optional
@@ -63,6 +64,7 @@ from ..core.adb_engine import (
     pull_file,
     push_file,
     reboot_stb,
+    resolve_scrcpy_profile,
     restart_tailscale_on_stb,
     send_keyevent,
     send_text,
@@ -1204,10 +1206,53 @@ class RifStbControlWindow(QMainWindow):
         ht.addWidget(t1)
         ht.addWidget(t2)
         hl.addLayout(ht, 1)
-        b_guide = _make_btn("Panduan Setup Tailscale", "primary")
+        b_guide = _make_btn("Panduan Lengkap", "primary")
         b_guide.clicked.connect(self._on_show_tailscale_guide)
         hl.addWidget(b_guide)
         root.addWidget(hdr)
+
+        # Step 0: 1-Click Tailscale Web Admin Shortcuts (Desktop App vs Web Console)
+        s0 = QFrame()
+        s0.setProperty("card", "surface")
+        s0l = QVBoxLayout(s0)
+        s0l.setContentsMargins(16, 14, 16, 14)
+        s0l.setSpacing(9)
+        s0h = QHBoxLayout()
+        s0h.addWidget(IconBadge("vpn", "teal", small=True))
+        k0 = QLabel("LANGKAH 0 — BUAT TAG & AUTH KEY DI WEB TAILSCALE (BUKAN DI APLIKASI WINDOWS)")
+        k0.setProperty("role", "kicker")
+        s0h.addWidget(k0, 1)
+        s0l.addLayout(s0h)
+
+        s0_desc = QLabel(
+            "Aplikasi Tailscale di Windows cuma untuk menyambungkan PC. Pembuatan tag:stb (Access controls → JSON editor) "
+            "dan Reusable Auth Key (Settings → Keys) dilakukan di Web Admin Console — klik tombol cepat di bawah:"
+        )
+        s0_desc.setProperty("role", "muted")
+        s0_desc.setWordWrap(True)
+        s0l.addWidget(s0_desc)
+
+        s0_row = QHBoxLayout()
+        s0_row.setSpacing(8)
+        b_acl = _make_btn("1. Buka Web JSON Editor", "secondary")
+        b_acl.clicked.connect(lambda: self._open_web_url("https://login.tailscale.com/admin/acls/file"))
+        b_copy = _make_btn("2. Salin JSON tag:stb", "primary")
+        b_copy.clicked.connect(self._on_copy_tag_json)
+        b_keys = _make_btn("3. Buka Web Buat Auth Key", "emerald")
+        b_keys.clicked.connect(lambda: self._open_web_url("https://login.tailscale.com/admin/settings/keys"))
+        s0_row.addWidget(b_acl)
+        s0_row.addWidget(b_copy)
+        s0_row.addWidget(b_keys)
+        s0_row.addStretch(1)
+        s0l.addLayout(s0_row)
+
+        s0_note = QLabel(
+            "Info: Auth Key maksimal 90 hari hanya untuk mendaftarkan STB baru — STB yang sudah terdaftar dengan tag:stb tetap aktif permanen (Key expiry: Never). Untuk STB non-root, pasang aplikasi Tailscale Android biasa di STB."
+        )
+        s0_note.setStyleSheet("font-size: 11px; color: #64748b;")
+        s0_note.setWordWrap(True)
+        s0l.addWidget(s0_note)
+        root.addWidget(s0)
 
         # Step 1
         s1 = QFrame()
@@ -1330,31 +1375,59 @@ class RifStbControlWindow(QMainWindow):
         sc.setWidget(host)
         return sc
 
+    def _open_web_url(self, url: str) -> None:
+        try:
+            webbrowser.open(url)
+            self._toast("Membuka halaman Tailscale Web Admin Console di browser...")
+        except Exception as exc:
+            self._toast(f"Gagal membuka browser: {exc}")
+
+    def _on_copy_tag_json(self) -> None:
+        snippet = '"tagOwners": {\n  "tag:stb": ["autogroup:admin"]\n},'
+        QApplication.clipboard().setText(snippet)
+        self._toast("JSON tag:stb disalin! Tempel di Access controls → JSON editor lalu klik Save.")
+
     def _on_show_tailscale_guide(self) -> None:
         guide = (
-            "PANDUAN CEPAT SETUP TAILSCALE (PEMULA & TEKNISI 10+ STB)\n"
+            "PANDUAN CEPAT SETUP TAILSCALE (WEB ADMIN CONSOLE TERBARU)\n"
             "══════════════════════════════════════════════════════════════\n\n"
-            "1. BUAT AKUN TAILSCALE GRATIS (CUKUP SEKALI)\n"
-            "   • Buka https://tailscale.com lalu daftar gratis (bisa login Google/GitHub).\n"
-            "   • Install Tailscale untuk Windows (https://tailscale.com/download/windows)\n"
-            "     lalu login akun kamu di aplikasi Tailscale Windows.\n\n"
-            "2. BUAT AUTH KEY PERMANEN (1 KUNCI UNTUK BANYAK STB)\n"
-            "   • Buka https://login.tailscale.com/admin/acls\n"
-            "   • Tambahkan di Access Controls (ACL) agar STB tidak pernah expired:\n"
-            '       "tagOwners": { "tag:stb": ["autogroup:admin"] }\n'
-            "   • Masuk ke Settings -> Keys -> Generate auth key:\n"
-            "     - Centang Reusable\n"
+            "PENTING — BEDA APLIKASI TAILSCALE WINDOWS VS WEB ADMIN CONSOLE:\n"
+            "• Aplikasi Tailscale Desktop di Windows hanya menampilkan Devices &\n"
+            "  Settings (fungsinya cuma menyambungkan PC ke akun Tailscale kamu).\n"
+            "• Pembuatan tag:stb dan Auth Key dilakukan lewat BROWSER di\n"
+            "  Web Admin Console (https://login.tailscale.com/admin).\n\n"
+            "1. PASANG & LOGIN TAILSCALE DI WINDOWS (CUKUP SEKALI)\n"
+            "   • Daftar gratis di https://tailscale.com (bisa login Google/GitHub).\n"
+            "   • Install Tailscale for Windows (https://tailscale.com/download/windows)\n"
+            "     lalu login akun kamu di ikon tray pojok kanan bawah.\n\n"
+            "2. BUAT TAG PERMANEN (Access controls -> JSON editor)\n"
+            "   • Klik tombol '1. Buka Web JSON Editor' (atau buka\n"
+            "     https://login.tailscale.com/admin/acls/file).\n"
+            "   • Di menu kiri Web Admin Console terbaru: Access controls -> JSON editor.\n"
+            "   • Klik '2. Salin JSON tag:stb', tempel di dalam blok { ... } lalu Save:\n"
+            '       "tagOwners": {\n'
+            '         "tag:stb": ["autogroup:admin"]\n'
+            "       },\n"
+            "   • Catatan ACL bawaan: Selama aturan default Tailscale belum dihapus,\n"
+            "     PC Windows langsung bisa mengakses STB ber-tag:stb tanpa aturan baru.\n\n"
+            "3. BUAT REUSABLE AUTH KEY (Settings -> Keys)\n"
+            "   • Klik tombol '3. Buka Web Buat Auth Key' (atau buka\n"
+            "     https://login.tailscale.com/admin/settings/keys).\n"
+            "   • Klik 'Generate auth key...':\n"
+            "     - Centang Reusable (1 kunci untuk banyak STB)\n"
             "     - Centang Tags -> pilih tag:stb\n"
-            "     - Salin kunci (tskey-auth-...)\n\n"
-            "3. PASANG DI STB (1 KLIK — TANPA WAJIB KABEL LAN)\n"
-            "   • Sambungkan laptop & STB ke Wi-Fi / Hotspot HP / LAN yang sama.\n"
+            "     - Salin kunci (tskey-auth-...)\n"
+            "   • Catatan masa berlaku 90 hari: Yang expired cuma kunci untuk\n"
+            "     mendaftarkan STB BARU. STB yang sudah terdaftar dengan tag:stb\n"
+            "     tetap aktif PERMANEN (Key expiry: Never) dan tidak perlu daftar ulang!\n\n"
+            "4. PASANG DI STB (1 KLIK — WI-FI / HOTSPOT / LAN)\n"
+            "   • Sambungkan PC & STB ke Wi-Fi / Hotspot HP / LAN yang sama.\n"
             "   • Klik 'Scan LAN / Wi-Fi' -> pilih STB -> klik 'Cek Kesiapan STB'.\n"
             "   • Isi Nama Klien, Grup, Hostname, Tag (tag:stb), dan tempel Auth Key.\n"
-            "   • Klik 'Pasang Tailscale di STB (1-Klik)'.\n\n"
-            "4. SELESAI!\n"
-            "   • Binary Tailscale di-cache otomatis (STB ke-2 s/d ke-50 cuma ~5 detik).\n"
-            "   • Tidak menyentuh partisi /system (100% aman dari bootloop).\n"
-            "   • Auth Key hanya dipakai sekali di RAM & tidak pernah disimpan ke disk.\n"
+            "   • Klik 'Pasang Tailscale di STB (1-Klik)'.\n"
+            "   • Catatan STB Non-Root: Fitur 1-Klik daemon auto-start butuh Magisk.\n"
+            "     Untuk STB non-root, cukup pasang aplikasi Tailscale Android biasa\n"
+            "     di STB lalu tambahkan IP 100.x.x.x-nya di Daftar STB.\n"
         )
         TextViewerDialog(self, "Panduan Setup Tailscale — RIF STB Control", guide).exec()
 
@@ -2473,24 +2546,40 @@ class RifStbControlWindow(QMainWindow):
         f2 = QFormLayout(c2)
         f2.setContentsMargins(16, 14, 16, 14)
         f2.setSpacing(10)
-        k2 = QLabel("REMOTE LAYAR SCRCPY (ADAPTIF SEMUA ANDROID TV)")
+        k2 = QLabel("REMOTE LAYAR SCRCPY (TUNED LOW-LATENCY & ADAPTIF)")
         k2.setProperty("role", "kicker")
         f2.addRow(k2)
-        self.codec_keys = ["auto", "vp8", "h264", "h265"]
+        self.preset_keys = ["fast", "ultra", "balanced", "hd", "custom"]
+        self.preset_combo = QComboBox()
+        self.preset_combo.addItems([
+            "Sat-Set / Ringan (Disarankan — responsif & hemat CPU STB)",
+            "Ultra Cepat (480p / 1 Mbps / 20 FPS — koneksi pelan / relay)",
+            "Seimbang (720p / 2 Mbps / 30 FPS)",
+            "Tajam HD (1080p / 6 Mbps / 30 FPS — khusus LAN cepat)",
+            "Custom (Atur Manual di bawah)",
+        ])
+        self.preset_combo.currentIndexChanged.connect(self._on_settings_changed)
+        self.codec_keys = ["auto", "vp8", "h264_sw", "h264", "h265"]
         self.codec_combo = QComboBox()
-        self.codec_combo.addItems(["Otomatis (Adaptif chipset)", "VP8 — Google (Stabil Amlogic)", "H.264 — Hardware", "H.265 — HEVC"])
+        self.codec_combo.addItems([
+            "Otomatis (Adaptif chipset)",
+            "VP8 — Google Software (Stabil Amlogic)",
+            "H.264 — Google Software (Alternatif cepat)",
+            "H.264 — Hardware (STB Modern)",
+            "H.265 — HEVC (STB Modern)",
+        ])
         self.codec_combo.currentIndexChanged.connect(self._on_settings_changed)
-        self.res_keys = ["720", "1080", "0"]
+        self.res_keys = ["480", "540", "640", "720", "1080", "0"]
         self.res_combo = QComboBox()
-        self.res_combo.addItems(["720p", "1080p", "Asli (Original)"])
+        self.res_combo.addItems(["480p (Paling ringan)", "540p", "640p (Ringan)", "720p", "1080p", "Asli (Original)"])
         self.res_combo.currentIndexChanged.connect(self._on_settings_changed)
-        self.bitrate_keys = ["2M", "4M", "8M", "12M"]
+        self.bitrate_keys = ["1M", "1.5M", "2M", "4M", "8M", "12M"]
         self.bitrate_combo = QComboBox()
-        self.bitrate_combo.addItems(["2 Mbps", "4 Mbps", "8 Mbps", "12 Mbps"])
+        self.bitrate_combo.addItems(["1 Mbps", "1.5 Mbps", "2 Mbps", "4 Mbps", "8 Mbps", "12 Mbps"])
         self.bitrate_combo.currentIndexChanged.connect(self._on_settings_changed)
-        self.fps_keys = ["24", "30", "60"]
+        self.fps_keys = ["15", "20", "24", "30", "60"]
         self.fps_combo = QComboBox()
-        self.fps_combo.addItems(["24 FPS", "30 FPS", "60 FPS"])
+        self.fps_combo.addItems(["15 FPS", "20 FPS", "24 FPS", "30 FPS", "60 FPS"])
         self.fps_combo.currentIndexChanged.connect(self._on_settings_changed)
         self.audio_chk = QCheckBox("Teruskan Audio TV (otomatis aktif hanya untuk Android 11 ke atas)")
         self.audio_chk.toggled.connect(self._on_settings_changed)
@@ -2501,10 +2590,11 @@ class RifStbControlWindow(QMainWindow):
         self.root_chk = QCheckBox("Terminal STB otomatis masuk Root (Magisk su) jika tersedia")
         self.root_chk.toggled.connect(self._on_settings_changed)
 
+        f2.addRow("Profil Performa:", self.preset_combo)
         f2.addRow("Video Encoder:", self.codec_combo)
-        f2.addRow("Resolusi Maks:", self.res_combo)
-        f2.addRow("Bitrate Video:", self.bitrate_combo)
-        f2.addRow("Maksimal FPS:", self.fps_combo)
+        f2.addRow("Resolusi (Custom):", self.res_combo)
+        f2.addRow("Bitrate (Custom):", self.bitrate_combo)
+        f2.addRow("FPS (Custom):", self.fps_combo)
         f2.addRow(self.audio_chk)
         f2.addRow(self.fs_chk)
         f2.addRow(self.awake_chk)
@@ -2572,17 +2662,25 @@ class RifStbControlWindow(QMainWindow):
             self.auto_ref_chk.setChecked(self.cfg.auto_refresh)
             self.pause_unfocus_chk.setChecked(self.cfg.pause_when_unfocused)
             self.interval_spin.setValue(self.cfg.refresh_interval)
+            self.preset_combo.setCurrentIndex(self.preset_keys.index(self.cfg.scrcpy_preset) if self.cfg.scrcpy_preset in self.preset_keys else 0)
             self.codec_combo.setCurrentIndex(self.codec_keys.index(self.cfg.scrcpy_codec) if self.cfg.scrcpy_codec in self.codec_keys else 0)
-            self.res_combo.setCurrentIndex(self.res_keys.index(self.cfg.scrcpy_max_size) if self.cfg.scrcpy_max_size in self.res_keys else 0)
+            self.res_combo.setCurrentIndex(self.res_keys.index(self.cfg.scrcpy_max_size) if self.cfg.scrcpy_max_size in self.res_keys else 2)
             self.bitrate_combo.setCurrentIndex(self.bitrate_keys.index(self.cfg.scrcpy_bitrate) if self.cfg.scrcpy_bitrate in self.bitrate_keys else 1)
-            self.fps_combo.setCurrentIndex(self.fps_keys.index(self.cfg.scrcpy_max_fps) if self.cfg.scrcpy_max_fps in self.fps_keys else 1)
+            self.fps_combo.setCurrentIndex(self.fps_keys.index(self.cfg.scrcpy_max_fps) if self.cfg.scrcpy_max_fps in self.fps_keys else 2)
             self.audio_chk.setChecked(self.cfg.scrcpy_audio)
             self.fs_chk.setChecked(self.cfg.scrcpy_fullscreen)
             self.awake_chk.setChecked(self.cfg.scrcpy_stay_awake)
             self.root_chk.setChecked(self.cfg.terminal_root)
+            self._sync_scrcpy_custom_rows()
             self._update_mode_labels()
         finally:
             self._loading_cfg = False
+
+    def _sync_scrcpy_custom_rows(self) -> None:
+        is_custom = self.cfg.scrcpy_preset == "custom"
+        self.res_combo.setEnabled(is_custom)
+        self.bitrate_combo.setEnabled(is_custom)
+        self.fps_combo.setEnabled(is_custom)
 
     def _on_settings_changed(self, *_) -> None:
         if self._loading_cfg:
@@ -2590,6 +2688,7 @@ class RifStbControlWindow(QMainWindow):
         self.cfg.auto_refresh = self.auto_ref_chk.isChecked()
         self.cfg.pause_when_unfocused = self.pause_unfocus_chk.isChecked()
         self.cfg.refresh_interval = int(self.interval_spin.value())
+        self.cfg.scrcpy_preset = self.preset_keys[self.preset_combo.currentIndex()]
         self.cfg.scrcpy_codec = self.codec_keys[self.codec_combo.currentIndex()]
         self.cfg.scrcpy_max_size = self.res_keys[self.res_combo.currentIndex()]
         self.cfg.scrcpy_bitrate = self.bitrate_keys[self.bitrate_combo.currentIndex()]
@@ -2599,16 +2698,17 @@ class RifStbControlWindow(QMainWindow):
         self.cfg.scrcpy_stay_awake = self.awake_chk.isChecked()
         self.cfg.terminal_root = self.root_chk.isChecked()
         self.cfg.save()
+        self._sync_scrcpy_custom_rows()
         self._update_mode_labels()
         self._schedule_auto_refresh()
-        self._refresh_tailscale_account()
 
     def _update_mode_labels(self) -> None:
         self.header_mode_badge.setText(f"Auto {self.cfg.refresh_interval} dtk" if self.cfg.auto_refresh else "On-Demand • 0% Loop")
-        res = "Asli" if self.cfg.scrcpy_max_size == "0" else f"{self.cfg.scrcpy_max_size}p"
+        codec, max_sz, br, fps = resolve_scrcpy_profile(self.cfg, self.status)
+        res = "Asli" if max_sz == "0" else f"{max_sz}p"
         freq = f"{self.status.cpu_freq_mhz} MHz ({self.status.cpu_gov})" if self.status.cpu_freq_mhz else "—"
         audio_s = "Audio ON" if (self.cfg.scrcpy_audio and self.status.sdk_int >= 30) else "No Audio"
-        self.cpu_freq_lbl.setText(f"CPU: {freq}  •  Scrcpy: {self.cfg.scrcpy_codec.upper()} {res} {self.cfg.scrcpy_max_fps}fps ({audio_s})")
+        self.cpu_freq_lbl.setText(f"CPU: {freq}  •  Scrcpy: {codec.upper()} {res} {br} {fps}fps ({audio_s})")
 
     def _schedule_auto_refresh(self) -> None:
         self._auto_timer.stop()
