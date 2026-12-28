@@ -52,8 +52,8 @@ jobs:
             *Developed by **Ruang Rifai***
 
             ### 🪟 Windows 10 / 11 (64-bit) — Langsung Pakai!
-            - **`RIF-STB-Control-v7.1.0-Windows-Setup.exe`** — Installer modern (sudah **include Python, `adb.exe`, `scrcpy.exe`, dan opsi installer resmi Tailscale Windows** — aman langsung timpa versi lama tanpa pop-up `adb.exe` nyangkut).
-            - **`RIF-STB-Control-v7.1.0-Windows-Portable.zip`** — Versi portable tanpa install.
+            - **`RIF-STB-Control-v7.1.1-Windows-Setup.exe`** — Installer modern (sudah **include Python, `adb.exe`, `scrcpy.exe`, dan opsi installer resmi Tailscale Windows** — aman langsung timpa versi lama tanpa pop-up `adb.exe` nyangkut).
+            - **`RIF-STB-Control-v7.1.1-Windows-Portable.zip`** — Versi portable tanpa install.
             - **`SHA256SUMS.txt`** — Checksum SHA-256 resmi untuk verifikasi keaslian file.
 
             ### 🐧 Linux (Arch/CachyOS, Ubuntu/Debian/Mint, Fedora, openSUSE)
@@ -67,15 +67,12 @@ jobs:
             - File `.exe` dan `.zip` ini dibangun **100% otomatis dari source code publik** oleh server GitHub Actions (bukan di-compile di komputer pribadi) dan dilengkapi **GitHub Build Provenance Attestation** serta **`SHA256SUMS.txt`**.
             - Jika Windows SmartScreen muncul saat pertama kali menjalankan `.exe` (*karena proyek open-source indie belum memakai sertifikat komersial berbayar*), klik **More info → Run anyway** — atau verifikasi hash-nya dulu di PowerShell:
               ```powershell
-              Get-FileHash RIF-STB-Control-v7.1.0-Windows-Setup.exe -Algorithm SHA256
+              Get-FileHash RIF-STB-Control-v7.1.1-Windows-Setup.exe -Algorithm SHA256
               ```
 
-            ### ✨ Yang Baru di v7.1.0
-            - **🐛 Fix Bug Scrcpy (`Could not parse bit-rate: 1.5M` → `1500K`):** Memperbaiki error Scrcpy pada mode *Sat-Set / Ringan* + otomatis membangunkan layar TV bila STB sedang Sleep.
-            - **🌙 Deteksi Status Layar TV (`Layar Nyala` / `Sleep / Lampu Merah` / `Lockscreen`):** Kini langsung kelihatan dari Dashboard & Sidebar apakah TV/STB di rumah sedang nyala atau standby/sleep, lengkap dengan tombol 1-klik **Bangunkan TV**.
-            - **⚡ Live Auto-Refresh 20 Detik (Jeda Otomatis saat Tidak Fokus):** Uptime, Suhu CPU, RAM, & status layar otomatis ter-update tiap 20 detik saat aplikasi dibuka — tetap 0% ping saat jendela tidak aktif.
-            - **⏻ Aksi `Matikan STB (Power Off Total)` di Dashboard + Konfirmasi Aksi Penting:** Tambahan tile Power Off total, Kunci STB, Pesan ke TV, dan Cek Pembaruan di Kontrol Cepat (semua aksi krusial dilindungi dialog konfirmasi).
-            - **🔄 Menu `Cek Pembaruan` + Auto-Updater 1-Klik:** Cek status *Latest* langsung di Sidebar dan klik **Unduh & Pasang Otomatis** (terverifikasi SHA-256) tanpa perlu download manual!
+            ### ✨ Yang Baru di v7.1.1 (Hardening & All v7.1 Features)
+            - **🛡️ Hardening Setup Tailscale 1-Klik (Fix Total Error 76% `Terminated` di B860H V1/V2):** Menggunakan `pidof tailscaled` + `rm -f` sebelum `mv` (0% risiko self-kill maupun `Text file busy`), verifikasi aktif soket `tailscaled.sock`, serta pesan error Tag / Auth Key dalam bahasa Indonesia yang jelas.
+            - **🐛 Fix Bug Scrcpy (`1500K`), Deteksi Sleep/Lockscreen, Live Auto-Refresh 20 Detik, Power Off Total + Konfirmasi, & Menu `Cek Pembaruan` + Auto-Updater 1-Klik** (termasuk semua fitur besar v7.0 seperti Tagihan & Sewa STB + Banner Jatuh Tempo TV!).
           files: |
             release_out/*.exe
             release_out/*.zip

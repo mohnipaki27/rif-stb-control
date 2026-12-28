@@ -1132,7 +1132,8 @@ def restart_tailscale_on_stb(serial: str) -> tuple[bool, str]:
         return False, "ADB tidak ditemukan."
     cmd = (
         "su -c 'if [ -x /data/adb/service.d/tailscale.sh ]; then "
-        "killall tailscaled 2>/dev/null || pkill -x tailscaled 2>/dev/null || true; sleep 1; "
+        "for pid in $(pidof tailscaled 2>/dev/null); do kill \"$pid\" 2>/dev/null || true; done; sleep 1; "
+        "for pid in $(pidof tailscaled 2>/dev/null); do kill -9 \"$pid\" 2>/dev/null || true; done; "
         "nohup sh /data/adb/service.d/tailscale.sh </dev/null >/dev/null 2>&1 & echo RESTARTED; "
         "else echo NOT_FOUND; fi'"
     )

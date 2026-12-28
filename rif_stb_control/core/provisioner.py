@@ -242,8 +242,9 @@ while [ "$i" -lt 30 ]; do
 done
 
 mkdir -p "$TS_DIR"
-killall tailscaled 2>/dev/null || pkill -x tailscaled 2>/dev/null || true
+for pid in $(pidof tailscaled 2>/dev/null); do kill "$pid" 2>/dev/null || true; done
 sleep 1
+for pid in $(pidof tailscaled 2>/dev/null); do kill -9 "$pid" 2>/dev/null || true; done
 
 nohup "$TS_DIR/tailscaled" \\
   --state="$STATE" \\
@@ -357,30 +358,37 @@ def provision_tailscale_on_stb(
 
     install_cmd = (
         "su -c '"
-        "killall tailscaled 2>/dev/null || pkill -x tailscaled 2>/dev/null || true; sleep 1; "
+        "for pid in $(pidof tailscaled 2>/dev/null); do kill \"$pid\" 2>/dev/null || true; done; sleep 1; "
+        "for pid in $(pidof tailscaled 2>/dev/null); do kill -9 \"$pid\" 2>/dev/null || true; done; "
+        "rm -f /data/adb/tailscale/tailscaled /data/adb/tailscale/tailscale /data/adb/service.d/tailscale.sh && "
         "mv /data/local/tmp/rif_ts/tailscaled /data/adb/tailscale/tailscaled && "
         "mv /data/local/tmp/rif_ts/tailscale /data/adb/tailscale/tailscale && "
         "mv /data/local/tmp/rif_ts/tailscale.sh /data/adb/service.d/tailscale.sh && "
         "chmod 755 /data/adb/tailscale/tailscaled /data/adb/tailscale/tailscale /data/adb/service.d/tailscale.sh && "
-        "rm -rf /data/local/tmp/rif_ts'"
+        "rm -rf /data/local/tmp/rif_ts && echo INSTALL_OK'"
     )
-    rc_i, _, err_i = _run([adb, "-s", serial, "shell", install_cmd], timeout=25.0)
-    if rc_i != 0:
-        return ProvisionResult(False, f"Gagal memasang file Tailscale di STB: {err_i}")
+    rc_i, out_i, err_i = _run([adb, "-s", serial, "shell", install_cmd], timeout=25.0)
+    if rc_i != 0 or "INSTALL_OK" not in out_i:
+        return ProvisionResult(False, f"Gagal memasang file Tailscale di STB: {err_i or out_i}")
 
     # 4. Start tailscaled & authenticate (auth key ONLY in transient memory, never logged)
     emit(0.84, "Menyalakan daemon Tailscale di STB...")
     tun_arg = "" if chk.has_tun else "--tun=userspace-networking "
     start_cmd = (
         "su -c '"
+        "rm -f /data/adb/tailscale/tailscaled.sock; "
         "nohup /data/adb/tailscale/tailscaled "
         "--state=/data/adb/tailscale/tailscaled.state "
         "--socket=/data/adb/tailscale/tailscaled.sock "
         f"{tun_arg}</dev/null >/data/adb/tailscale/tailscaled.log 2>&1 & "
         "i=0; while [ $i -lt 15 ]; do [ -S /data/adb/tailscale/tailscaled.sock ] && break; sleep 1; i=$((i+1)); done; "
-        "echo TSD_STARTED'"
+        "if [ -S /data/adb/tailscale/tailscaled.sock ]; then echo TSD_STARTED; "
+        "else echo TSD_FAILED; tail -n 8 /data/adb/tailscale/tailscaled.log 2>/dev/null; fi'"
     )
-    _run([adb, "-s", serial, "shell", start_cmd], timeout=22.0)
+    _, out_st, err_st = _run([adb, "-s", serial, "shell", start_cmd], timeout=25.0)
+    if "TSD_STARTED" not in out_st:
+        detail = (out_st.replace("TSD_FAILED", "").strip() or err_st or "Soket tailscaled tidak aktif.")[:260]
+        return ProvisionResult(False, f"Daemon Tailscale gagal menyala di STB: {detail}")
 
     safe_host = _sanitize_hostname(hostname or chk.model)
     emit(0.90, f"Mendaftarkan STB ke Tailscale sebagai '{safe_host}'...")
@@ -404,6 +412,17 @@ def provision_tailscale_on_stb(
     if rc_up != 0:
         # Redact auth_key in any error output just in case
         safe_err = (err_up or out_up or "Gagal login Tailscale.").replace(auth_key, "***REDACTED***")
+        low_err = safe_err.lower()
+        if "tag" in low_err and ("invalid" in low_err or "not permitted" in low_err or "not allowed" in low_err):
+            return ProvisionResult(
+                False,
+                f"Tag '{cleaned_tags}' ditolak oleh Tailscale! Pastikan tag tersebut sudah didaftarkan di Web Admin Console (Access controls → JSON editor → tagOwners), atau kosongkan kolom Tag jika Auth Key tidak memakai tag.\n\nDetail: {safe_err}",
+            )
+        if "invalid key" in low_err or "expired" in low_err or "unauthorized" in low_err:
+            return ProvisionResult(
+                False,
+                f"Auth Key Tailscale ditolak / sudah kedaluwarsa / tidak Reusable. Buat Auth Key baru (centang Reusable) di Settings → Keys lalu coba lagi.\n\nDetail: {safe_err}",
+            )
         return ProvisionResult(False, f"Login Tailscale gagal: {safe_err}")
 
     # 5. Fetch newly assigned Tailscale IPv4
@@ -443,7 +462,8 @@ def remove_tailscale_from_stb(serial: str) -> tuple[bool, str]:
         return False, "ADB tidak ditemukan."
     cmd = (
         "su -c '"
-        "killall tailscaled 2>/dev/null || pkill -x tailscaled 2>/dev/null || true; "
+        "for pid in $(pidof tailscaled 2>/dev/null); do kill \"$pid\" 2>/dev/null || true; done; sleep 1; "
+        "for pid in $(pidof tailscaled 2>/dev/null); do kill -9 \"$pid\" 2>/dev/null || true; done; "
         "rm -rf /data/adb/tailscale /data/adb/service.d/tailscale.sh'"
     )
     rc, _, err = _run([adb, "-s", serial, "shell", cmd], timeout=12.0)

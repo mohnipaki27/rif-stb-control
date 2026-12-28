@@ -2,6 +2,10 @@
 
 Catatan perubahan setiap rilis **RIF STB Control** (*Developed by Ruang Rifai*).
 
+## [7.1.1] — Hardening Setup Tailscale 1-Klik (Anti-Terminated & Anti Text-File-Busy)
+- **Hardening Step 76% Setup Tailscale (B860H V1 / V2 / V2.1 / V5):** Mengganti `killall`/`pkill` dengan `pidof tailscaled` + `kill`/`kill -9` (0% risiko `Terminated`) serta `rm -f` sebelum `mv` (0% risiko `Text file busy` saat memperbarui binary).
+- **Verifikasi Soket `tailscaled.sock` & Pesan Error Ramah:** Mengecek langsung apakah daemon Tailscale menyala (menampilkan tail log jika gagal) dan menerjemahkan error Tag / Auth Key Tailscale ke bahasa Indonesia yang jelas.
+
 ## [7.1.0] — Deteksi Sleep/Lockscreen, Fix Scrcpy 1500K, Live Refresh 20 Detik, Power Off & Auto-Updater 1-Klik
 - **Fix Bug Scrcpy (`Could not parse bit-rate: 1.5M`):** Mengonversi otomatis bitrate desimal (`1.5M` → `1500K`) pada profil *Sat-Set / Ringan* agar Scrcpy langsung terbuka lancar tanpa error parsing bitrate, plus otomatis membangunkan layar STB (`KEYCODE_WAKEUP`) jika STB sedang Sleep.
 - **Deteksi Status Layar TV (Layar Nyala / Mode Sleep / Lockscreen):** Dashboard Hero, Sidebar (`● Siap` vs `● Sleep`), dan kartu *"Aktif di Layar TV"* kini langsung membedakan apakah STB sedang **Layar Nyala**, **Sleep / Standby (Lampu Merah)**, atau **Lockscreen**, lengkap dengan tombol 1-klik **Bangunkan TV**.
