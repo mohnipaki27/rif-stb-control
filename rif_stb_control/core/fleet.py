@@ -21,8 +21,9 @@ from .adb_engine import (
     reboot_stb,
     trim_all_caches,
 )
-from .config import StbDevice
-from .locker import lock_stb, shutdown_stb, unlock_stb
+from .billing import evaluate_billing, format_rupiah
+from .config import AppConfig, StbDevice
+from .locker import lock_stb, show_tv_banner, shutdown_stb, unlock_stb
 
 
 @dataclass
@@ -344,6 +345,153 @@ def batch_run_action(
         return ok
 
     with ThreadPoolExecutor(max_workers=min(6, max(1, len(devices)))) as ex:
+        fut_map = {ex.submit(worker, d): d for d in devices}
+        for fut in as_completed(fut_map):
+            dev = fut_map[fut]
+            try:
+                ok = fut.result()
+            except Exception as exc:
+                on_device_update(dev, False, str(exc))
+                ok = False
+            if ok:
+                ok_cnt += 1
+            else:
+                fail_cnt += 1
+    return ok_cnt, fail_cnt
+
+
+def batch_install_apk_bundle(
+    devices: list[StbDevice],
+    apk_paths: list[str],
+    on_device_update: Callable[[StbDevice, str, Optional[bool], str], None],
+) -> tuple[int, int]:
+    """Installs a bundle of multiple APKs sequentially per STB, across up to 4 STBs in parallel."""
+    ok_cnt = 0
+    fail_cnt = 0
+    total_apks = len(apk_paths)
+
+    def worker(dev: StbDevice) -> bool:
+        on_device_update(dev, "Menghubungkan...", None, "")
+        st = probe_device(dev)
+        if not st.connected:
+            on_device_update(dev, "Offline", False, st.error or "STB offline")
+            return False
+
+        installed = 0
+        last_err = ""
+        for idx, apk in enumerate(apk_paths, start=1):
+            fname = apk.replace("\\", "/").rsplit("/", 1)[-1]
+
+            def prog(frac: float, stage: str, _i=idx, _fn=fname) -> None:
+                on_device_update(dev, f"[{_i}/{total_apks}] {int(frac * 100)}% • {_fn}", None, "")
+
+            ok, msg = install_apk_silent_streaming(st.serial, apk, is_rooted=st.is_rooted, on_progress=prog)
+            if ok:
+                installed += 1
+            else:
+                last_err = f"{fname}: {msg}"
+
+        all_ok = installed == total_apks
+        summary = f"{installed}/{total_apks} APK terpasang" + (f" ({last_err})" if last_err else "")
+        on_device_update(dev, "Berhasil" if all_ok else f"Sebagian ({installed}/{total_apks})", all_ok, summary)
+        return all_ok
+
+    with ThreadPoolExecutor(max_workers=min(4, max(1, len(devices)))) as ex:
+        fut_map = {ex.submit(worker, d): d for d in devices}
+        for fut in as_completed(fut_map):
+            dev = fut_map[fut]
+            try:
+                ok = fut.result()
+            except Exception as exc:
+                on_device_update(dev, "Gagal", False, str(exc))
+                ok = False
+            if ok:
+                ok_cnt += 1
+            else:
+                fail_cnt += 1
+    return ok_cnt, fail_cnt
+
+
+def batch_billing_lock(
+    devices: list[StbDevice],
+    cfg: AppConfig,
+    on_device_update: Callable[[StbDevice, bool, str], None],
+) -> tuple[int, int]:
+    """Locks each selected device strictly by its own serial with personalized Billing Banner (zero cross-lock)."""
+    ok_cnt = 0
+    fail_cnt = 0
+
+    def worker(dev: StbDevice) -> bool:
+        st = probe_device(dev)
+        if not st.connected:
+            on_device_update(dev, False, st.error or "STB offline")
+            return False
+        ev = evaluate_billing(dev)
+        ok, msg = lock_stb(
+            st.serial,
+            reason=f"Jatuh tempo ({ev.due_date_str})",
+            sleep_screen=False,
+            billing_banner=True,
+            banner_title=cfg.billing_banner_title,
+            banner_message=cfg.billing_banner_message,
+            customer_name=dev.name,
+            due_date_text=ev.due_date_str,
+            amount_text=format_rupiah(dev.rental_price),
+            admin_name=cfg.billing_admin_name,
+            admin_contact=cfg.billing_admin_contact,
+            excluded_packages=dev.lock_excluded_pkgs,
+        )
+        on_device_update(dev, ok, msg)
+        return ok
+
+    with ThreadPoolExecutor(max_workers=min(4, max(1, len(devices)))) as ex:
+        fut_map = {ex.submit(worker, d): d for d in devices}
+        for fut in as_completed(fut_map):
+            dev = fut_map[fut]
+            try:
+                ok = fut.result()
+            except Exception as exc:
+                on_device_update(dev, False, str(exc))
+                ok = False
+            if ok:
+                ok_cnt += 1
+            else:
+                fail_cnt += 1
+    return ok_cnt, fail_cnt
+
+
+def batch_send_tv_banner(
+    devices: list[StbDevice],
+    title: str,
+    message: str,
+    cfg: AppConfig,
+    on_device_update: Callable[[StbDevice, bool, str], None],
+) -> tuple[int, int]:
+    """Sends a TV announcement/reminder banner to multiple STBs in parallel."""
+    ok_cnt = 0
+    fail_cnt = 0
+
+    def worker(dev: StbDevice) -> bool:
+        st = probe_device(dev)
+        if not st.connected:
+            on_device_update(dev, False, st.error or "STB offline")
+            return False
+        ev = evaluate_billing(dev)
+        ok, msg = show_tv_banner(
+            st.serial,
+            title=title,
+            message=message,
+            theme="announcement",
+            customer_name=dev.name,
+            due_date_text=ev.due_date_str if ev.status != "unconfigured" else "",
+            amount_text=format_rupiah(dev.rental_price) if dev.rental_price else "",
+            admin_name=cfg.billing_admin_name,
+            admin_contact=cfg.billing_admin_contact,
+        )
+        on_device_update(dev, ok, msg)
+        return ok
+
+    with ThreadPoolExecutor(max_workers=min(4, max(1, len(devices)))) as ex:
         fut_map = {ex.submit(worker, d): d for d in devices}
         for fut in as_completed(fut_map):
             dev = fut_map[fut]

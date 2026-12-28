@@ -621,3 +621,91 @@ class ModernLoadingBannerWidget(QFrame):
         if subtitle is not None:
             self._sub_lbl.setText(subtitle)
         self.setVisible(active)
+
+
+class ScheduleTimelineBarWidget(QWidget):
+    """24-hour QPainter visual curfew timeline showing active daytime vs locked night hours."""
+
+    def __init__(self, lock_time: str = "22:00", unlock_time: str = "06:00", enabled: bool = False, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._lock_min = self._to_minutes(lock_time, 22 * 60)
+        self._unlock_min = self._to_minutes(unlock_time, 6 * 60)
+        self._enabled = enabled
+        self.setFixedHeight(44)
+
+    @staticmethod
+    def _to_minutes(hhmm: str, fallback: int) -> int:
+        try:
+            parts = (hhmm or "").strip().split(":")
+            if len(parts) == 2:
+                h, m = int(parts[0]), int(parts[1])
+                if 0 <= h <= 23 and 0 <= m <= 59:
+                    return h * 60 + m
+        except ValueError:
+            pass
+        return fallback
+
+    def set_schedule(self, lock_time: str, unlock_time: str, enabled: bool) -> None:
+        self._lock_min = self._to_minutes(lock_time, self._lock_min)
+        self._unlock_min = self._to_minutes(unlock_time, self._unlock_min)
+        self._enabled = enabled
+        self.update()
+
+    def paintEvent(self, _ev) -> None:
+        w, h = self.width(), self.height()
+        if w < 60:
+            return
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+
+        pad_x = 4.0
+        bar_w = w - pad_x * 2
+        bar_y = 5.0
+        bar_h = 16.0
+        bar_rect = QRectF(pad_x, bar_y, bar_w, bar_h)
+
+        path = QPainterPath()
+        path.addRoundedRect(bar_rect, 8.0, 8.0)
+        p.save()
+        p.setClipPath(path)
+
+        if self._enabled:
+            grad_day = QLinearGradient(pad_x, 0, pad_x + bar_w, 0)
+            grad_day.setColorAt(0.0, QColor(16, 185, 129, 78))
+            grad_day.setColorAt(0.5, QColor(56, 189, 248, 88))
+            grad_day.setColorAt(1.0, QColor(16, 185, 129, 78))
+            p.fillRect(bar_rect, grad_day)
+        else:
+            p.fillRect(bar_rect, QColor(100, 116, 139, 55))
+
+        total = 1440.0
+        x_lock = pad_x + (self._lock_min / total) * bar_w
+        x_unlock = pad_x + (self._unlock_min / total) * bar_w
+        lock_col = QColor(244, 63, 94, 210) if self._enabled else QColor(244, 63, 94, 100)
+
+        if self._lock_min < self._unlock_min:
+            p.fillRect(QRectF(x_lock, bar_y, max(2.0, x_unlock - x_lock), bar_h), lock_col)
+        elif self._lock_min > self._unlock_min:
+            p.fillRect(QRectF(x_lock, bar_y, max(2.0, pad_x + bar_w - x_lock), bar_h), lock_col)
+            p.fillRect(QRectF(pad_x, bar_y, max(2.0, x_unlock - pad_x), bar_h), lock_col)
+        p.restore()
+
+        p.setPen(QPen(QColor(148, 163, 184, 70), 1.0))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawRoundedRect(bar_rect, 8.0, 8.0)
+
+        p.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
+        p.setPen(QColor(148, 163, 184, 215))
+        for hr in (0, 6, 12, 18, 24):
+            tx = pad_x + (hr / 24.0) * bar_w
+            lbl = f"{hr:02d}:00"
+            if hr == 0:
+                rect = QRectF(pad_x, bar_y + bar_h + 3, 44, 16)
+                align = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+            elif hr == 24:
+                rect = QRectF(w - pad_x - 44, bar_y + bar_h + 3, 44, 16)
+                align = Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+            else:
+                rect = QRectF(tx - 22, bar_y + bar_h + 3, 44, 16)
+                align = Qt.AlignmentFlag.AlignCenter
+            p.drawText(rect, align, lbl)

@@ -52,7 +52,13 @@ class StbDevice:
     last_abi: str = ""
     last_rooted: bool = False
     is_locked: bool = False
+    lock_mode: str = ""  # "" | "sleep" | "banner"
     rental_due_date: str = ""  # Optional YYYY-MM-DD for rental/subscription tracking
+    rental_price: int = 0  # Monthly fee in IDR (e.g. 50000)
+    rental_cycle_days: int = 30
+    customer_phone: str = ""  # Optional WhatsApp / phone note for technician
+    last_paid_date: str = ""  # Optional YYYY-MM-DD of last confirmed payment
+    lock_excluded_pkgs: list[str] = field(default_factory=list)
 
     def preferred_ip(self) -> str:
         if self.connection_mode == "lan":
@@ -80,6 +86,19 @@ class StbDevice:
                 valid["adb_port"] = port if 1 <= port <= 65535 else 5555
             except (TypeError, ValueError):
                 valid["adb_port"] = 5555
+        if "rental_price" in valid:
+            try:
+                valid["rental_price"] = max(0, int(valid["rental_price"]))
+            except (TypeError, ValueError):
+                valid["rental_price"] = 0
+        if "rental_cycle_days" in valid:
+            try:
+                days = int(valid["rental_cycle_days"])
+                valid["rental_cycle_days"] = days if 1 <= days <= 366 else 30
+            except (TypeError, ValueError):
+                valid["rental_cycle_days"] = 30
+        if "lock_excluded_pkgs" in valid and not isinstance(valid["lock_excluded_pkgs"], list):
+            valid["lock_excluded_pkgs"] = []
         dev = cls(**valid)
         if not dev.id:
             dev.id = uuid.uuid4().hex[:10]
@@ -111,6 +130,15 @@ class AppConfig:
     # Terminal settings
     terminal_app: str = "auto"  # auto | kitty | alacritty | konsole | gnome-terminal | xfce4-terminal | xterm
     terminal_root: bool = True
+
+    # Billing & TV Banner Defaults (stored locally, never pushed)
+    billing_admin_name: str = "Admin Layanan STB"
+    billing_admin_contact: str = ""
+    billing_banner_title: str = "LAYANAN STB DITANGGUHKAN"
+    billing_banner_message: str = (
+        "Masa sewa STB Anda telah jatuh tempo. Silakan lakukan pembayaran agar layanan segera aktif kembali."
+    )
+    check_updates_on_start: bool = True
 
     @classmethod
     def load(cls) -> "AppConfig":

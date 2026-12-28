@@ -51,7 +51,7 @@ class DeviceEditorDialog(QDialog):
         self._mode_keys = ["auto_ts", "auto_lan", "tailscale", "lan"]
 
         self.setWindowTitle("Edit Perangkat STB" if device else "Tambah Perangkat STB")
-        self.resize(470, 440)
+        self.resize(500, 540)
 
         root = QVBoxLayout(self)
         root.setContentsMargins(18, 18, 18, 18)
@@ -92,8 +92,22 @@ class DeviceEditorDialog(QDialog):
         self.notes_edit = QLineEdit(self._device.notes)
         self.notes_edit.setPlaceholderText("Opsional: alamat klien / catatan")
 
+        self.phone_edit = QLineEdit(self._device.customer_phone)
+        self.phone_edit.setPlaceholderText("Opsional: 08xx-xxxx-xxxx")
+
         self.due_edit = QLineEdit(self._device.rental_due_date)
         self.due_edit.setPlaceholderText("Opsional: YYYY-MM-DD (jatuh tempo sewa)")
+
+        self.price_spin = QSpinBox()
+        self.price_spin.setRange(0, 10_000_000)
+        self.price_spin.setSingleStep(5000)
+        self.price_spin.setPrefix("Rp ")
+        self.price_spin.setValue(int(self._device.rental_price or 0))
+
+        self.cycle_spin = QSpinBox()
+        self.cycle_spin.setRange(1, 366)
+        self.cycle_spin.setSuffix(" hari")
+        self.cycle_spin.setValue(int(self._device.rental_cycle_days or 30))
 
         form.addRow("Nama Perangkat:", self.name_edit)
         form.addRow("Grup / Lokasi:", self.group_edit)
@@ -102,7 +116,10 @@ class DeviceEditorDialog(QDialog):
         form.addRow("Port ADB TCP:", self.port_spin)
         form.addRow("Prioritas:", self.mode_combo)
         form.addRow("Catatan:", self.notes_edit)
+        form.addRow("WA / HP Klien:", self.phone_edit)
         form.addRow("Jatuh Tempo:", self.due_edit)
+        form.addRow("Tarif Sewa:", self.price_spin)
+        form.addRow("Siklus Sewa:", self.cycle_spin)
         root.addLayout(form)
 
         root.addStretch(1)
@@ -128,7 +145,10 @@ class DeviceEditorDialog(QDialog):
         self._device.adb_port = int(self.port_spin.value())
         self._device.connection_mode = self._mode_keys[self.mode_combo.currentIndex()]
         self._device.notes = self.notes_edit.text().strip()
+        self._device.customer_phone = self.phone_edit.text().strip()
         self._device.rental_due_date = self.due_edit.text().strip()
+        self._device.rental_price = int(self.price_spin.value())
+        self._device.rental_cycle_days = int(self.cycle_spin.value())
         self._on_save(self._device)
         self.accept()
 

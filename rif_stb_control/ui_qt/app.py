@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QCompleter,
+    QDialog,
     QFileDialog,
     QFormLayout,
     QFrame,
@@ -76,20 +77,33 @@ from ..core.adb_engine import (
     uninstall_app,
 )
 from ..core.app_icons import app_monogram_info, fetch_app_icon, get_cached_app_icon
+from ..core.billing import (
+    evaluate_billing,
+    format_date_id,
+    format_rupiah,
+    mark_device_paid,
+    parse_iso_date,
+    summarize_fleet_billing,
+)
 from ..core.config import AppConfig, FleetStore, StbDevice
 from ..core.fleet import (
     TailscaleAccountInfo,
+    batch_billing_lock,
     batch_install_apk,
+    batch_install_apk_bundle,
     batch_run_action,
+    batch_send_tv_banner,
     get_tailscale_account_info,
     probe_fleet_parallel,
 )
 from ..core.locker import (
     LockState,
     cancel_countdown_timer,
+    dismiss_tv_banner,
     get_lock_state,
     lock_stb,
     set_night_schedule,
+    show_tv_banner,
     shutdown_stb,
     start_countdown_timer,
     unlock_stb,
@@ -100,6 +114,23 @@ from ..core.provisioner import (
     inspect_stb_for_provisioning,
     provision_tailscale_on_stb,
     remove_tailscale_from_stb,
+)
+from ..core.stb_tools import (
+    StbDisplayInfo,
+    StbNetworkInfo,
+    UpdateCheckResult,
+    backup_app_data,
+    check_app_update,
+    get_boot_app,
+    get_display_info,
+    get_recent_logcat,
+    get_stb_network_info,
+    restore_app_data,
+    run_stb_ping_test,
+    set_boot_app,
+    set_display_density,
+    set_display_size,
+    set_stb_private_dns,
 )
 from .dialogs import (
     BatchOperationDialog,
@@ -115,6 +146,7 @@ from .widgets import (
     LiveActivityBarsWidget,
     ModernLoadingBannerWidget,
     ModernLoadingBarWidget,
+    ScheduleTimelineBarWidget,
     StudioGaugeWidget,
     TileButton,
     make_status_dot_icon,
@@ -168,6 +200,9 @@ class UiBridge(QObject):
     record_running = Signal(bool)
     bg_finished = Signal(bool, str, object)
     ts_account_loaded = Signal(object, bool)
+    update_checked = Signal(object, bool)
+    net_disp_loaded = Signal(object, object, str)
+    billing_refresh = Signal()
     show_text = Signal(str, str)
     toast = Signal(str)
     log = Signal(str)
@@ -217,6 +252,14 @@ class RifStbControlWindow(QMainWindow):
         self._active_page_key: str = "dashboard"
         self._nav_state: str = "checking"
         self._page_index: dict[str, int] = {}
+        self._billing_filter: str = "all"
+        self._billing_filter_btns: dict[str, QPushButton] = {}
+        self._lock_mode_selected: str = "banner"
+        self._lock_state_cache: LockState = LockState()
+        self._lock_selected_pkgs: set[str] = set()
+        self._lock_use_selective: bool = False
+        self._latest_update_url: str = ""
+        self._boot_app_pkg: str = ""
 
         if self.fleet.devices and not self.fleet.get(self.cfg.active_device_id):
             self.cfg.active_device_id = self.fleet.devices[0].id
@@ -236,6 +279,7 @@ class RifStbControlWindow(QMainWindow):
         self._apply_config_to_widgets()
         self._refresh_device_switcher()
         self._render_fleet_list()
+        self._render_billing_page()
 
         self._log(
             f"{__app_name__} v{__version__} ({__developer__}) siap — "
@@ -251,6 +295,8 @@ class RifStbControlWindow(QMainWindow):
 
         self._schedule_auto_refresh()
         self._refresh_tailscale_account()
+        if self.cfg.check_updates_on_start:
+            self._check_for_updates(manual=False)
 
     def _connect_bridge(self) -> None:
         b = self.bridge
@@ -278,6 +324,10 @@ class RifStbControlWindow(QMainWindow):
         b.record_running.connect(self._set_record_running)
         b.bg_finished.connect(self._on_bg_finished)
         b.ts_account_loaded.connect(self._on_tailscale_account_loaded)
+        b.update_checked.connect(self._on_update_checked)
+        b.net_disp_loaded.connect(self._render_network_and_display_info)
+        b.billing_refresh.connect(self._render_billing_page)
+        b.billing_refresh.connect(self._render_fleet_list)
         b.show_text.connect(lambda t, c: TextViewerDialog(self, t, c).exec())
         b.toast.connect(self._toast)
         b.log.connect(self._log)
@@ -337,9 +387,38 @@ class RifStbControlWindow(QMainWindow):
         body.setSpacing(0)
         body.addWidget(self._build_sidebar())
 
+        content_col = QVBoxLayout()
+        content_col.setContentsMargins(0, 0, 0, 0)
+        content_col.setSpacing(0)
+
+        # Optional In-App Update Banner
+        self.update_banner = QFrame()
+        self.update_banner.setProperty("card", "updateBanner")
+        self.update_banner.hide()
+        ubl = QHBoxLayout(self.update_banner)
+        ubl.setContentsMargins(14, 9, 12, 9)
+        ubl.setSpacing(10)
+        ubl.addWidget(IconBadge("vpn", "sky", small=True))
+        self.update_banner_lbl = QLabel("")
+        self.update_banner_lbl.setProperty("role", "cardTitle")
+        self.update_banner_lbl.setWordWrap(True)
+        ubl.addWidget(self.update_banner_lbl, 1)
+        b_uo = _make_btn("Unduh Update", "primary")
+        b_uo.clicked.connect(lambda: self._latest_update_url and webbrowser.open(self._latest_update_url))
+        b_uc = _make_btn("✕", "secondary")
+        b_uc.setFixedWidth(34)
+        b_uc.clicked.connect(lambda: self.update_banner.hide())
+        ubl.addWidget(b_uo)
+        ubl.addWidget(b_uc)
+        ub_wrap = QHBoxLayout()
+        ub_wrap.setContentsMargins(22, 10, 22, 0)
+        ub_wrap.addWidget(self.update_banner)
+        content_col.addLayout(ub_wrap)
+
         self.page_stack = QStackedWidget()
         pages = [
             ("fleet", self._build_fleet_page()),
+            ("billing", self._build_billing_page()),
             ("provision", self._build_provision_page()),
             ("dashboard", self._build_dashboard_page()),
             ("apps", self._build_apps_page()),
@@ -351,7 +430,8 @@ class RifStbControlWindow(QMainWindow):
         ]
         for key, widget in pages:
             self._page_index[key] = self.page_stack.addWidget(widget)
-        body.addWidget(self.page_stack, 1)
+        content_col.addWidget(self.page_stack, 1)
+        body.addLayout(content_col, 1)
         outer.addLayout(body, 1)
 
         # Floating toast banner
@@ -466,8 +546,31 @@ class RifStbControlWindow(QMainWindow):
             self._ctrl_nav_dots[key] = dot
             lay.addWidget(btn)
 
-        add_sec("ARMADA STB")
+        add_sec("ARMADA & TAGIHAN")
         add_nav("fleet", "Daftar STB (Multi-STB)")
+
+        bill_btn = QPushButton()
+        bill_btn.setProperty("navBtn", True)
+        bill_btn.setProperty("active", False)
+        bill_btn.setMinimumHeight(36)
+        bill_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        bbl_nav = QHBoxLayout(bill_btn)
+        bbl_nav.setContentsMargins(12, 0, 10, 0)
+        bbl_nav.setSpacing(6)
+        bl_lbl = QLabel("Tagihan & Sewa STB")
+        bl_lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        bl_lbl.setStyleSheet("font-size: 13px; font-weight: 600; color: #94a3b8; background: transparent;")
+        self.sidebar_billing_badge = QLabel("0")
+        self.sidebar_billing_badge.setProperty("navBadge", "danger")
+        self.sidebar_billing_badge.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.sidebar_billing_badge.hide()
+        bbl_nav.addWidget(bl_lbl, 1)
+        bbl_nav.addWidget(self.sidebar_billing_badge)
+        bill_btn.clicked.connect(lambda: self._switch_page("billing"))
+        self._nav_buttons["billing"] = bill_btn
+        self._billing_nav_lbl = bl_lbl
+        lay.addWidget(bill_btn)
+
         add_nav("provision", "Setup STB Baru (1-Klik)")
 
         ctrl_hdr = QHBoxLayout()
@@ -485,9 +588,9 @@ class RifStbControlWindow(QMainWindow):
         add_nav("dashboard", "Dashboard", is_ctrl=True)
         add_nav("apps", "Aplikasi Terinstall", is_ctrl=True)
         add_nav("apk", "Install / Update APK", is_ctrl=True)
-        add_nav("remote", "Remote TV", is_ctrl=True)
+        add_nav("remote", "Remote & Pesan TV", is_ctrl=True)
         add_nav("lock", "Kunci & Jadwal", is_ctrl=True)
-        add_nav("files", "File & Sistem", is_ctrl=True)
+        add_nav("files", "File, Jaringan & Sistem", is_ctrl=True)
 
         add_sec("APLIKASI")
         add_nav("settings", "Pengaturan")
@@ -669,13 +772,14 @@ class RifStbControlWindow(QMainWindow):
     def _switch_page(self, page_key: str) -> None:
         titles = {
             "fleet": "Daftar Armada STB",
+            "billing": "Tagihan & Sewa STB",
             "provision": "Setup STB Baru (1-Klik Tailscale)",
             "dashboard": "Dashboard",
             "apps": "Aplikasi Terinstall",
             "apk": "Install & Update APK",
-            "remote": "Remote TV",
+            "remote": "Remote TV & Pesan Layar",
             "lock": "Kunci STB & Jadwal (Sewa / Parental)",
-            "files": "File & Sistem",
+            "files": "File, Jaringan & Sistem STB",
             "settings": "Pengaturan",
         }
         self._active_page_key = page_key
@@ -689,10 +793,19 @@ class RifStbControlWindow(QMainWindow):
             if lbl is not None:
                 c = "#ffffff" if is_act else ("#64748b" if self._nav_state == "offline" else "#94a3b8")
                 lbl.setStyleSheet(f"font-size: 13px; font-weight: 600; color: {c}; background: transparent;")
-        if page_key == "apps" and not self._installed_apps and self.status.connected:
+        if hasattr(self, "_billing_nav_lbl"):
+            bc = "#ffffff" if page_key == "billing" else "#94a3b8"
+            self._billing_nav_lbl.setStyleSheet(f"font-size: 13px; font-weight: 600; color: {bc}; background: transparent;")
+        if page_key == "billing":
+            self._render_billing_page()
+        elif page_key == "apps" and not self._installed_apps and self.status.connected:
             self._load_installed_apps()
-        elif page_key == "lock" and self.status.connected:
-            self._load_lock_state()
+        elif page_key == "lock":
+            self._sync_lock_hero_meta()
+            if self.status.connected:
+                self._load_lock_state()
+        elif page_key == "files" and self.status.connected:
+            self._load_network_and_display_info()
 
     def _device_dropdown_entry(self, dev: StbDevice) -> tuple[QIcon, str]:
         ip = dev.preferred_ip() or "-"
@@ -820,7 +933,8 @@ class RifStbControlWindow(QMainWindow):
         bbl.addWidget(self.batch_sel_lbl, 1)
 
         for lbl, kind, cb in [
-            ("Batch Install APK", "emerald", self._on_batch_apk),
+            ("Batch APK (Multi)", "emerald", self._on_batch_apk),
+            ("Batch Pesan TV", "primary", self._on_batch_tv_banner),
             ("Batch Kunci", "danger", self._on_batch_lock),
             ("Batch Buka Kunci", "secondary", lambda: self._run_batch_action("unlock", "Batch Buka Kunci STB")),
             ("Batch RAM", "secondary", lambda: self._run_batch_action("clear_ram", "Batch Bersihkan RAM")),
@@ -1058,6 +1172,7 @@ class RifStbControlWindow(QMainWindow):
                 self.cfg.save()
             self._refresh_device_switcher()
             self._render_fleet_list()
+            self._render_billing_page()
             self._toast(f"Perangkat '{saved.name}' disimpan.")
 
         DeviceEditorDialog(self, dev, on_saved).exec()
@@ -1142,20 +1257,60 @@ class RifStbControlWindow(QMainWindow):
         devs = self._selected_fleet_devices()
         if not devs:
             return
-        apk_path, _ = QFileDialog.getOpenFileName(self, f"Pilih File APK untuk {len(devs)} STB", "", "Android Package (*.apk)")
-        if not apk_path:
+        paths, _ = QFileDialog.getOpenFileNames(self, f"Pilih 1 atau Banyak APK untuk {len(devs)} STB", "", "Android Package (*.apk)")
+        if not paths:
             return
-        dlg = BatchOperationDialog(self, f"Batch Install APK ({Path(apk_path).name})", devs)
+        title_s = (
+            f"Batch Install APK ({Path(paths[0]).name})"
+            if len(paths) == 1
+            else f"Batch Install Bundel ({len(paths)} APK → {len(devs)} STB)"
+        )
+        dlg = BatchOperationDialog(self, title_s, devs)
         dlg.show()
 
         def worker() -> None:
-            ok_c, fail_c = batch_install_apk(
+            if len(paths) == 1:
+                ok_c, fail_c = batch_install_apk(
+                    devs,
+                    paths[0],
+                    lambda d, stage, ok, msg: dlg.device_updated.emit(d.id, msg or stage, ok),
+                )
+            else:
+                ok_c, fail_c = batch_install_apk_bundle(
+                    devs,
+                    paths,
+                    lambda d, stage, ok, msg: dlg.device_updated.emit(d.id, msg or stage, ok),
+                )
+            dlg.finished_all.emit(ok_c, fail_c)
+            self.bridge.log.emit(f"{title_s}: {ok_c} berhasil, {fail_c} gagal.")
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_batch_tv_banner(self) -> None:
+        devs = self._selected_fleet_devices()
+        if not devs:
+            return
+        names_preview = ", ".join(d.name for d in devs[:5]) + (f" (+{len(devs) - 5} lagi)" if len(devs) > 5 else "")
+        msg_txt, ok = QInputDialog.getText(
+            self,
+            f"Kirim Pengumuman ke {len(devs)} TV",
+            f"Target: {names_preview}\n\nIsi pesan yang akan ditampilkan sebagai banner di layar TV:",
+        )
+        if not ok or not msg_txt.strip():
+            return
+        dlg = BatchOperationDialog(self, f"Batch Pesan TV ({len(devs)} STB)", devs)
+        dlg.show()
+
+        def worker() -> None:
+            ok_c, fail_c = batch_send_tv_banner(
                 devs,
-                apk_path,
-                lambda d, stage, ok, msg: dlg.device_updated.emit(d.id, msg or stage, ok),
+                "Pemberitahuan Admin STB",
+                msg_txt.strip(),
+                self.cfg,
+                lambda d, ok_r, msg: dlg.device_updated.emit(d.id, msg, ok_r),
             )
             dlg.finished_all.emit(ok_c, fail_c)
-            self.bridge.log.emit(f"Batch Install {Path(apk_path).name}: {ok_c} berhasil, {fail_c} gagal.")
+            self.bridge.log.emit(f"Batch Pesan TV: {ok_c} berhasil, {fail_c} gagal.")
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -1178,12 +1333,40 @@ class RifStbControlWindow(QMainWindow):
         devs = self._selected_fleet_devices()
         if not devs:
             return
-        if QMessageBox.question(
-            self,
-            f"Kunci {len(devs)} STB Sekaligus?",
-            "Aplikasi hiburan pihak ketiga akan dibekukan & layar ditidurkan (Tailscale & akses admin tetap aktif).",
-        ) == QMessageBox.StandardButton.Yes:
-            self._run_batch_action("lock", f"Batch Kunci ({len(devs)} STB)")
+        listed = "\n".join(f"• {d.name} ({d.preferred_ip() or '-'})" for d in devs[:8])
+        if len(devs) > 8:
+            listed += f"\n... dan {len(devs) - 8} STB lainnya"
+        box = QMessageBox(self)
+        box.setWindowTitle(f"Konfirmasi Kunci {len(devs)} STB")
+        box.setText(
+            f"Pastikan daftar STB berikut BENAR agar tidak salah kunci:\n\n{listed}\n\n"
+            "Pilih mode kunci (Tailscale & akses admin tetap aktif 100%):"
+        )
+        b_banner = box.addButton("Kunci + Banner Tagihan (TV Nyala)", QMessageBox.ButtonRole.DestructiveRole)
+        b_sleep = box.addButton("Kunci + Sleep", QMessageBox.ButtonRole.AcceptRole)
+        box.addButton("Batal", QMessageBox.ButtonRole.RejectRole)
+        box.exec()
+        clicked = box.clickedButton()
+        if clicked == b_sleep:
+            self._run_batch_action("lock", f"Batch Kunci + Sleep ({len(devs)} STB)")
+        elif clicked == b_banner:
+            dlg = BatchOperationDialog(self, f"Batch Kunci Banner Tagihan ({len(devs)} STB)", devs)
+            dlg.show()
+
+            def worker() -> None:
+                def on_upd(dev: StbDevice, ok: bool, msg: str) -> None:
+                    if ok:
+                        dev.is_locked = True
+                        dev.lock_mode = "banner"
+                    dlg.device_updated.emit(dev.id, msg, ok)
+
+                ok_c, fail_c = batch_billing_lock(devs, self.cfg, on_upd)
+                self.fleet.save()
+                dlg.finished_all.emit(ok_c, fail_c)
+                self.bridge.billing_refresh.emit()
+                self.bridge.log.emit(f"Batch Kunci Banner Tagihan: {ok_c} berhasil, {fail_c} gagal.")
+
+            threading.Thread(target=worker, daemon=True).start()
 
     def _run_batch_action(self, action: str, title: str, file_path: str = "") -> None:
         devs = self._selected_fleet_devices()
@@ -1217,9 +1400,437 @@ class RifStbControlWindow(QMainWindow):
                 added, skipped = self.fleet.import_json(Path(path))
                 self._refresh_device_switcher()
                 self._render_fleet_list()
+                self._render_billing_page()
                 self._toast(f"Import selesai: {added} ditambah, {skipped} duplikat dilewati.")
             except Exception as exc:
                 self._toast(f"Gagal membaca JSON: {exc}")
+
+    # ------------------------------------------------------------------
+    # PAGE 0B: TAGIHAN & SEWA STB (BILLING DASHBOARD FOR TECHNICIANS)
+    # ------------------------------------------------------------------
+    def _build_billing_page(self) -> QWidget:
+        page = QWidget()
+        root = QVBoxLayout(page)
+        root.setContentsMargins(22, 18, 22, 18)
+        root.setSpacing(12)
+
+        hdr = QHBoxLayout()
+        hdr.setSpacing(12)
+        hdr.addWidget(IconBadge("key", "amber"))
+        ht = QVBoxLayout()
+        ht.setSpacing(2)
+        t1 = QLabel("Tagihan & Monitoring Sewa STB")
+        t1.setProperty("role", "pageTitle")
+        t2 = QLabel("Pantau siapa yang telat bayar, hampir jatuh tempo, atau sudah lunas. Kunci Banner Tagihan menampilkan layar info pembayaran di TV (layar tetap hidup) dengan verifikasi ketat per STB agar tidak pernah salah kunci.")
+        t2.setProperty("role", "pageSub")
+        t2.setWordWrap(True)
+        ht.addWidget(t1)
+        ht.addWidget(t2)
+        hdr.addLayout(ht, 1)
+        root.addLayout(hdr)
+
+        acts = QHBoxLayout()
+        acts.setSpacing(8)
+        for lbl, kind, cb in [
+            ("Kunci Semua Telat (Banner TV)", "danger", self._on_billing_lock_all_overdue),
+            ("Kirim Pengingat H-3 ke TV", "primary", self._on_billing_remind_due_soon),
+            ("Template Banner & Kontak Admin", "secondary", self._open_billing_template_dialog),
+        ]:
+            b = _make_btn(lbl, kind)
+            b.clicked.connect(cb)
+            acts.addWidget(b)
+        acts.addStretch(1)
+        root.addLayout(acts)
+
+        # 4 KPI Cards
+        kpi_row = QHBoxLayout()
+        kpi_row.setSpacing(10)
+
+        def _make_kpi(tone: str, kicker: str) -> tuple[QLabel, QLabel]:
+            card = QFrame()
+            card.setProperty("kpi", tone)
+            cl = QVBoxLayout(card)
+            cl.setContentsMargins(14, 12, 14, 12)
+            cl.setSpacing(3)
+            k = QLabel(kicker)
+            k.setProperty("role", "kicker")
+            num = QLabel("0 STB")
+            num.setProperty("role", "kpiNum")
+            sub = QLabel("—")
+            sub.setProperty("role", "kpiSub")
+            cl.addWidget(k)
+            cl.addWidget(num)
+            cl.addWidget(sub)
+            kpi_row.addWidget(card, 1)
+            return num, sub
+
+        self.kpi_overdue_num, self.kpi_overdue_sub = _make_kpi("danger", "TELAT BAYAR")
+        self.kpi_soon_num, self.kpi_soon_sub = _make_kpi("amber", "SEGERA JATUH TEMPO (H-3)")
+        self.kpi_active_num, self.kpi_active_sub = _make_kpi("emerald", "AKTIF / LUNAS")
+        self.kpi_locked_num, self.kpi_locked_sub = _make_kpi("sky", "DIKUNCI BANNER / SLEEP")
+        root.addLayout(kpi_row)
+
+        # Filter + Search Bar
+        fbar = QFrame()
+        fbar.setProperty("card", "surface")
+        fl = QHBoxLayout(fbar)
+        fl.setContentsMargins(12, 9, 12, 9)
+        fl.setSpacing(8)
+        for key, lbl in [
+            ("all", "Semua"),
+            ("overdue", "Telat"),
+            ("due_soon", "H-3"),
+            ("active", "Lunas"),
+            ("locked", "Terkunci"),
+            ("unconfigured", "Belum Diatur"),
+        ]:
+            b = QPushButton(lbl)
+            b.setProperty("seg", True)
+            b.setProperty("active", key == "all")
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            b.clicked.connect(lambda _=False, k=key: self._set_billing_filter(k))
+            fl.addWidget(b)
+            self._billing_filter_btns[key] = b
+        self.billing_search_edit = QLineEdit()
+        self.billing_search_edit.setPlaceholderText("Cari nama klien, grup, no WA, atau IP...")
+        self.billing_search_edit.textChanged.connect(lambda _: self._render_billing_page())
+        fl.addWidget(self.billing_search_edit, 1)
+        root.addWidget(fbar)
+
+        # List Card
+        lcard = QFrame()
+        lcard.setProperty("card", "surface")
+        ll = QVBoxLayout(lcard)
+        ll.setContentsMargins(14, 12, 14, 12)
+        sc = QScrollArea()
+        sc.setWidgetResizable(True)
+        self.billing_list_host = QWidget()
+        self.billing_list_lay = QVBoxLayout(self.billing_list_host)
+        self.billing_list_lay.setContentsMargins(0, 0, 0, 0)
+        self.billing_list_lay.setSpacing(6)
+        sc.setWidget(self.billing_list_host)
+        ll.addWidget(sc, 1)
+        root.addWidget(lcard, 1)
+        return page
+
+    def _set_billing_filter(self, key: str) -> None:
+        self._billing_filter = key
+        for k, b in self._billing_filter_btns.items():
+            b.setProperty("active", k == key)
+            _repolish(b)
+        self._render_billing_page()
+
+    def _update_sidebar_billing_badge(self) -> None:
+        if not hasattr(self, "sidebar_billing_badge"):
+            return
+        summary = summarize_fleet_billing(self.fleet.devices)
+        if summary.overdue_count > 0:
+            self.sidebar_billing_badge.setText(str(summary.overdue_count))
+            self.sidebar_billing_badge.show()
+        else:
+            self.sidebar_billing_badge.hide()
+
+    def _render_billing_page(self) -> None:
+        self._update_sidebar_billing_badge()
+        if not hasattr(self, "billing_list_lay"):
+            return
+        summary = summarize_fleet_billing(self.fleet.devices)
+        self.kpi_overdue_num.setText(f"{summary.overdue_count} STB")
+        self.kpi_overdue_sub.setText(
+            f"Tertunggak: {format_rupiah(summary.overdue_amount)}" if summary.overdue_amount else "Semua lancar / tanpa tunggakan"
+        )
+        self.kpi_soon_num.setText(f"{summary.due_soon_count} STB")
+        self.kpi_soon_sub.setText("Perlu pengingat pembayaran segera")
+        self.kpi_active_num.setText(f"{summary.active_count} STB")
+        self.kpi_active_sub.setText(
+            f"Estimasi aktif: {format_rupiah(summary.active_revenue)}/bln" if summary.active_revenue else "Tarif belum diisi"
+        )
+        self.kpi_locked_num.setText(f"{summary.locked_total_count} STB")
+        self.kpi_locked_sub.setText(f"{summary.locked_banner_count} mode Banner TV aktif")
+
+        self._billing_filter_btns["all"].setText(f"Semua ({len(self.fleet.devices)})")
+        self._billing_filter_btns["overdue"].setText(f"Telat ({summary.overdue_count})")
+        self._billing_filter_btns["due_soon"].setText(f"H-3 ({summary.due_soon_count})")
+        self._billing_filter_btns["active"].setText(f"Lunas ({summary.active_count})")
+        self._billing_filter_btns["locked"].setText(f"Terkunci ({summary.locked_total_count})")
+        self._billing_filter_btns["unconfigured"].setText(f"Belum Diatur ({summary.unconfigured_count})")
+
+        _clear_layout(self.billing_list_lay)
+        q = self.billing_search_edit.text().strip().lower()
+        prio = {"overdue": 0, "due_soon": 1, "active": 2, "unconfigured": 3}
+        rows_data = []
+        for dev in self.fleet.devices:
+            ev = evaluate_billing(dev)
+            if self._billing_filter == "locked":
+                if not dev.is_locked:
+                    continue
+            elif self._billing_filter != "all" and ev.status != self._billing_filter:
+                continue
+            hay = f"{dev.name} {dev.group} {dev.customer_phone} {dev.tailscale_ip} {dev.lan_ip} {dev.notes}".lower()
+            if q and q not in hay:
+                continue
+            rows_data.append((prio.get(ev.status, 9), ev.days_remaining if ev.days_remaining is not None else 9999, dev, ev))
+        rows_data.sort(key=lambda x: (x[0], x[1], x[2].name.lower()))
+
+        if not rows_data:
+            ph = QLabel("Belum ada STB sesuai filter. Tambahkan STB & atur tanggal jatuh tempo sewa di menu Daftar STB atau klik 'Edit'.")
+            ph.setProperty("role", "muted")
+            ph.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            ph.setWordWrap(True)
+            ph.setContentsMargins(20, 32, 20, 32)
+            self.billing_list_lay.addWidget(ph)
+            self.billing_list_lay.addStretch(1)
+            return
+
+        for _, _, dev, ev in rows_data:
+            row = QFrame()
+            row.setProperty("rowItem", True)
+            rl = QHBoxLayout(row)
+            rl.setContentsMargins(12, 9, 12, 9)
+            rl.setSpacing(10)
+
+            tone = "coral" if ev.is_overdue else ("amber" if ev.is_due_soon else ("emerald" if ev.status == "active" else "sky"))
+            rl.addWidget(IconBadge("key", tone, small=True))
+
+            col = QVBoxLayout()
+            col.setSpacing(3)
+            l1 = QHBoxLayout()
+            l1.setSpacing(8)
+            nm = QLabel(dev.name)
+            nm.setProperty("role", "cardTitle")
+            grp = QLabel(dev.group or "Umum")
+            grp.setProperty("badge", "user")
+            b_ev = QLabel(ev.badge_text)
+            b_ev.setProperty("badge", "offline" if ev.is_overdue else ("amber" if ev.is_due_soon else ("online" if ev.status == "active" else "neutral")))
+            l1.addWidget(nm)
+            l1.addWidget(grp)
+            l1.addWidget(b_ev)
+            if dev.is_locked:
+                lb = QLabel("Terkunci Banner TV" if dev.lock_mode == "banner" else "Terkunci Sleep")
+                lb.setProperty("badge", "offline")
+                l1.addWidget(lb)
+            l1.addStretch(1)
+            col.addLayout(l1)
+
+            meta_parts = [ev.detail_text]
+            if dev.rental_price:
+                meta_parts.append(f"Tarif: {format_rupiah(dev.rental_price)}/{dev.rental_cycle_days or 30}h")
+            if dev.customer_phone:
+                meta_parts.append(f"WA: {dev.customer_phone}")
+            if dev.last_paid_date:
+                meta_parts.append(f"Bayar terakhir: {format_date_id(parse_iso_date(dev.last_paid_date))}")
+            meta_parts.append(dev.preferred_ip() or "Belum ada IP")
+            sub = QLabel("  •  ".join(meta_parts))
+            sub.setProperty("role", "muted")
+            col.addWidget(sub)
+            rl.addLayout(col, 1)
+
+            b_paid = _make_btn(f"Lunas (+{dev.rental_cycle_days or 30}h)", "emerald")
+            b_paid.clicked.connect(lambda _=False, d=dev: self._on_billing_mark_paid(d))
+            rl.addWidget(b_paid)
+
+            if dev.is_locked:
+                b_lk = _make_btn("Buka Kunci", "primary")
+                b_lk.clicked.connect(lambda _=False, d=dev: self._on_billing_toggle_lock(d, unlock=True))
+            else:
+                b_lk = _make_btn("Kunci Banner", "danger")
+                b_lk.clicked.connect(lambda _=False, d=dev: self._on_billing_toggle_lock(d, unlock=False))
+            rl.addWidget(b_lk)
+
+            b_rem = _make_btn("Ingatkan", "secondary")
+            b_rem.setToolTip("Kirim banner pengingat sopan ke layar TV (tanpa mengunci app)")
+            b_rem.clicked.connect(lambda _=False, d=dev: self._on_billing_send_reminder(d))
+            rl.addWidget(b_rem)
+
+            b_ed = _make_btn("Edit", "secondary")
+            b_ed.clicked.connect(lambda _=False, d=dev: self._open_device_editor(d))
+            rl.addWidget(b_ed)
+
+            self.billing_list_lay.addWidget(row)
+        self.billing_list_lay.addStretch(1)
+
+    def _on_billing_mark_paid(self, dev: StbDevice) -> None:
+        cycle = dev.rental_cycle_days or 30
+        extra = "\n\nSTB sedang TERKUNCI — aplikasi juga akan otomatis dibuka kuncinya & banner ditutup!" if dev.is_locked else ""
+        if QMessageBox.question(
+            self,
+            f"Tandai Lunas — {dev.name}?",
+            f"Perangkat: {dev.name} ({dev.preferred_ip() or '-'})\nTarif: {format_rupiah(dev.rental_price)}\nPerpanjang +{cycle} hari.{extra}",
+        ) != QMessageBox.StandardButton.Yes:
+            return
+        was_locked = dev.is_locked
+        new_due = mark_device_paid(dev, extra_days=cycle)
+        self.fleet.save()
+        self._render_fleet_list()
+        self._render_billing_page()
+        self._toast(f"{dev.name} ditandai LUNAS s/d {format_date_id(parse_iso_date(new_due))}!")
+        if was_locked:
+            self._on_billing_toggle_lock(dev, unlock=True, skip_confirm=True)
+
+    def _on_billing_toggle_lock(self, dev: StbDevice, unlock: bool, skip_confirm: bool = False) -> None:
+        ev = evaluate_billing(dev)
+        if not skip_confirm:
+            body = (
+                f"Perangkat : {dev.name}\nGrup      : {dev.group or 'Umum'}\n"
+                f"Alamat IP : {dev.preferred_ip() or '-'}\nStatus    : {ev.detail_text}\n\n"
+                + (
+                    "Semua aplikasi hiburan akan dipulihkan & banner TV ditutup."
+                    if unlock
+                    else "Aplikasi hiburan pada STB INI SAJA akan dibekukan & layar TV tetap menyala menampilkan Banner Jatuh Tempo. STB lain tidak akan terpengaruh."
+                )
+            )
+            if QMessageBox.question(self, f"{'Buka Kunci' if unlock else 'Kunci Banner Jatuh Tempo'} — {dev.name}?", body) != QMessageBox.StandardButton.Yes:
+                return
+
+        def worker() -> None:
+            st = probe_device(dev)
+            if not st.connected:
+                self.bridge.toast.emit(f"{dev.name} sedang offline ({st.error or 'tidak terjangkau'}).")
+                return
+            if unlock:
+                ok, msg = unlock_stb(st.serial, wake_screen=True)
+                if ok:
+                    dev.is_locked = False
+                    dev.lock_mode = ""
+            else:
+                ok, msg = lock_stb(
+                    st.serial,
+                    reason=f"Jatuh tempo ({ev.due_date_str})",
+                    sleep_screen=False,
+                    billing_banner=True,
+                    banner_title=self.cfg.billing_banner_title,
+                    banner_message=self.cfg.billing_banner_message,
+                    customer_name=dev.name,
+                    due_date_text=ev.due_date_str,
+                    amount_text=format_rupiah(dev.rental_price),
+                    admin_name=self.cfg.billing_admin_name,
+                    admin_contact=self.cfg.billing_admin_contact,
+                    excluded_packages=dev.lock_excluded_pkgs,
+                )
+                if ok:
+                    dev.is_locked = True
+                    dev.lock_mode = "banner"
+            self.fleet.save()
+            self.bridge.billing_refresh.emit()
+            self.bridge.toast.emit(f"[{dev.name}] {msg}")
+            self.bridge.log.emit(f"[{'OK' if ok else 'ERR'}] {dev.name}: {msg}")
+
+        self._toast(f"{'Membuka kunci' if unlock else 'Mengunci dengan Banner TV'} {dev.name}...")
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_billing_send_reminder(self, dev: StbDevice) -> None:
+        ev = evaluate_billing(dev)
+
+        def worker() -> None:
+            st = probe_device(dev)
+            if not st.connected:
+                self.bridge.toast.emit(f"{dev.name} sedang offline.")
+                return
+            ok, msg = show_tv_banner(
+                st.serial,
+                title="PENGINGAT PERPANJANGAN SEWA STB",
+                message=f"Pengingat ramah: masa sewa STB {dev.name} jatuh tempo pada {ev.due_date_str}. Mohon konfirmasi pembayaran ke admin.",
+                theme="announcement",
+                customer_name=dev.name,
+                due_date_text=ev.due_date_str,
+                amount_text=format_rupiah(dev.rental_price),
+                admin_name=self.cfg.billing_admin_name,
+                admin_contact=self.cfg.billing_admin_contact,
+            )
+            self.bridge.toast.emit(f"[{dev.name}] {msg}")
+
+        self._toast(f"Mengirim pengingat ke layar TV {dev.name}...")
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_billing_lock_all_overdue(self) -> None:
+        targets = [d for d in self.fleet.devices if evaluate_billing(d).is_overdue and not d.is_locked]
+        if not targets:
+            self._toast("Tidak ada STB telat bayar yang belum dikunci.")
+            return
+        listed = "\n".join(f"• {d.name} ({d.preferred_ip() or '-'}) — {evaluate_billing(d).badge_text}" for d in targets[:10])
+        if len(targets) > 10:
+            listed += f"\n... dan {len(targets) - 10} STB lainnya"
+        if QMessageBox.question(
+            self,
+            f"Kunci Banner {len(targets)} STB Telat Bayar?",
+            f"Hanya daftar STB TELAT BAYAR berikut yang akan dikunci dengan Banner Jatuh Tempo:\n\n{listed}\n\nSTB lain yang Lunas tidak disentuh.",
+        ) != QMessageBox.StandardButton.Yes:
+            return
+        dlg = BatchOperationDialog(self, f"Kunci Banner Telat Bayar ({len(targets)} STB)", targets)
+        dlg.show()
+
+        def worker() -> None:
+            def on_upd(dev: StbDevice, ok: bool, msg: str) -> None:
+                if ok:
+                    dev.is_locked = True
+                    dev.lock_mode = "banner"
+                dlg.device_updated.emit(dev.id, msg, ok)
+
+            ok_c, fail_c = batch_billing_lock(targets, self.cfg, on_upd)
+            self.fleet.save()
+            dlg.finished_all.emit(ok_c, fail_c)
+            self.bridge.billing_refresh.emit()
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_billing_remind_due_soon(self) -> None:
+        targets = [d for d in self.fleet.devices if evaluate_billing(d).is_due_soon]
+        if not targets:
+            self._toast("Tidak ada STB yang jatuh tempo dalam 3 hari ke depan (H-3).")
+            return
+        dlg = BatchOperationDialog(self, f"Kirim Pengingat H-3 ({len(targets)} STB)", targets)
+        dlg.show()
+
+        def worker() -> None:
+            ok_c, fail_c = batch_send_tv_banner(
+                targets,
+                "PENGINGAT JATUH TEMPO SEWA STB",
+                "Masa sewa STB Anda akan segera berakhir. Mohon lakukan perpanjangan sebelum jatuh tempo agar layanan tetap lancar.",
+                self.cfg,
+                lambda d, ok, msg: dlg.device_updated.emit(d.id, msg, ok),
+            )
+            dlg.finished_all.emit(ok_c, fail_c)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _open_billing_template_dialog(self) -> None:
+        d = QDialog(self)
+        d.setWindowTitle("Template Banner Jatuh Tempo & Kontak Admin")
+        d.resize(500, 320)
+        lay = QVBoxLayout(d)
+        form = QFormLayout()
+        e_admin = QLineEdit(self.cfg.billing_admin_name)
+        e_contact = QLineEdit(self.cfg.billing_admin_contact)
+        e_contact.setPlaceholderText("No. WA / Info Rekening / QRIS")
+        e_title = QLineEdit(self.cfg.billing_banner_title)
+        e_msg = QLineEdit(self.cfg.billing_banner_message)
+        form.addRow("Nama Admin:", e_admin)
+        form.addRow("Kontak WA & Bayar:", e_contact)
+        form.addRow("Judul Banner TV:", e_title)
+        form.addRow("Pesan Tagihan TV:", e_msg)
+        lay.addLayout(form)
+        lay.addStretch(1)
+        br = QHBoxLayout()
+        br.addStretch(1)
+        bc = _make_btn("Batal", "secondary")
+        bc.clicked.connect(d.reject)
+        bs = _make_btn("Simpan Template", "primary")
+
+        def do_save() -> None:
+            self.cfg.billing_admin_name = e_admin.text().strip() or "Admin Layanan STB"
+            self.cfg.billing_admin_contact = e_contact.text().strip()
+            self.cfg.billing_banner_title = e_title.text().strip() or "LAYANAN STB DITANGGUHKAN"
+            self.cfg.billing_banner_message = e_msg.text().strip() or self.cfg.billing_banner_message
+            self.cfg.save()
+            self._apply_config_to_widgets()
+            self._toast("Template Banner Tagihan & kontak admin tersimpan.")
+            d.accept()
+
+        bs.clicked.connect(do_save)
+        br.addWidget(bc)
+        br.addWidget(bs)
+        lay.addLayout(br)
+        d.exec()
 
     # ------------------------------------------------------------------
     # PAGE 1: 1-CLICK TAILSCALE & MAGISK PROVISIONING WIZARD
@@ -2165,8 +2776,20 @@ class RifStbControlWindow(QMainWindow):
             rl.addWidget(b_cache)
 
             if not app.is_system:
+                b_boot = _make_btn("Boot", "secondary")
+                b_boot.setToolTip(f"Otomatis buka {app.name} saat STB menyala (Auto-Start Boot)")
+                b_boot.clicked.connect(lambda _=False, a=app: self._on_set_boot_app_pkg(serial, a.package, a.name))
+                b_bk = _make_btn("Backup", "secondary")
+                b_bk.setToolTip(f"Backup data/setting {app.name} (.tar.gz)")
+                b_bk.clicked.connect(lambda _=False, a=app: self._on_backup_app_data(serial, a))
+                b_rs = _make_btn("Restore", "secondary")
+                b_rs.setToolTip(f"Restore data/setting {app.name} dari .tar.gz")
+                b_rs.clicked.connect(lambda _=False, a=app: self._on_restore_app_data(serial, a))
                 b_del = _make_btn("Hapus", "danger")
                 b_del.clicked.connect(lambda _=False, a=app: self._confirm_uninstall_app(serial, a))
+                rl.addWidget(b_boot)
+                rl.addWidget(b_bk)
+                rl.addWidget(b_rs)
                 rl.addWidget(b_del)
             else:
                 lk = QLabel("Dilindungi")
@@ -2174,6 +2797,23 @@ class RifStbControlWindow(QMainWindow):
                 rl.addWidget(lk)
             self.apps_list_lay.addWidget(row)
         self.apps_list_lay.addStretch(1)
+
+    def _on_set_boot_app_pkg(self, serial: str, pkg: str, label: str) -> None:
+        self._run_bg(
+            lambda: set_boot_app(serial, pkg),
+            f"Mengatur Auto-Start Boot untuk {label}..." if pkg else "Menonaktifkan Auto-Start Boot App...",
+            on_done=lambda ok, _: self._load_network_and_display_info() if ok else None,
+        )
+
+    def _on_backup_app_data(self, serial: str, app: InstalledApp) -> None:
+        path, _ = QFileDialog.getSaveFileName(self, f"Simpan Backup Data {app.name}", f"{app.package}-backup.tar.gz", "Archive (*.tar.gz)")
+        if path:
+            self._run_bg(lambda: backup_app_data(serial, app.package, path), f"Mengarsipkan data {app.name}...")
+
+    def _on_restore_app_data(self, serial: str, app: InstalledApp) -> None:
+        path, _ = QFileDialog.getOpenFileName(self, f"Pilih File Backup (.tar.gz) untuk {app.name}", "", "Archive (*.tar.gz)")
+        if path:
+            self._run_bg(lambda: restore_app_data(serial, app.package, path), f"Memulihkan data {app.name}...")
 
     def _confirm_uninstall_app(self, serial: str, app: InstalledApp) -> None:
         if QMessageBox.question(
@@ -2279,6 +2919,10 @@ class RifStbControlWindow(QMainWindow):
         lk = QLabel("NAVIGASI ANDROID TV")
         lk.setProperty("role", "kicker")
         lh.addWidget(lk, 1)
+        kb_b = QLabel("Keyboard PC Aktif")
+        kb_b.setProperty("badge", "online")
+        kb_b.setToolTip("Panah ↑↓←→, Enter (OK), Backspace/Esc (Kembali), +/- (Volume) langsung aktif dari keyboard PC")
+        lh.addWidget(kb_b)
         ll.addLayout(lh)
 
         dpad = QGridLayout()
@@ -2376,13 +3020,101 @@ class RifStbControlWindow(QMainWindow):
         ur.addWidget(b_u)
         ucl.addLayout(ur)
         right.addWidget(uc)
+
+        # TV Message / Announcement Banner Card
+        mc = QFrame()
+        mc.setProperty("card", "surface")
+        mcl = QVBoxLayout(mc)
+        mcl.setContentsMargins(16, 14, 16, 14)
+        mcl.setSpacing(10)
+        mh = QHBoxLayout()
+        mh.addWidget(IconBadge("tv", "emerald", small=True))
+        mk = QLabel("KIRIM PESAN / PENGUMUMAN KE LAYAR TV")
+        mk.setProperty("role", "kicker")
+        mh.addWidget(mk, 1)
+        mcl.addLayout(mh)
+        ms = QLabel("Tampilkan pengumuman besar & jelas langsung di layar TV klien (mis. info update, pengingat sewa, atau jadwal restart).")
+        ms.setProperty("role", "muted")
+        ms.setWordWrap(True)
+        mcl.addWidget(ms)
+        self.tv_notice_title = QLineEdit("Pemberitahuan Admin STB")
+        self.tv_notice_title.setPlaceholderText("Judul pesan di layar TV")
+        self.tv_notice_body = QLineEdit()
+        self.tv_notice_body.setPlaceholderText("Isi pesan yang tampil di layar TV...")
+        self.tv_notice_body.returnPressed.connect(self._on_send_tv_notice)
+        mcl.addWidget(self.tv_notice_title)
+        mcl.addWidget(self.tv_notice_body)
+        mb = QHBoxLayout()
+        b_sn = _make_btn("Tampilkan Banner di TV", "emerald")
+        b_sn.clicked.connect(self._on_send_tv_notice)
+        b_cn = _make_btn("Tutup Banner TV", "secondary")
+        b_cn.clicked.connect(self._on_dismiss_tv_notice)
+        mb.addWidget(b_sn)
+        mb.addWidget(b_cn)
+        mb.addStretch(1)
+        mcl.addLayout(mb)
+        right.addWidget(mc)
+
         right.addStretch(1)
         outer.addLayout(right, 1)
         sc.setWidget(host)
         return sc
 
+    def keyPressEvent(self, ev) -> None:
+        if self._active_page_key == "remote":
+            fw = QApplication.focusWidget()
+            if not isinstance(fw, (QLineEdit, QPlainTextEdit, QSpinBox, QComboBox)):
+                kmap = {
+                    Qt.Key.Key_Up: "KEYCODE_DPAD_UP",
+                    Qt.Key.Key_Down: "KEYCODE_DPAD_DOWN",
+                    Qt.Key.Key_Left: "KEYCODE_DPAD_LEFT",
+                    Qt.Key.Key_Right: "KEYCODE_DPAD_RIGHT",
+                    Qt.Key.Key_Return: "KEYCODE_DPAD_CENTER",
+                    Qt.Key.Key_Enter: "KEYCODE_DPAD_CENTER",
+                    Qt.Key.Key_Backspace: "KEYCODE_BACK",
+                    Qt.Key.Key_Escape: "KEYCODE_BACK",
+                    Qt.Key.Key_Plus: "KEYCODE_VOLUME_UP",
+                    Qt.Key.Key_Equal: "KEYCODE_VOLUME_UP",
+                    Qt.Key.Key_Minus: "KEYCODE_VOLUME_DOWN",
+                    Qt.Key.Key_Home: "KEYCODE_HOME",
+                }
+                kc = kmap.get(ev.key())
+                if kc:
+                    self._send_key(kc)
+                    ev.accept()
+                    return
+        super().keyPressEvent(ev)
+
+    def _on_send_tv_notice(self) -> None:
+        serial = self._require_connected()
+        if not serial:
+            return
+        title = self.tv_notice_title.text().strip() or "Pemberitahuan Admin STB"
+        body = self.tv_notice_body.text().strip()
+        if not body:
+            self._toast("Isi teks pesan terlebih dahulu.")
+            return
+        dev = self._active_device()
+        self._run_bg(
+            lambda: show_tv_banner(
+                serial,
+                title=title,
+                message=body,
+                theme="announcement",
+                customer_name=dev.name if dev else "",
+                admin_name=self.cfg.billing_admin_name,
+                admin_contact=self.cfg.billing_admin_contact,
+            ),
+            "Menampilkan banner pesan di layar TV...",
+        )
+
+    def _on_dismiss_tv_notice(self) -> None:
+        serial = self._require_connected()
+        if serial:
+            self._run_bg(lambda: dismiss_tv_banner(serial), "Menutup banner TV...")
+
     # ------------------------------------------------------------------
-    # PAGE 5B: KUNCI STB, TIMER TIDUR & JADWAL JAM MALAM (SEWA / PARENTAL)
+    # PAGE 5B: KUNCI STB, TIMER TIDUR & JADWAL JAM MALAM (MODERN v7.0 REDESIGN)
     # ------------------------------------------------------------------
     def _build_lock_page(self) -> QWidget:
         sc = QScrollArea()
@@ -2392,62 +3124,107 @@ class RifStbControlWindow(QMainWindow):
         root.setContentsMargins(22, 18, 22, 24)
         root.setSpacing(14)
 
-        lock_card = QFrame()
-        lock_card.setProperty("card", "surface")
-        ll = QVBoxLayout(lock_card)
-        ll.setContentsMargins(16, 14, 16, 14)
-        ll.setSpacing(10)
+        # 1. MODERN LOCK STATUS HERO CARD
+        self.lock_hero_card = QFrame()
+        self.lock_hero_card.setProperty("card", "lockHeroOpen")
+        ll = QVBoxLayout(self.lock_hero_card)
+        ll.setContentsMargins(18, 16, 18, 16)
+        ll.setSpacing(12)
 
-        lh = QHBoxLayout()
-        lh.setSpacing(12)
-        lh.addWidget(IconBadge("key", "coral"))
-        lt = QVBoxLayout()
-        t1 = QLabel("Kunci STB & Kontrol Sewa / Orang Tua")
-        t1.setProperty("role", "pageTitle")
-        t2 = QLabel("Bekukan aplikasi hiburan (YouTube, MeeTube, IPTV, dll.) dari jarak jauh, tidurkan/matikan STB, atau atur jadwal jam malam otomatis. Tailscale & akses admin tetap aktif 100%.")
-        t2.setProperty("role", "pageSub")
-        t2.setWordWrap(True)
-        lt.addWidget(t1)
-        lt.addWidget(t2)
-        lh.addLayout(lt, 1)
-        self.lock_status_badge = QLabel("Normal")
+        top = QHBoxLayout()
+        top.setSpacing(14)
+        top.addWidget(IconBadge("key", "emerald"))
+        htxt = QVBoxLayout()
+        htxt.setSpacing(3)
+        hline = QHBoxLayout()
+        hline.setSpacing(8)
+        self.lock_hero_title = QLabel("STB Normal — Semua Aplikasi Aktif")
+        self.lock_hero_title.setProperty("role", "pageTitle")
+        self.lock_status_badge = QLabel("Normal / Terbuka")
         self.lock_status_badge.setProperty("badge", "online")
-        lh.addWidget(self.lock_status_badge)
-        ll.addLayout(lh)
+        hline.addWidget(self.lock_hero_title)
+        hline.addWidget(self.lock_status_badge)
+        hline.addStretch(1)
+        htxt.addLayout(hline)
 
-        self.lock_detail_lbl = QLabel("Klik 'Cek Status' untuk membaca status kunci, timer, dan jadwal aktif di STB.")
-        self.lock_detail_lbl.setProperty("role", "muted")
+        self.lock_detail_lbl = QLabel("Tailscale, ADB, & akses admin tetap aktif 100% walaupun STB dikunci. Klik 'Cek Status' untuk membaca status dari STB.")
+        self.lock_detail_lbl.setProperty("role", "pageSub")
         self.lock_detail_lbl.setWordWrap(True)
-        ll.addWidget(self.lock_detail_lbl)
+        htxt.addWidget(self.lock_detail_lbl)
+
+        self.lock_due_meta_lbl = QLabel("")
+        self.lock_due_meta_lbl.setProperty("role", "muted")
+        self.lock_due_meta_lbl.setWordWrap(True)
+        htxt.addWidget(self.lock_due_meta_lbl)
+        top.addLayout(htxt, 1)
+
+        b_chk = _make_btn("Cek Status", "secondary")
+        b_chk.clicked.connect(self._load_lock_state)
+        self.lock_primary_btn = _make_btn("Kunci STB Sekarang", "danger")
+        self.lock_primary_btn.clicked.connect(self._on_lock_primary_clicked)
+        self.lock_unlock_btn = _make_btn("Buka Kunci STB", "emerald")
+        self.lock_unlock_btn.clicked.connect(self._on_unlock_stb)
+        top.addWidget(b_chk)
+        top.addWidget(self.lock_primary_btn)
+        top.addWidget(self.lock_unlock_btn)
+        ll.addLayout(top)
 
         self.lock_loading = ModernLoadingBannerWidget(
             "Membaca Status Kunci & Jadwal STB...",
-            "Mengecek daftar aplikasi terkunci, timer aktif, dan jadwal jam malam...",
+            "Mengecek aplikasi dibekukan, banner jatuh tempo, timer, dan jadwal jam malam...",
         )
         ll.addWidget(self.lock_loading)
 
+        cfg_p = QFrame()
+        cfg_p.setProperty("card", "subPanel")
+        cpl = QVBoxLayout(cfg_p)
+        cpl.setContentsMargins(12, 10, 12, 10)
+        cpl.setSpacing(10)
+
+        mrow = QHBoxLayout()
+        mrow.setSpacing(8)
+        mk = QLabel("MODE KUNCI:")
+        mk.setProperty("role", "kicker")
+        mrow.addWidget(mk)
+
+        self.lock_mode_banner_btn = QPushButton("Banner Jatuh Tempo (TV Tetap Hidup)")
+        self.lock_mode_banner_btn.setProperty("modePill", True)
+        self.lock_mode_banner_btn.setProperty("active", True)
+        self.lock_mode_banner_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.lock_mode_banner_btn.clicked.connect(lambda: self._set_lock_mode_ui("banner"))
+
+        self.lock_mode_sleep_btn = QPushButton("Kunci + Tidurkan Layar (Sleep)")
+        self.lock_mode_sleep_btn.setProperty("modePill", True)
+        self.lock_mode_sleep_btn.setProperty("active", False)
+        self.lock_mode_sleep_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.lock_mode_sleep_btn.clicked.connect(lambda: self._set_lock_mode_ui("sleep"))
+
+        mrow.addWidget(self.lock_mode_banner_btn)
+        mrow.addWidget(self.lock_mode_sleep_btn)
+        mrow.addStretch(1)
+        b_sd = _make_btn("Matikan STB", "danger")
+        b_sd.clicked.connect(self._on_shutdown_stb)
+        mrow.addWidget(b_sd)
+        cpl.addLayout(mrow)
+
+        rrow = QHBoxLayout()
+        rrow.setSpacing(8)
         self.lock_reason_edit = QLineEdit()
-        self.lock_reason_edit.setPlaceholderText("Alasan kunci (mis. Sewa belum diperpanjang / Waktunya tidur)")
-        ll.addWidget(self.lock_reason_edit)
+        self.lock_reason_edit.setPlaceholderText("Alasan kunci / catatan di banner TV (mis. Sewa jatuh tempo)")
+        rrow.addWidget(self.lock_reason_edit, 1)
+        for pr in ("Sewa Jatuh Tempo", "Waktunya Tidur", "Maintenance"):
+            rb = _make_btn(pr, "secondary")
+            rb.clicked.connect(lambda _=False, t=pr: self.lock_reason_edit.setText(t))
+            rrow.addWidget(rb)
+        cpl.addLayout(rrow)
+        ll.addWidget(cfg_p)
+        root.addWidget(self.lock_hero_card)
 
-        lb = QHBoxLayout()
-        for lbl, kind, cb in [
-            ("Kunci STB + Sleep", "danger", lambda: self._on_lock_stb(True, False)),
-            ("Buka Kunci STB", "emerald", self._on_unlock_stb),
-            ("Matikan STB (Shutdown)", "danger", self._on_shutdown_stb),
-            ("Cek Status", "secondary", self._load_lock_state),
-        ]:
-            b = _make_btn(lbl, kind)
-            b.clicked.connect(cb)
-            lb.addWidget(b)
-        lb.addStretch(1)
-        ll.addLayout(lb)
-        root.addWidget(lock_card)
-
+        # 2. TWO BALANCED CARDS: TIMER + 24H NIGHT SCHEDULE
         cols = QHBoxLayout()
         cols.setSpacing(14)
 
-        # Left: Countdown Timer
+        # Left: Timer
         tc = QFrame()
         tc.setProperty("card", "surface")
         tcl = QVBoxLayout(tc)
@@ -2458,25 +3235,31 @@ class RifStbControlWindow(QMainWindow):
         tk = QLabel("TIMER HITUNG MUNDUR (MANDIRI DI STB)")
         tk.setProperty("role", "kicker")
         th.addWidget(tk, 1)
+        self.timer_pill = QLabel("Standby")
+        self.timer_pill.setProperty("badge", "neutral")
+        th.addWidget(self.timer_pill)
         tcl.addLayout(th)
 
-        self.timer_state_lbl = QLabel("Tidak ada timer aktif. Timer tetap berjalan di STB walau laptop ditutup.")
-        self.timer_state_lbl.setProperty("role", "muted")
-        self.timer_state_lbl.setWordWrap(True)
-        tcl.addWidget(self.timer_state_lbl)
-
-        tr1 = QHBoxLayout()
-        tr1.addWidget(QLabel("Durasi (menit):"))
+        tdisp = QHBoxLayout()
+        self.timer_big_lbl = QLabel("30 MENIT")
+        self.timer_big_lbl.setProperty("role", "timerBig")
+        self.timer_big_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        tdisp.addWidget(self.timer_big_lbl, 1)
         self.timer_min_spin = QSpinBox()
         self.timer_min_spin.setRange(1, 720)
         self.timer_min_spin.setValue(30)
-        tr1.addWidget(self.timer_min_spin)
-        for m in (15, 30, 60, 120):
-            qb = _make_btn(f"{m}m", "secondary")
+        self.timer_min_spin.setSuffix(" mnt")
+        self.timer_min_spin.valueChanged.connect(self._on_timer_spin_changed)
+        tdisp.addWidget(self.timer_min_spin)
+        tcl.addLayout(tdisp)
+
+        tchips = QHBoxLayout()
+        tchips.setSpacing(6)
+        for m, lm in [(15, "15m"), (30, "30m"), (60, "1 jam"), (120, "2 jam"), (180, "3 jam")]:
+            qb = _make_btn(lm, "secondary")
             qb.clicked.connect(lambda _=False, mins=m: self.timer_min_spin.setValue(mins))
-            tr1.addWidget(qb)
-        tr1.addStretch(1)
-        tcl.addLayout(tr1)
+            tchips.addWidget(qb, 1)
+        tcl.addLayout(tchips)
 
         self.timer_action_keys = ["lock_sleep", "sleep", "shutdown"]
         self.timer_action_combo = QComboBox()
@@ -2487,18 +3270,22 @@ class RifStbControlWindow(QMainWindow):
         ])
         tcl.addWidget(self.timer_action_combo)
 
+        self.timer_state_lbl = QLabel("Tidak ada timer aktif. Timer tetap berjalan di STB walau PC dimatikan.")
+        self.timer_state_lbl.setProperty("role", "muted")
+        self.timer_state_lbl.setWordWrap(True)
+        tcl.addWidget(self.timer_state_lbl)
+
         tr2 = QHBoxLayout()
         b_st = _make_btn("Mulai Timer", "primary")
         b_st.clicked.connect(self._on_start_timer)
         b_ct = _make_btn("Batalkan Timer", "secondary")
         b_ct.clicked.connect(self._on_cancel_timer)
-        tr2.addWidget(b_st)
-        tr2.addWidget(b_ct)
-        tr2.addStretch(1)
+        tr2.addWidget(b_st, 1)
+        tr2.addWidget(b_ct, 1)
         tcl.addLayout(tr2)
         cols.addWidget(tc, 1)
 
-        # Right: Night Schedule
+        # Right: 24H Night Schedule
         sc_card = QFrame()
         sc_card.setProperty("card", "surface")
         scl = QVBoxLayout(sc_card)
@@ -2509,82 +3296,284 @@ class RifStbControlWindow(QMainWindow):
         sk = QLabel("JADWAL JAM MALAM OTOMATIS (PARENTAL)")
         sk.setProperty("role", "kicker")
         sh.addWidget(sk, 1)
+        self.sched_pill = QLabel("Nonaktif")
+        self.sched_pill.setProperty("badge", "neutral")
+        sh.addWidget(self.sched_pill)
         scl.addLayout(sh)
 
-        self.sched_state_lbl = QLabel("Otomatis kunci app & tidurkan TV setiap malam (mis. 22:00) dan buka pagi hari (06:00). Tahan reboot!")
-        self.sched_state_lbl.setProperty("role", "muted")
-        self.sched_state_lbl.setWordWrap(True)
-        scl.addWidget(self.sched_state_lbl)
+        self.sched_timeline = ScheduleTimelineBarWidget("22:00", "06:00", enabled=False)
+        scl.addWidget(self.sched_timeline)
 
-        sr1 = QHBoxLayout()
+        spres = QHBoxLayout()
+        spres.setSpacing(6)
+        for lbl_p, lt_p, ut_p in [
+            ("Anak 21:00–06:00", "21:00", "06:00"),
+            ("Malam 22:00–06:00", "22:00", "06:00"),
+            ("Dewasa 23:30–06:00", "23:30", "06:00"),
+        ]:
+            pb = _make_btn(lbl_p, "secondary")
+            pb.clicked.connect(lambda _=False, a=lt_p, b=ut_p: self._apply_sched_preset(a, b))
+            spres.addWidget(pb, 1)
+        scl.addLayout(spres)
+
+        sr_box = QFrame()
+        sr_box.setProperty("card", "subPanel")
+        sr1 = QHBoxLayout(sr_box)
+        sr1.setContentsMargins(10, 8, 10, 8)
+        sr1.setSpacing(10)
         self.sched_lock_edit = QLineEdit("22:00")
-        self.sched_lock_edit.setFixedWidth(74)
+        self.sched_lock_edit.setFixedWidth(78)
+        self.sched_lock_edit.textChanged.connect(lambda _: self._refresh_sched_timeline())
         self.sched_unlock_edit = QLineEdit("06:00")
-        self.sched_unlock_edit.setFixedWidth(74)
+        self.sched_unlock_edit.setFixedWidth(78)
+        self.sched_unlock_edit.textChanged.connect(lambda _: self._refresh_sched_timeline())
         sr1.addWidget(QLabel("Jam Kunci:"))
         sr1.addWidget(self.sched_lock_edit)
+        sr1.addSpacing(12)
         sr1.addWidget(QLabel("Jam Buka:"))
         sr1.addWidget(self.sched_unlock_edit)
         sr1.addStretch(1)
-        scl.addLayout(sr1)
+        scl.addWidget(sr_box)
+
+        self.sched_state_lbl = QLabel("Otomatis kunci app & tidurkan TV setiap malam dan buka kembali pagi hari (tahan reboot).")
+        self.sched_state_lbl.setProperty("role", "muted")
+        self.sched_state_lbl.setWordWrap(True)
+        scl.addWidget(self.sched_state_lbl)
 
         sr2 = QHBoxLayout()
         b_son = _make_btn("Aktifkan Jadwal", "emerald")
         b_son.clicked.connect(lambda: self._on_set_schedule(True))
         b_soff = _make_btn("Matikan Jadwal", "secondary")
         b_soff.clicked.connect(lambda: self._on_set_schedule(False))
-        sr2.addWidget(b_son)
-        sr2.addWidget(b_soff)
-        sr2.addStretch(1)
+        sr2.addWidget(b_son, 1)
+        sr2.addWidget(b_soff, 1)
         scl.addLayout(sr2)
         cols.addWidget(sc_card, 1)
 
         root.addLayout(cols)
+
+        # 3. SELECTIVE APP LOCK / WHITELIST CARD
+        selc = QFrame()
+        selc.setProperty("card", "surface")
+        sell = QVBoxLayout(selc)
+        sell.setContentsMargins(16, 13, 16, 13)
+        sell.setSpacing(8)
+        selh = QHBoxLayout()
+        selh.addWidget(IconBadge("apps", "teal", small=True))
+        sk2 = QLabel("CAKUPAN APLIKASI YANG DIKUNCI (SELECTIVE LOCK & WHITELIST)")
+        sk2.setProperty("role", "kicker")
+        selh.addWidget(sk2, 1)
+        b_pk = _make_btn("Pilih Aplikasi / Whitelist", "secondary")
+        b_pk.clicked.connect(self._open_selective_lock_dialog)
+        selh.addWidget(b_pk)
+        sell.addLayout(selh)
+        self.lock_scope_lbl = QLabel("Mode saat ini: Kunci semua aplikasi hiburan pihak ketiga (Magisk, Tailscale, Launcher, & Viewer Banner selalu dilindungi).")
+        self.lock_scope_lbl.setProperty("role", "muted")
+        self.lock_scope_lbl.setWordWrap(True)
+        sell.addWidget(self.lock_scope_lbl)
+        root.addWidget(selc)
+
         root.addStretch(1)
         sc.setWidget(host)
         return sc
+
+    def _set_lock_mode_ui(self, mode: str) -> None:
+        self._lock_mode_selected = mode
+        self.lock_mode_banner_btn.setProperty("active", mode == "banner")
+        self.lock_mode_sleep_btn.setProperty("active", mode == "sleep")
+        _repolish(self.lock_mode_banner_btn)
+        _repolish(self.lock_mode_sleep_btn)
+
+    def _on_timer_spin_changed(self, mins: int) -> None:
+        if mins >= 60 and mins % 60 == 0:
+            self.timer_big_lbl.setText(f"{mins // 60} JAM ({mins}m)")
+        else:
+            self.timer_big_lbl.setText(f"{mins} MENIT")
+
+    def _apply_sched_preset(self, lt: str, ut: str) -> None:
+        self.sched_lock_edit.setText(lt)
+        self.sched_unlock_edit.setText(ut)
+        self._refresh_sched_timeline()
+
+    def _refresh_sched_timeline(self) -> None:
+        if hasattr(self, "sched_timeline"):
+            self.sched_timeline.set_schedule(
+                self.sched_lock_edit.text().strip(),
+                self.sched_unlock_edit.text().strip(),
+                self._lock_state_cache.schedule_enabled,
+            )
+
+    def _sync_lock_hero_meta(self) -> None:
+        dev = self._active_device()
+        if not dev or not hasattr(self, "lock_due_meta_lbl"):
+            return
+        ev = evaluate_billing(dev)
+        parts = [f"STB Aktif: {dev.name} ({dev.preferred_ip() or '-'})", f"Tagihan: {ev.detail_text}"]
+        if dev.rental_price:
+            parts.append(f"Tarif: {format_rupiah(dev.rental_price)}")
+        self.lock_due_meta_lbl.setText("  •  ".join(parts))
+        if self._lock_use_selective and self._lock_selected_pkgs:
+            self.lock_scope_lbl.setText(f"Mode Selektif: Hanya {len(self._lock_selected_pkgs)} aplikasi terpilih yang akan dikunci.")
+        elif dev.lock_excluded_pkgs:
+            self.lock_scope_lbl.setText(f"Mode Semua Hiburan dengan Whitelist: {len(dev.lock_excluded_pkgs)} aplikasi dikecualikan agar tetap bisa dibuka.")
+        else:
+            self.lock_scope_lbl.setText("Mode saat ini: Kunci semua aplikasi hiburan pihak ketiga (Magisk, Tailscale, Launcher, & Viewer Banner selalu dilindungi).")
+
+    def _open_selective_lock_dialog(self) -> None:
+        if not self._require_connected():
+            return
+        dev = self._active_device()
+        if not self._installed_apps:
+            self._toast("Memuat daftar aplikasi STB dulu — klik lagi setelah selesai.")
+            self._load_installed_apps()
+            return
+        user_apps = [a for a in self._installed_apps if not a.is_system]
+        if not user_apps:
+            self._toast("Tidak ada aplikasi pihak ketiga yang terdeteksi di STB ini.")
+            return
+        d = QDialog(self)
+        d.setWindowTitle("Pilih Aplikasi untuk Dikunci / Whitelist")
+        d.resize(500, 480)
+        lay = QVBoxLayout(d)
+        inf = QLabel("Centang aplikasi yang BOLEH DIKUNCI. Aplikasi yang tidak dicentang otomatis masuk Whitelist (tetap bisa dibuka saat STB terkunci).")
+        inf.setWordWrap(True)
+        inf.setProperty("role", "muted")
+        lay.addWidget(inf)
+        sc = QScrollArea()
+        sc.setWidgetResizable(True)
+        inner = QWidget()
+        il = QVBoxLayout(inner)
+        excluded_set = set(dev.lock_excluded_pkgs if dev else [])
+        checks: list[tuple[QCheckBox, InstalledApp]] = []
+        for a in user_apps:
+            chk = QCheckBox(f"{a.name}  ({a.package})")
+            chk.setChecked(a.package not in excluded_set)
+            il.addWidget(chk)
+            checks.append((chk, a))
+        il.addStretch(1)
+        sc.setWidget(inner)
+        lay.addWidget(sc, 1)
+        br = QHBoxLayout()
+        br.addStretch(1)
+        bc = _make_btn("Batal", "secondary")
+        bc.clicked.connect(d.reject)
+        bo = _make_btn("Terapkan", "primary")
+
+        def on_apply() -> None:
+            checked = [a.package for c, a in checks if c.isChecked()]
+            unchecked = [a.package for c, a in checks if not c.isChecked()]
+            if dev:
+                dev.lock_excluded_pkgs = unchecked
+                self.fleet.save()
+            self._lock_selected_pkgs = set(checked)
+            self._lock_use_selective = len(unchecked) > 0
+            self._sync_lock_hero_meta()
+            self._toast(f"Cakupan kunci disimpan: {len(checked)} dikunci, {len(unchecked)} di-whitelist.")
+            d.accept()
+
+        bo.clicked.connect(on_apply)
+        br.addWidget(bc)
+        br.addWidget(bo)
+        lay.addLayout(br)
+        d.exec()
+
+    def _on_lock_primary_clicked(self) -> None:
+        use_banner = self._lock_mode_selected == "banner"
+        self._on_lock_stb(sleep_screen=(not use_banner), shutdown_after=False, billing_banner=use_banner)
 
     def _load_lock_state(self) -> None:
         serial = self._require_connected()
         if not serial:
             return
+        self._sync_lock_hero_meta()
         self.lock_loading.set_loading(True)
         threading.Thread(target=lambda: self.bridge.lock_state_loaded.emit(get_lock_state(serial)), daemon=True).start()
 
     def _render_lock_state(self, st: LockState) -> None:
+        self._lock_state_cache = st
         self.lock_loading.set_loading(False)
         dev = self._active_device()
-        if dev and dev.is_locked != st.is_locked:
+        if dev and (dev.is_locked != st.is_locked or dev.lock_mode != st.lock_mode):
             dev.is_locked = st.is_locked
+            dev.lock_mode = st.lock_mode
             self.fleet.save()
             self._render_fleet_list()
+            self._render_billing_page()
 
         if st.is_locked:
+            self.lock_hero_card.setProperty("card", "lockHeroLocked")
+            mode_txt = "BANNER JATUH TEMPO" if st.lock_mode == "banner" else "MODE SLEEP"
+            self.lock_hero_title.setText(f"STB TERKUNCI — {mode_txt}")
             self.lock_status_badge.setText(f"TERKUNCI ({st.disabled_count} app)")
             self.lock_status_badge.setProperty("badge", "offline")
-            self.lock_detail_lbl.setText(f"STB sedang dikunci ({st.disabled_count} app hiburan dibekukan). Alasan: {st.reason or '-'}")
+            self.lock_detail_lbl.setText(f"{st.disabled_count} aplikasi hiburan dibekukan • Alasan: {st.reason or '-'}")
         else:
+            self.lock_hero_card.setProperty("card", "lockHeroOpen")
+            self.lock_hero_title.setText("STB Normal — Semua Aplikasi Aktif")
             self.lock_status_badge.setText("Normal / Terbuka")
             self.lock_status_badge.setProperty("badge", "online")
-            self.lock_detail_lbl.setText("STB dalam kondisi normal (semua aplikasi dapat dibuka).")
+            self.lock_detail_lbl.setText("STB dalam kondisi normal (semua aplikasi hiburan dapat dibuka).")
+        _repolish(self.lock_hero_card)
         _repolish(self.lock_status_badge)
+        self._sync_lock_hero_meta()
 
+        self.timer_pill.setText("Aktif" if st.timer_active else "Standby")
+        self.timer_pill.setProperty("badge", "amber" if st.timer_active else "neutral")
+        _repolish(self.timer_pill)
         self.timer_state_lbl.setText(f"Timer aktif: {st.timer_desc}" if st.timer_active else "Tidak ada timer aktif.")
+
         self.sched_lock_edit.setText(st.schedule_lock_time)
         self.sched_unlock_edit.setText(st.schedule_unlock_time)
+        self.sched_pill.setText("Aktif" if st.schedule_enabled else "Nonaktif")
+        self.sched_pill.setProperty("badge", "online" if st.schedule_enabled else "neutral")
+        _repolish(self.sched_pill)
         if st.schedule_enabled:
             self.sched_state_lbl.setText(f"Jadwal AKTIF di STB: kunci tiap jam {st.schedule_lock_time}, buka tiap jam {st.schedule_unlock_time}.")
         else:
-            self.sched_state_lbl.setText("Jadwal jam malam belum aktif. Atur jam kunci & buka lalu klik 'Aktifkan Jadwal'.")
+            self.sched_state_lbl.setText("Jadwal jam malam belum aktif. Pilih preset atau atur jam lalu klik 'Aktifkan Jadwal'.")
+        self.sched_timeline.set_schedule(st.schedule_lock_time, st.schedule_unlock_time, st.schedule_enabled)
 
-    def _on_lock_stb(self, sleep_screen: bool = True, shutdown_after: bool = False) -> None:
+    def _on_lock_stb(self, sleep_screen: bool = True, shutdown_after: bool = False, billing_banner: bool = False) -> None:
         serial = self._require_connected()
         if not serial:
             return
-        reason = self.lock_reason_edit.text().strip() or "Dikunci oleh admin"
+        dev = self._active_device()
+        dev_name = dev.name if dev else serial
+        ev = evaluate_billing(dev) if dev else None
+        reason = self.lock_reason_edit.text().strip() or (
+            f"Jatuh tempo ({ev.due_date_str})" if (billing_banner and ev and ev.due_date_str != "—") else "Dikunci oleh admin"
+        )
+        mode_desc = (
+            "Layar TV tetap MENYALA menampilkan Banner Jatuh Tempo + kontak admin"
+            if billing_banner
+            else "Layar TV akan ditidurkan (Sleep)"
+        )
+        if QMessageBox.question(
+            self,
+            f"Konfirmasi Kunci — {dev_name}?",
+            f"Target STB : {dev_name} ({serial})\nMode Kunci : {mode_desc}\nAlasan     : {reason}\n\nPastikan nama STB benar. Tailscale & akses admin tetap aktif 100%.",
+        ) != QMessageBox.StandardButton.Yes:
+            return
+        sel_pkgs = list(self._lock_selected_pkgs) if (self._lock_use_selective and self._lock_selected_pkgs) else None
+        excl_pkgs = dev.lock_excluded_pkgs if dev else None
         self._run_bg(
-            lambda: lock_stb(serial, reason=reason, sleep_screen=sleep_screen, shutdown_after=shutdown_after),
-            "Mengunci aplikasi hiburan di STB...",
+            lambda: lock_stb(
+                serial,
+                reason=reason,
+                sleep_screen=sleep_screen,
+                shutdown_after=shutdown_after,
+                billing_banner=billing_banner,
+                banner_title=self.cfg.billing_banner_title,
+                banner_message=self.cfg.billing_banner_message,
+                customer_name=dev_name,
+                due_date_text=ev.due_date_str if ev else "",
+                amount_text=format_rupiah(dev.rental_price) if dev else "",
+                admin_name=self.cfg.billing_admin_name,
+                admin_contact=self.cfg.billing_admin_contact,
+                selected_packages=sel_pkgs,
+                excluded_packages=excl_pkgs,
+            ),
+            "Mengunci STB & menampilkan Banner TV..." if billing_banner else "Mengunci aplikasi hiburan di STB...",
             on_done=lambda ok, _: self._load_lock_state() if ok and not shutdown_after else None,
         )
 
@@ -2731,6 +3720,7 @@ class RifStbControlWindow(QMainWindow):
         for lbl, kind, cb in [
             ("Log Tailscale", "secondary", self._on_view_tailscale_log),
             ("Log Magisk", "secondary", self._on_view_magisk_log),
+            ("Logcat Error", "secondary", self._on_view_logcat_error),
             ("Pangkas Cache Semua App", "secondary", self._on_trim_caches),
             ("Reboot Recovery", "danger", self._on_reboot_recovery),
         ]:
@@ -2740,9 +3730,184 @@ class RifStbControlWindow(QMainWindow):
         mr.addStretch(1)
         sl.addLayout(mr)
         root.addWidget(sysc)
+
+        # Network, Private DNS AdGuard, HDMI Display/DPI & Boot App Card
+        netc = QFrame()
+        netc.setProperty("card", "surface")
+        nl = QVBoxLayout(netc)
+        nl.setContentsMargins(16, 14, 16, 14)
+        nl.setSpacing(10)
+        nh = QHBoxLayout()
+        nh.addWidget(IconBadge("vpn", "teal", small=True))
+        nk = QLabel("JARINGAN, PRIVATE DNS (BLOKIR IKLAN), LAYAR HDMI & BOOT APP")
+        nk.setProperty("role", "kicker")
+        nh.addWidget(nk, 1)
+        b_rn = _make_btn("Muat Info", "secondary")
+        b_rn.clicked.connect(self._load_network_and_display_info)
+        nh.addWidget(b_rn)
+        nl.addLayout(nh)
+
+        ncols = QHBoxLayout()
+        ncols.setSpacing(10)
+
+        # Panel 1: Wi-Fi / DNS / Ping
+        pw = QFrame()
+        pw.setProperty("card", "subPanel")
+        pwl = QVBoxLayout(pw)
+        pwl.setContentsMargins(12, 10, 12, 10)
+        pwl.setSpacing(8)
+        wk = QLabel("WI-FI, PRIVATE DNS & PING")
+        wk.setProperty("role", "kvKey")
+        self.net_wifi_lbl = QLabel("Wi-Fi: — • DNS: —")
+        self.net_wifi_lbl.setProperty("role", "kvVal")
+        self.net_wifi_lbl.setWordWrap(True)
+        pwl.addWidget(wk)
+        pwl.addWidget(self.net_wifi_lbl)
+        drow = QHBoxLayout()
+        for ld, md, hd in [
+            ("AdGuard DNS", "hostname", "dns.adguard-dns.com"),
+            ("Cloudflare", "hostname", "1dot1dot1dot1.cloudflare-dns.com"),
+            ("DNS Off", "off", ""),
+        ]:
+            bd = _make_btn(ld, "secondary")
+            bd.clicked.connect(lambda _=False, m=md, h=hd: self._on_set_private_dns(m, h))
+            drow.addWidget(bd)
+        pwl.addLayout(drow)
+        b_pg = _make_btn("Tes Ping Internet STB (1.1.1.1)", "primary")
+        b_pg.clicked.connect(self._on_run_ping_test)
+        pwl.addWidget(b_pg)
+        ncols.addWidget(pw, 1)
+
+        # Panel 2: HDMI & DPI
+        pd = QFrame()
+        pd.setProperty("card", "subPanel")
+        pdl = QVBoxLayout(pd)
+        pdl.setContentsMargins(12, 10, 12, 10)
+        pdl.setSpacing(8)
+        dk = QLabel("LAYAR HDMI & SKALA DPI")
+        dk.setProperty("role", "kvKey")
+        self.net_disp_lbl = QLabel("Resolusi: — • DPI: —")
+        self.net_disp_lbl.setProperty("role", "kvVal")
+        self.net_disp_lbl.setWordWrap(True)
+        pdl.addWidget(dk)
+        pdl.addWidget(self.net_disp_lbl)
+        rrow = QHBoxLayout()
+        for lr, sz in [("1080p", "1920x1080"), ("720p", "1280x720"), ("Reset Res", "reset")]:
+            br = _make_btn(lr, "secondary")
+            br.clicked.connect(lambda _=False, s=sz: self._on_set_display_size(s))
+            rrow.addWidget(br)
+        pdl.addLayout(rrow)
+        dprow = QHBoxLayout()
+        for ldp, dv in [("DPI 240", "240"), ("DPI 320", "320"), ("Reset DPI", "reset")]:
+            bdp = _make_btn(ldp, "secondary")
+            bdp.clicked.connect(lambda _=False, v=dv: self._on_set_display_dpi(v))
+            dprow.addWidget(bdp)
+        pdl.addLayout(dprow)
+        ncols.addWidget(pd, 1)
+
+        # Panel 3: Boot App
+        pb = QFrame()
+        pb.setProperty("card", "subPanel")
+        pbl = QVBoxLayout(pb)
+        pbl.setContentsMargins(12, 10, 12, 10)
+        pbl.setSpacing(8)
+        bk = QLabel("AUTO-START APP SAAT BOOT")
+        bk.setProperty("role", "kvKey")
+        self.net_boot_lbl = QLabel("Belum diatur (masuk Launcher biasa)")
+        self.net_boot_lbl.setProperty("role", "kvVal")
+        self.net_boot_lbl.setWordWrap(True)
+        pbl.addWidget(bk)
+        pbl.addWidget(self.net_boot_lbl)
+        brow = QHBoxLayout()
+        b_ga = _make_btn("Pilih dari App", "emerald")
+        b_ga.clicked.connect(lambda: self._switch_page("apps"))
+        b_cb = _make_btn("Matikan", "secondary")
+        b_cb.clicked.connect(self._on_clear_boot_app)
+        brow.addWidget(b_ga)
+        brow.addWidget(b_cb)
+        pbl.addLayout(brow)
+        ncols.addWidget(pb, 1)
+
+        nl.addLayout(ncols)
+        root.addWidget(netc)
+
         root.addStretch(1)
         sc.setWidget(host)
         return sc
+
+    def _load_network_and_display_info(self) -> None:
+        serial = self._require_connected()
+        if not serial:
+            return
+        threading.Thread(
+            target=lambda: self.bridge.net_disp_loaded.emit(
+                get_stb_network_info(serial), get_display_info(serial), get_boot_app(serial)
+            ),
+            daemon=True,
+        ).start()
+
+    def _render_network_and_display_info(self, ni: StbNetworkInfo, di: StbDisplayInfo, boot_pkg: str) -> None:
+        self._boot_app_pkg = boot_pkg
+        if not hasattr(self, "net_wifi_lbl"):
+            return
+        dns_txt = ni.private_dns_host if ni.private_dns_mode == "hostname" else (ni.private_dns_mode or "off")
+        spd = f" ({ni.wifi_speed_mbps} Mbps)" if ni.wifi_speed_mbps else ""
+        self.net_wifi_lbl.setText(f"{ni.wifi_ssid} • {ni.wifi_quality}{spd}\nPrivate DNS: {dns_txt}")
+        sz = di.override_size or di.physical_size
+        dp = di.override_density or di.physical_density
+        self.net_disp_lbl.setText(f"Resolusi: {sz}\nSkala DPI: {dp}")
+        self.net_boot_lbl.setText(f"Aktif: {boot_pkg}" if boot_pkg else "Belum diatur (masuk Launcher biasa)")
+
+    def _on_set_private_dns(self, mode: str, host: str) -> None:
+        serial = self._require_connected()
+        if serial:
+            self._run_bg(
+                lambda: set_stb_private_dns(serial, mode, host),
+                "Mengatur Private DNS STB...",
+                on_done=lambda ok, _: self._load_network_and_display_info() if ok else None,
+            )
+
+    def _on_run_ping_test(self) -> None:
+        serial = self._require_connected()
+        if serial:
+            self._run_bg(lambda: run_stb_ping_test(serial, "1.1.1.1", 4), "Menjalankan Ping Test dari STB...")
+
+    def _on_set_display_size(self, sz: str) -> None:
+        serial = self._require_connected()
+        if serial:
+            self._run_bg(
+                lambda: set_display_size(serial, sz),
+                f"Mengubah resolusi layar STB ({sz})...",
+                on_done=lambda ok, _: self._load_network_and_display_info() if ok else None,
+            )
+
+    def _on_set_display_dpi(self, dpi: str) -> None:
+        serial = self._require_connected()
+        if serial:
+            self._run_bg(
+                lambda: set_display_density(serial, dpi),
+                f"Mengubah skala DPI STB ({dpi})...",
+                on_done=lambda ok, _: self._load_network_and_display_info() if ok else None,
+            )
+
+    def _on_clear_boot_app(self) -> None:
+        serial = self._require_connected()
+        if serial:
+            self._run_bg(
+                lambda: set_boot_app(serial, ""),
+                "Menonaktifkan Auto-Start Boot App...",
+                on_done=lambda ok, _: self._load_network_and_display_info() if ok else None,
+            )
+
+    def _on_view_logcat_error(self) -> None:
+        serial = self._require_connected()
+        if not serial:
+            return
+        self._toast("Mengambil log error terbaru (Logcat) dari STB...")
+        threading.Thread(
+            target=lambda: self.bridge.show_text.emit("Diagnostic Logcat Error (STB)", get_recent_logcat(serial, 150, "E")),
+            daemon=True,
+        ).start()
 
     # ------------------------------------------------------------------
     # PAGE 7: SETTINGS
@@ -2841,6 +4006,50 @@ class RifStbControlWindow(QMainWindow):
         f2.addRow(self.root_chk)
         root.addWidget(c2)
 
+        # Billing & TV Banner Defaults Card
+        c_bill = QFrame()
+        c_bill.setProperty("card", "surface")
+        fb = QFormLayout(c_bill)
+        fb.setContentsMargins(16, 14, 16, 14)
+        fb.setSpacing(10)
+        kb = QLabel("IDENTITAS TAGIHAN & TEMPLATE BANNER JATUH TEMPO TV")
+        kb.setProperty("role", "kicker")
+        fb.addRow(kb)
+        self.bill_admin_edit = QLineEdit()
+        self.bill_admin_edit.textChanged.connect(self._on_settings_changed)
+        self.bill_contact_edit = QLineEdit()
+        self.bill_contact_edit.setPlaceholderText("No. WA / Info Rekening / QRIS")
+        self.bill_contact_edit.textChanged.connect(self._on_settings_changed)
+        self.bill_title_edit = QLineEdit()
+        self.bill_title_edit.textChanged.connect(self._on_settings_changed)
+        self.bill_msg_edit = QLineEdit()
+        self.bill_msg_edit.textChanged.connect(self._on_settings_changed)
+        fb.addRow("Nama Admin / Usaha:", self.bill_admin_edit)
+        fb.addRow("Kontak WA & Pembayaran:", self.bill_contact_edit)
+        fb.addRow("Judul Banner TV:", self.bill_title_edit)
+        fb.addRow("Pesan Tagihan TV:", self.bill_msg_edit)
+        root.addWidget(c_bill)
+
+        # App Updates Card
+        c_upd = QFrame()
+        c_upd.setProperty("card", "surface")
+        lu = QVBoxLayout(c_upd)
+        lu.setContentsMargins(16, 14, 16, 14)
+        lu.setSpacing(8)
+        ku = QLabel("PEMBARUAN RIF STB CONTROL")
+        ku.setProperty("role", "kicker")
+        lu.addWidget(ku)
+        self.chk_upd_chk = QCheckBox("Cek versi baru otomatis saat aplikasi dibuka (1x ringan ke GitHub Releases)")
+        self.chk_upd_chk.toggled.connect(self._on_settings_changed)
+        lu.addWidget(self.chk_upd_chk)
+        urow = QHBoxLayout()
+        b_cu = _make_btn(f"Cek Update Sekarang (Terpasang v{__version__})", "primary")
+        b_cu.clicked.connect(lambda: self._check_for_updates(manual=True))
+        urow.addWidget(b_cu)
+        urow.addStretch(1)
+        lu.addLayout(urow)
+        root.addWidget(c_upd)
+
         # Backup & Restore JSON Card
         c_bk = QFrame()
         c_bk.setProperty("card", "surface")
@@ -2912,10 +4121,38 @@ class RifStbControlWindow(QMainWindow):
             self.fs_chk.setChecked(self.cfg.scrcpy_fullscreen)
             self.awake_chk.setChecked(self.cfg.scrcpy_stay_awake)
             self.root_chk.setChecked(self.cfg.terminal_root)
+            self.bill_admin_edit.setText(self.cfg.billing_admin_name)
+            self.bill_contact_edit.setText(self.cfg.billing_admin_contact)
+            self.bill_title_edit.setText(self.cfg.billing_banner_title)
+            self.bill_msg_edit.setText(self.cfg.billing_banner_message)
+            self.chk_upd_chk.setChecked(self.cfg.check_updates_on_start)
             self._sync_scrcpy_custom_rows()
             self._update_mode_labels()
         finally:
             self._loading_cfg = False
+
+    def _check_for_updates(self, manual: bool = False) -> None:
+        if manual:
+            self._toast("Memeriksa versi terbaru di GitHub...")
+        threading.Thread(
+            target=lambda: self.bridge.update_checked.emit(check_app_update(__version__), manual),
+            daemon=True,
+        ).start()
+
+    def _on_update_checked(self, res: UpdateCheckResult, manual: bool) -> None:
+        if res.has_update:
+            self._latest_update_url = res.release_url
+            self.update_banner_lbl.setText(
+                f"Versi baru RIF STB Control v{res.latest_version} tersedia! (Terpasang: v{__version__})"
+            )
+            self.update_banner.show()
+            if manual:
+                self._toast(f"Update tersedia: v{res.latest_version}!")
+        elif manual:
+            if res.checked:
+                self._toast(f"RIF STB Control v{__version__} sudah versi terbaru!")
+            else:
+                self._toast("Gagal mengecek update (cek koneksi internet).")
 
     def _sync_scrcpy_custom_rows(self) -> None:
         is_custom = self.cfg.scrcpy_preset == "custom"
@@ -2939,6 +4176,11 @@ class RifStbControlWindow(QMainWindow):
         self.cfg.scrcpy_fullscreen = self.fs_chk.isChecked()
         self.cfg.scrcpy_stay_awake = self.awake_chk.isChecked()
         self.cfg.terminal_root = self.root_chk.isChecked()
+        self.cfg.billing_admin_name = self.bill_admin_edit.text().strip() or "Admin Layanan STB"
+        self.cfg.billing_admin_contact = self.bill_contact_edit.text().strip()
+        self.cfg.billing_banner_title = self.bill_title_edit.text().strip() or "LAYANAN STB DITANGGUHKAN"
+        self.cfg.billing_banner_message = self.bill_msg_edit.text().strip() or self.cfg.billing_banner_message
+        self.cfg.check_updates_on_start = self.chk_upd_chk.isChecked()
         self.cfg.save()
         self._sync_scrcpy_custom_rows()
         self._update_mode_labels()

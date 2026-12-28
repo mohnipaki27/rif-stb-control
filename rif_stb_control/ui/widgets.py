@@ -463,3 +463,107 @@ class ModernLoadingBanner(Gtk.Box):
         if subtitle is not None:
             self._sub_lbl.set_label(subtitle)
         self.set_visible(active)
+
+
+class ScheduleTimelineBar(Gtk.DrawingArea):
+    """24-hour Cairo visual curfew timeline showing active daytime vs locked night hours."""
+
+    def __init__(self, lock_time: str = "22:00", unlock_time: str = "06:00", enabled: bool = False) -> None:
+        super().__init__()
+        self._lock_min = self._to_minutes(lock_time, 22 * 60)
+        self._unlock_min = self._to_minutes(unlock_time, 6 * 60)
+        self._enabled = enabled
+        self.set_content_height(46)
+        self.set_hexpand(True)
+        self.set_draw_func(self._on_draw)
+
+    @staticmethod
+    def _to_minutes(hhmm: str, fallback: int) -> int:
+        try:
+            parts = (hhmm or "").strip().split(":")
+            if len(parts) == 2:
+                h, m = int(parts[0]), int(parts[1])
+                if 0 <= h <= 23 and 0 <= m <= 59:
+                    return h * 60 + m
+        except ValueError:
+            pass
+        return fallback
+
+    def set_schedule(self, lock_time: str, unlock_time: str, enabled: bool) -> None:
+        self._lock_min = self._to_minutes(lock_time, self._lock_min)
+        self._unlock_min = self._to_minutes(unlock_time, self._unlock_min)
+        self._enabled = enabled
+        self.queue_draw()
+
+    @staticmethod
+    def _round_rect(cr: cairo.Context, x: float, y: float, w: float, h: float, r: float) -> None:
+        if w <= 0 or h <= 0:
+            return
+        r = min(r, w / 2.0, h / 2.0)
+        cr.new_sub_path()
+        cr.arc(x + w - r, y + r, r, -math.pi / 2, 0)
+        cr.arc(x + w - r, y + h - r, r, 0, math.pi / 2)
+        cr.arc(x + r, y + h - r, r, math.pi / 2, math.pi)
+        cr.arc(x + r, y + r, r, math.pi, 3 * math.pi / 2)
+        cr.close_path()
+
+    def _on_draw(self, _area: Gtk.DrawingArea, cr: cairo.Context, w: int, h: int) -> None:
+        if w < 60:
+            return
+        pad_x = 6.0
+        bar_w = w - pad_x * 2
+        bar_y = 6.0
+        bar_h = 16.0
+
+        # Base active daytime bar
+        self._round_rect(cr, pad_x, bar_y, bar_w, bar_h, 8.0)
+        cr.save()
+        cr.clip()
+
+        if self._enabled:
+            grad_day = cairo.LinearGradient(pad_x, 0, pad_x + bar_w, 0)
+            grad_day.add_color_stop_rgba(0.0, 0.06, 0.72, 0.51, 0.30)
+            grad_day.add_color_stop_rgba(0.5, 0.22, 0.74, 0.97, 0.34)
+            grad_day.add_color_stop_rgba(1.0, 0.06, 0.72, 0.51, 0.30)
+            cr.set_source(grad_day)
+        else:
+            cr.set_source_rgba(0.39, 0.45, 0.55, 0.22)
+        cr.paint()
+
+        # Locked curfew segment(s)
+        total = 1440.0
+        x_lock = pad_x + (self._lock_min / total) * bar_w
+        x_unlock = pad_x + (self._unlock_min / total) * bar_w
+
+        if self._enabled:
+            cr.set_source_rgba(0.95, 0.25, 0.37, 0.82)
+        else:
+            cr.set_source_rgba(0.95, 0.25, 0.37, 0.38)
+
+        if self._lock_min < self._unlock_min:
+            cr.rectangle(x_lock, bar_y, max(2.0, x_unlock - x_lock), bar_h)
+            cr.fill()
+        elif self._lock_min > self._unlock_min:
+            cr.rectangle(x_lock, bar_y, max(2.0, pad_x + bar_w - x_lock), bar_h)
+            cr.rectangle(pad_x, bar_y, max(2.0, x_unlock - pad_x), bar_h)
+            cr.fill()
+
+        cr.restore()
+
+        # Crisp border
+        self._round_rect(cr, pad_x, bar_y, bar_w, bar_h, 8.0)
+        cr.set_source_rgba(0.58, 0.64, 0.74, 0.26)
+        cr.set_line_width(1.0)
+        cr.stroke()
+
+        # Hour labels (00, 06, 12, 18, 24)
+        cr.select_font_face("Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
+        cr.set_font_size(9.5)
+        cr.set_source_rgba(0.58, 0.64, 0.74, 0.85)
+        for hr in (0, 6, 12, 18, 24):
+            tx = pad_x + (hr / 24.0) * bar_w
+            lbl = f"{hr:02d}:00"
+            ext = cr.text_extents(lbl)
+            draw_x = max(pad_x, min(w - pad_x - ext.width, tx - ext.width / 2.0))
+            cr.move_to(draw_x, bar_y + bar_h + 15.0)
+            cr.show_text(lbl)

@@ -51,20 +51,33 @@ from ..core.adb_engine import (
     uninstall_app,
 )
 from ..core.app_icons import app_monogram_info, fetch_app_icon, get_cached_app_icon
+from ..core.billing import (
+    evaluate_billing,
+    format_date_id,
+    format_rupiah,
+    mark_device_paid,
+    parse_iso_date,
+    summarize_fleet_billing,
+)
 from ..core.config import AppConfig, FleetStore, StbDevice
 from ..core.fleet import (
     TailscaleAccountInfo,
+    batch_billing_lock,
     batch_install_apk,
+    batch_install_apk_bundle,
     batch_run_action,
+    batch_send_tv_banner,
     get_tailscale_account_info,
     probe_fleet_parallel,
 )
 from ..core.locker import (
     LockState,
     cancel_countdown_timer,
+    dismiss_tv_banner,
     get_lock_state,
     lock_stb,
     set_night_schedule,
+    show_tv_banner,
     shutdown_stb,
     start_countdown_timer,
     unlock_stb,
@@ -75,6 +88,23 @@ from ..core.provisioner import (
     inspect_stb_for_provisioning,
     provision_tailscale_on_stb,
     remove_tailscale_from_stb,
+)
+from ..core.stb_tools import (
+    StbDisplayInfo,
+    StbNetworkInfo,
+    UpdateCheckResult,
+    backup_app_data,
+    check_app_update,
+    get_boot_app,
+    get_display_info,
+    get_recent_logcat,
+    get_stb_network_info,
+    restore_app_data,
+    run_stb_ping_test,
+    set_boot_app,
+    set_display_density,
+    set_display_size,
+    set_stb_private_dns,
 )
 from .dialogs import (
     BatchOperationWindow,
@@ -88,6 +118,7 @@ from .widgets import (
     LiveActivityBars,
     ModernLoadingBanner,
     ModernLoadingBar,
+    ScheduleTimelineBar,
     StudioGauge,
 )
 
@@ -127,8 +158,22 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         self._ctrl_nav_dots: dict[str, Gtk.Label] = {}
         self._dash_ctrl_widgets: list[Gtk.Widget] = []
         self._switcher_meta: dict[str, tuple[str, str, str, str]] = {}
+        self._billing_filter: str = "all"
+        self._billing_filter_btns: dict[str, Gtk.Button] = {}
+        self._lock_mode_selected: str = "banner"  # "banner" | "sleep"
+        self._lock_state_cache: LockState = LockState()
+        self._lock_selected_pkgs: set[str] = set()
+        self._lock_use_selective: bool = False
+        self._current_page_key: str = "dashboard"
+        self._latest_update_url: str = ""
+        self._boot_app_pkg: str = ""
 
         self.connect("close-request", self._on_close_request)
+
+        # Keyboard shortcut controller for Remote TV page (arrows, Enter, Backspace, +/-)
+        key_ctrl = Gtk.EventControllerKey()
+        key_ctrl.connect("key-pressed", self._on_window_key_pressed)
+        self.add_controller(key_ctrl)
 
         # Ensure active device is valid if fleet is non-empty
         if self.fleet.devices and not self.fleet.get(self.cfg.active_device_id):
@@ -139,6 +184,7 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         self._apply_config_to_widgets()
         self._refresh_device_switcher()
         self._render_fleet_list()
+        self._render_billing_page()
 
         self._log(
             f"{__app_name__} v{__version__} ({__developer__}) siap — "
@@ -154,6 +200,8 @@ class RifStbControlWindow(Adw.ApplicationWindow):
 
         self._schedule_auto_refresh()
         self._refresh_tailscale_account()
+        if self.cfg.check_updates_on_start:
+            self._check_for_updates(manual=False)
 
     def _on_close_request(self, *_) -> bool:
         if self._refresh_source_id is not None:
@@ -202,6 +250,31 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         body = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
         body.append(self._build_sidebar())
 
+        content_col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        content_col.set_hexpand(True)
+        content_col.set_vexpand(True)
+
+        # Optional In-App Update Banner (only shown if newer GitHub Release exists)
+        self.update_banner = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        self.update_banner.add_css_class("update-banner")
+        self.update_banner.set_margin_top(10)
+        self.update_banner.set_margin_start(22)
+        self.update_banner.set_margin_end(22)
+        self.update_banner.set_visible(False)
+        self.update_banner.append(self._make_icon_badge("software-update-available-symbolic", "ico-sky", small=True))
+        self.update_banner_lbl = Gtk.Label(label="", xalign=0, wrap=True)
+        self.update_banner_lbl.add_css_class("card-title")
+        self.update_banner_lbl.set_hexpand(True)
+        self.update_banner.append(self.update_banner_lbl)
+        b_upd_open = self._make_btn("Unduh Update", "web-browser-symbolic", primary=True)
+        b_upd_open.connect("clicked", lambda *_: self._latest_update_url and webbrowser.open(self._latest_update_url))
+        self.update_banner.append(b_upd_open)
+        b_upd_close = Gtk.Button(icon_name="window-close-symbolic")
+        b_upd_close.add_css_class("flat")
+        b_upd_close.connect("clicked", lambda *_: self.update_banner.set_visible(False))
+        self.update_banner.append(b_upd_close)
+        content_col.append(self.update_banner)
+
         self.page_stack = Gtk.Stack()
         self.page_stack.set_hexpand(True)
         self.page_stack.set_vexpand(True)
@@ -209,6 +282,7 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         self.page_stack.set_transition_duration(210)
 
         self.page_stack.add_named(self._build_fleet_page(), "fleet")
+        self.page_stack.add_named(self._build_billing_page(), "billing")
         self.page_stack.add_named(self._build_provision_page(), "provision")
         self.page_stack.add_named(self._build_dashboard_page(), "dashboard")
         self.page_stack.add_named(self._build_apps_page(), "apps")
@@ -218,7 +292,8 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         self.page_stack.add_named(self._build_files_system_page(), "files")
         self.page_stack.add_named(self._build_settings_page(), "settings")
 
-        body.append(self.page_stack)
+        content_col.append(self.page_stack)
+        body.append(content_col)
         toolbar_view.set_content(body)
         self.toast_overlay.set_child(toolbar_view)
         self.set_content(self.toast_overlay)
@@ -275,15 +350,19 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         sw_box.append(self.device_switcher)
         rail.append(sw_box)
 
-        # Section 1: Armada STB (Multi-STB & Provisioning)
-        s0 = Gtk.Label(label="ARMADA STB", xalign=0)
+        # Section 1: Armada & Tagihan STB
+        s0 = Gtk.Label(label="ARMADA & TAGIHAN", xalign=0)
         s0.add_css_class("sidebar-section-label")
         rail.append(s0)
-        for key, label, icon_name in [
-            ("fleet", "Daftar STB (Multi-STB)", "network-workgroup-symbolic"),
-            ("provision", "Setup STB Baru (1-Klik)", "network-vpn-symbolic"),
-        ]:
-            rail.append(self._make_nav_button(key, label, icon_name))
+        rail.append(self._make_nav_button("fleet", "Daftar STB (Multi-STB)", "network-workgroup-symbolic"))
+        billing_btn = self._make_nav_button("billing", "Tagihan & Sewa STB", "x-office-calendar-symbolic")
+        self.sidebar_billing_badge = Gtk.Label(label="0")
+        self.sidebar_billing_badge.add_css_class("nav-badge-danger")
+        self.sidebar_billing_badge.set_valign(Gtk.Align.CENTER)
+        self.sidebar_billing_badge.set_visible(False)
+        billing_btn.get_child().append(self.sidebar_billing_badge)
+        rail.append(billing_btn)
+        rail.append(self._make_nav_button("provision", "Setup STB Baru (1-Klik)", "network-vpn-symbolic"))
 
         # Section 2: Kontrol STB Aktif + Live Siap/Offline Pill
         s1_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
@@ -307,9 +386,9 @@ class RifStbControlWindow(Adw.ApplicationWindow):
             ("dashboard", "Dashboard", "view-grid-symbolic"),
             ("apps", "Aplikasi Terinstall", "application-x-executable-symbolic"),
             ("apk", "Install / Update APK", "package-x-generic-symbolic"),
-            ("remote", "Remote TV", "input-gaming-symbolic"),
+            ("remote", "Remote & Pesan TV", "input-gaming-symbolic"),
             ("lock", "Kunci & Jadwal", "changes-prevent-symbolic"),
-            ("files", "File & Sistem", "folder-symbolic"),
+            ("files", "File, Jaringan & Sistem", "folder-symbolic"),
         ]:
             rail.append(self._make_nav_button(key, label, icon_name, track_status=True))
 
@@ -514,15 +593,17 @@ class RifStbControlWindow(Adw.ApplicationWindow):
     def _switch_page(self, page_key: str) -> None:
         titles = {
             "fleet": "Daftar Armada STB",
+            "billing": "Tagihan & Sewa STB",
             "provision": "Setup STB Baru (1-Klik Tailscale)",
             "dashboard": "Dashboard",
             "apps": "Aplikasi Terinstall",
             "apk": "Install & Update APK",
-            "remote": "Remote TV",
+            "remote": "Remote TV & Pesan Layar",
             "lock": "Kunci STB & Jadwal (Sewa / Parental)",
-            "files": "File & Sistem",
+            "files": "File, Jaringan & Sistem STB",
             "settings": "Pengaturan",
         }
+        self._current_page_key = page_key
         self.page_stack.set_visible_child_name(page_key)
         self.header_title_lbl.set_label(titles.get(page_key, __app_name__))
         for k, btn in self._nav_buttons.items():
@@ -530,10 +611,16 @@ class RifStbControlWindow(Adw.ApplicationWindow):
                 btn.add_css_class("nav-btn-active")
             else:
                 btn.remove_css_class("nav-btn-active")
-        if page_key == "apps" and not self._installed_apps and self.status.connected:
+        if page_key == "billing":
+            self._render_billing_page()
+        elif page_key == "apps" and not self._installed_apps and self.status.connected:
             self._load_installed_apps()
-        elif page_key == "lock" and self.status.connected:
-            self._load_lock_state()
+        elif page_key == "lock":
+            self._sync_lock_hero_meta()
+            if self.status.connected:
+                self._load_lock_state()
+        elif page_key == "files" and self.status.connected:
+            self._load_network_and_display_info()
 
     def _make_switcher_factory(self, is_popup: bool) -> Gtk.SignalListItemFactory:
         factory = Gtk.SignalListItemFactory()
@@ -764,7 +851,8 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         self.batch_bar.append(self.batch_sel_lbl)
 
         for lbl, ico, cb, style in [
-            ("Batch Install APK", "package-x-generic-symbolic", self._on_batch_apk, "emerald"),
+            ("Batch APK (Multi)", "package-x-generic-symbolic", self._on_batch_apk, "emerald"),
+            ("Batch Pesan TV", "mail-send-symbolic", self._on_batch_tv_banner, "primary"),
             ("Batch Kunci", "changes-prevent-symbolic", self._on_batch_lock, "danger"),
             ("Batch Buka Kunci", "changes-allow-symbolic", lambda *_: self._run_batch_action("unlock", "Batch Buka Kunci STB"), "secondary"),
             ("Batch RAM", "edit-clear-all-symbolic", lambda *_: self._run_batch_action("clear_ram", "Batch Bersihkan RAM"), "secondary"),
@@ -773,6 +861,7 @@ class RifStbControlWindow(Adw.ApplicationWindow):
             b = self._make_btn(
                 lbl,
                 ico,
+                primary=(style == "primary"),
                 emerald=(style == "emerald"),
                 danger=(style == "danger"),
             )
@@ -1061,6 +1150,7 @@ class RifStbControlWindow(Adw.ApplicationWindow):
             self.fleet.upsert(dev)
             self._refresh_device_switcher()
             self._render_fleet_list()
+            self._render_billing_page()
             if self._active_device() and self._active_device().id == dev.id:
                 self.hero_title.set_label(dev.name)
             self._toast(f"Nama STB diubah menjadi '{new_name}'.")
@@ -1080,6 +1170,7 @@ class RifStbControlWindow(Adw.ApplicationWindow):
                 self.cfg.save()
             self._refresh_device_switcher()
             self._render_fleet_list()
+            self._render_billing_page()
             self._toast(f"Perangkat '{saved.name}' disimpan.")
 
         DeviceEditorDialog(self, dev, on_saved).present()
@@ -1124,6 +1215,7 @@ class RifStbControlWindow(Adw.ApplicationWindow):
                 self.cfg.save()
             self._refresh_device_switcher()
             self._render_fleet_list()
+            self._render_billing_page()
             self._toast(f"{len(devs)} STB diimpor dari Tailscale.")
 
         TailscaleImportDialog(self, self._existing_ips(), on_imp).present()
@@ -1137,6 +1229,7 @@ class RifStbControlWindow(Adw.ApplicationWindow):
                 self.cfg.save()
             self._refresh_device_switcher()
             self._render_fleet_list()
+            self._render_billing_page()
             self._toast(f"{len(devs)} STB lokal ditambahkan.")
 
         LanScanDialog(self, self._existing_ips(), on_import=on_imp).present()
@@ -1188,7 +1281,7 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         devs = self._selected_fleet_devices()
         if not devs:
             return
-        dialog = Gtk.FileDialog(title=f"Pilih File APK untuk Batch Install ke {len(devs)} STB")
+        dialog = Gtk.FileDialog(title=f"Pilih 1 atau Banyak File APK untuk Batch Install ke {len(devs)} STB")
         filt = Gtk.FileFilter()
         filt.set_name("Android Package (*.apk)")
         filt.add_pattern("*.apk")
@@ -1198,27 +1291,80 @@ class RifStbControlWindow(Adw.ApplicationWindow):
 
         def on_sel(dlg: Gtk.FileDialog, res: Gio.AsyncResult) -> None:
             try:
-                f = dlg.open_finish(res)
+                files = dlg.open_multiple_finish(res)
             except Exception:
                 return
-            if not f or not f.get_path():
+            paths = [files.get_item(i).get_path() for i in range(files.get_n_items()) if files.get_item(i) and files.get_item(i).get_path()]
+            if not paths:
                 return
-            apk_path = f.get_path()
-            win = BatchOperationWindow(self, f"Batch Install APK ({Path(apk_path).name})", devs)
+            title_s = (
+                f"Batch Install APK ({Path(paths[0]).name})"
+                if len(paths) == 1
+                else f"Batch Install Bundel ({len(paths)} APK → {len(devs)} STB)"
+            )
+            win = BatchOperationWindow(self, title_s, devs)
             win.present()
 
             def worker() -> None:
-                ok_c, fail_c = batch_install_apk(
-                    devs,
-                    apk_path,
-                    lambda d, stage, ok, msg: GLib.idle_add(win.update_device, d.id, msg or stage, ok),
-                )
+                if len(paths) == 1:
+                    ok_c, fail_c = batch_install_apk(
+                        devs,
+                        paths[0],
+                        lambda d, stage, ok, msg: GLib.idle_add(win.update_device, d.id, msg or stage, ok),
+                    )
+                else:
+                    ok_c, fail_c = batch_install_apk_bundle(
+                        devs,
+                        paths,
+                        lambda d, stage, ok, msg: GLib.idle_add(win.update_device, d.id, msg or stage, ok),
+                    )
                 GLib.idle_add(win.mark_finished, ok_c, fail_c)
-                GLib.idle_add(self._log, f"Batch Install {Path(apk_path).name}: {ok_c} berhasil, {fail_c} gagal.")
+                GLib.idle_add(self._log, f"{title_s}: {ok_c} berhasil, {fail_c} gagal.")
 
             threading.Thread(target=worker, daemon=True).start()
 
-        dialog.open(self, None, on_sel)
+        dialog.open_multiple(self, None, on_sel)
+
+    def _on_batch_tv_banner(self, *_) -> None:
+        devs = self._selected_fleet_devices()
+        if not devs:
+            return
+        names_preview = ", ".join(d.name for d in devs[:5]) + (f" (+{len(devs) - 5} lagi)" if len(devs) > 5 else "")
+        dlg = Adw.AlertDialog(
+            heading=f"Kirim Pengumuman ke {len(devs)} Layar TV",
+            body=f"Target: {names_preview}\n\nPesan akan tampil sebagai banner modern di layar TV tanpa mengunci aplikasi.",
+        )
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        e_title = Gtk.Entry()
+        e_title.set_placeholder_text("Judul pengumuman (mis. Info Maintenance STB)")
+        e_title.set_text("Pemberitahuan Admin STB")
+        e_msg = Gtk.Entry()
+        e_msg.set_placeholder_text("Isi pesan yang tampil di TV klien...")
+        box.append(e_title)
+        box.append(e_msg)
+        dlg.set_extra_child(box)
+        dlg.add_response("cancel", "Batal")
+        dlg.add_response("send", "Kirim ke Semua TV")
+        dlg.set_response_appearance("send", Adw.ResponseAppearance.SUGGESTED)
+
+        def on_resp(d: Adw.AlertDialog, res: Gio.AsyncResult) -> None:
+            if d.choose_finish(res) != "send":
+                return
+            t = e_title.get_text().strip() or "Pemberitahuan Admin STB"
+            m = e_msg.get_text().strip() or "Pesan dari admin perangkat STB."
+            win = BatchOperationWindow(self, f"Batch Pesan TV ({len(devs)} STB)", devs)
+            win.present()
+
+            def worker() -> None:
+                ok_c, fail_c = batch_send_tv_banner(
+                    devs, t, m, self.cfg, lambda dev, ok, msg: GLib.idle_add(win.update_device, dev.id, msg, ok)
+                )
+                GLib.idle_add(win.mark_finished, ok_c, fail_c)
+                GLib.idle_add(self._log, f"Batch Pesan TV: {ok_c} berhasil, {fail_c} gagal.")
+
+            threading.Thread(target=worker, daemon=True).start()
+
+        dlg.choose(self, None, on_resp)
 
     def _on_batch_push_file(self, *_) -> None:
         devs = self._selected_fleet_devices()
@@ -1258,17 +1404,44 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         devs = self._selected_fleet_devices()
         if not devs:
             return
+        listed = "\n".join(f"• {d.name} ({d.preferred_ip() or '-'})" for d in devs[:8])
+        if len(devs) > 8:
+            listed += f"\n... dan {len(devs) - 8} STB lainnya"
         dlg = Adw.AlertDialog(
-            heading=f"Kunci {len(devs)} STB Sekaligus?",
-            body="Semua aplikasi hiburan pihak ketiga pada STB terpilih akan dibekukan dan layar ditidurkan (Tailscale dan akses admin tetap aktif agar bisa dibuka kembali kapan saja).",
+            heading=f"Konfirmasi Kunci {len(devs)} STB",
+            body=(
+                f"Pastikan daftar STB berikut BENAR agar tidak salah kunci:\n\n{listed}\n\n"
+                "Pilih mode kunci (Tailscale & akses admin tetap aktif 100%):"
+            ),
         )
         dlg.add_response("cancel", "Batal")
-        dlg.add_response("lock", "Kunci Semua")
-        dlg.set_response_appearance("lock", Adw.ResponseAppearance.DESTRUCTIVE)
+        dlg.add_response("sleep", "Kunci + Sleep")
+        dlg.add_response("banner", "Kunci + Banner Tagihan (TV Nyala)")
+        dlg.set_response_appearance("banner", Adw.ResponseAppearance.DESTRUCTIVE)
 
         def on_resp(d: Adw.AlertDialog, res: Gio.AsyncResult) -> None:
-            if d.choose_finish(res) == "lock":
-                self._run_batch_action("lock", f"Batch Kunci ({len(devs)} STB)")
+            choice = d.choose_finish(res)
+            if choice == "sleep":
+                self._run_batch_action("lock", f"Batch Kunci + Sleep ({len(devs)} STB)")
+            elif choice == "banner":
+                win = BatchOperationWindow(self, f"Batch Kunci Banner Tagihan ({len(devs)} STB)", devs)
+                win.present()
+
+                def worker() -> None:
+                    def on_upd(dev: StbDevice, ok: bool, msg: str) -> None:
+                        if ok:
+                            dev.is_locked = True
+                            dev.lock_mode = "banner"
+                        GLib.idle_add(win.update_device, dev.id, msg, ok)
+
+                    ok_c, fail_c = batch_billing_lock(devs, self.cfg, on_upd)
+                    self.fleet.save()
+                    GLib.idle_add(win.mark_finished, ok_c, fail_c)
+                    GLib.idle_add(self._render_fleet_list)
+                    GLib.idle_add(self._render_billing_page)
+                    GLib.idle_add(self._log, f"Batch Kunci Banner Tagihan: {ok_c} berhasil, {fail_c} gagal.")
+
+                threading.Thread(target=worker, daemon=True).start()
 
         dlg.choose(self, None, on_resp)
 
@@ -1318,11 +1491,511 @@ class RifStbControlWindow(Adw.ApplicationWindow):
                     added, skipped = self.fleet.import_json(Path(f.get_path()))
                     self._refresh_device_switcher()
                     self._render_fleet_list()
+                    self._render_billing_page()
                     self._toast(f"Import selesai: {added} ditambahkan, {skipped} duplikat dilewati.")
                 except Exception as exc:
                     self._toast(f"Gagal membaca JSON: {exc}")
 
         dialog.open(self, None, on_open)
+
+    # ------------------------------------------------------------------
+    # PAGE 0B: TAGIHAN & SEWA STB (BILLING DASHBOARD FOR TECHNICIANS)
+    # ------------------------------------------------------------------
+    def _build_billing_page(self) -> Gtk.Widget:
+        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        root.set_margin_top(18)
+        root.set_margin_bottom(18)
+        root.set_margin_start(22)
+        root.set_margin_end(22)
+
+        # Header
+        hdr = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        hdr_top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        hdr_top.append(self._make_icon_badge("x-office-calendar-symbolic", "ico-amber"))
+        ht = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        ht.set_hexpand(True)
+        t1 = Gtk.Label(label="Tagihan & Monitoring Sewa STB", xalign=0)
+        t1.add_css_class("page-title")
+        t2 = Gtk.Label(
+            label="Pantau siapa yang telat bayar, hampir jatuh tempo, atau sudah lunas. Kunci Banner Tagihan menampilkan layar info pembayaran di TV (layar tetap hidup) dengan verifikasi ketat per STB agar tidak pernah salah kunci.",
+            xalign=0,
+            wrap=True,
+        )
+        t2.add_css_class("page-subtitle")
+        ht.append(t1)
+        ht.append(t2)
+        hdr_top.append(ht)
+        hdr.append(hdr_top)
+
+        hdr_acts = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        b_lock_due = self._make_btn("Kunci Semua Telat (Banner TV)", "changes-prevent-symbolic", danger=True)
+        b_lock_due.connect("clicked", self._on_billing_lock_all_overdue)
+        b_rem_soon = self._make_btn("Kirim Pengingat H-3 ke TV", "mail-send-symbolic", primary=True)
+        b_rem_soon.connect("clicked", self._on_billing_remind_due_soon)
+        b_tmpl = self._make_btn("Template Banner & Kontak Admin", "document-edit-symbolic")
+        b_tmpl.connect("clicked", self._open_billing_template_dialog)
+        for b in (b_lock_due, b_rem_soon, b_tmpl):
+            hdr_acts.append(b)
+        hdr.append(hdr_acts)
+        root.append(hdr)
+
+        # 4 KPI Cards Row
+        kpi_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        kpi_row.set_homogeneous(True)
+
+        def _make_kpi(cls: str, kicker: str) -> tuple[Gtk.Label, Gtk.Label]:
+            card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
+            card.add_css_class("kpi-card")
+            card.add_css_class(cls)
+            k = Gtk.Label(label=kicker, xalign=0)
+            k.add_css_class("card-kicker")
+            num = Gtk.Label(label="0", xalign=0)
+            num.add_css_class("kpi-num")
+            sub = Gtk.Label(label="—", xalign=0)
+            sub.add_css_class("kpi-sub")
+            sub.set_ellipsize(3)
+            card.append(k)
+            card.append(num)
+            card.append(sub)
+            kpi_row.append(card)
+            return num, sub
+
+        self.kpi_overdue_num, self.kpi_overdue_sub = _make_kpi("kpi-danger", "TELAT BAYAR")
+        self.kpi_soon_num, self.kpi_soon_sub = _make_kpi("kpi-amber", "SEGERA JATUH TEMPO (H-3)")
+        self.kpi_active_num, self.kpi_active_sub = _make_kpi("kpi-emerald", "AKTIF / LUNAS")
+        self.kpi_locked_num, self.kpi_locked_sub = _make_kpi("kpi-sky", "DIKUNCI BANNER / SLEEP")
+        root.append(kpi_row)
+
+        # Filter + Search Bar
+        fbar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        fbar.add_css_class("surface-card-tight")
+        seg = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        seg.add_css_class("seg-bar")
+        for key, lbl in [
+            ("all", "Semua"),
+            ("overdue", "Telat Bayar"),
+            ("due_soon", "Segera (H-3)"),
+            ("active", "Lunas"),
+            ("locked", "Terkunci"),
+            ("unconfigured", "Belum Diatur"),
+        ]:
+            b = Gtk.Button(label=lbl)
+            b.add_css_class("seg-btn")
+            b.connect("clicked", lambda _, k=key: self._set_billing_filter(k))
+            seg.append(b)
+            self._billing_filter_btns[key] = b
+        self._billing_filter_btns["all"].add_css_class("seg-btn-active")
+        fbar.append(seg)
+
+        self.billing_search_entry = Gtk.SearchEntry()
+        self.billing_search_entry.set_placeholder_text("Cari nama klien, grup, no WA, atau IP...")
+        self.billing_search_entry.set_hexpand(True)
+        self.billing_search_entry.connect("search-changed", lambda *_: self._render_billing_page())
+        fbar.append(self.billing_search_entry)
+        root.append(fbar)
+
+        # Billing Device List
+        list_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        list_card.add_css_class("surface-card")
+        list_card.set_vexpand(True)
+
+        sc = Gtk.ScrolledWindow()
+        sc.set_vexpand(True)
+        self.billing_listbox = Gtk.ListBox()
+        self.billing_listbox.set_selection_mode(Gtk.SelectionMode.NONE)
+        self.billing_listbox.add_css_class("boxed-list")
+
+        ph = Gtk.Label(label="Belum ada STB sesuai filter. Tambahkan STB & atur tanggal jatuh tempo sewa di menu Daftar STB atau klik 'Atur Sewa'.")
+        ph.add_css_class("card-muted")
+        ph.set_wrap(True)
+        ph.set_margin_top(32)
+        ph.set_margin_bottom(32)
+        self.billing_listbox.set_placeholder(ph)
+        sc.set_child(self.billing_listbox)
+        list_card.append(sc)
+        root.append(list_card)
+        return root
+
+    def _set_billing_filter(self, key: str) -> None:
+        self._billing_filter = key
+        for k, b in self._billing_filter_btns.items():
+            if k == key:
+                b.add_css_class("seg-btn-active")
+            else:
+                b.remove_css_class("seg-btn-active")
+        self._render_billing_page()
+
+    def _update_sidebar_billing_badge(self) -> None:
+        if not hasattr(self, "sidebar_billing_badge"):
+            return
+        summary = summarize_fleet_billing(self.fleet.devices)
+        if summary.overdue_count > 0:
+            self.sidebar_billing_badge.set_label(str(summary.overdue_count))
+            self.sidebar_billing_badge.set_visible(True)
+        else:
+            self.sidebar_billing_badge.set_visible(False)
+
+    def _render_billing_page(self) -> None:
+        self._update_sidebar_billing_badge()
+        if not hasattr(self, "billing_listbox"):
+            return
+
+        summary = summarize_fleet_billing(self.fleet.devices)
+        self.kpi_overdue_num.set_label(f"{summary.overdue_count} STB")
+        self.kpi_overdue_sub.set_label(
+            f"Tertunggak: {format_rupiah(summary.overdue_amount)}" if summary.overdue_amount else "Semua lancar / tanpa tunggakan"
+        )
+        self.kpi_soon_num.set_label(f"{summary.due_soon_count} STB")
+        self.kpi_soon_sub.set_label("Perlu pengingat pembayaran segera")
+        self.kpi_active_num.set_label(f"{summary.active_count} STB")
+        self.kpi_active_sub.set_label(
+            f"Estimasi aktif: {format_rupiah(summary.active_revenue)}/bln" if summary.active_revenue else "Tarif belum diisi"
+        )
+        self.kpi_locked_num.set_label(f"{summary.locked_total_count} STB")
+        self.kpi_locked_sub.set_label(f"{summary.locked_banner_count} mode Banner TV aktif")
+
+        self._billing_filter_btns["all"].set_label(f"Semua ({len(self.fleet.devices)})")
+        self._billing_filter_btns["overdue"].set_label(f"Telat ({summary.overdue_count})")
+        self._billing_filter_btns["due_soon"].set_label(f"H-3 ({summary.due_soon_count})")
+        self._billing_filter_btns["active"].set_label(f"Lunas ({summary.active_count})")
+        self._billing_filter_btns["locked"].set_label(f"Terkunci ({summary.locked_total_count})")
+        self._billing_filter_btns["unconfigured"].set_label(f"Belum Diatur ({summary.unconfigured_count})")
+
+        ch = self.billing_listbox.get_first_child()
+        while ch is not None:
+            nxt = ch.get_next_sibling()
+            self.billing_listbox.remove(ch)
+            ch = nxt
+
+        q = self.billing_search_entry.get_text().strip().lower()
+        prio = {"overdue": 0, "due_soon": 1, "active": 2, "unconfigured": 3}
+        rows_data = []
+        for dev in self.fleet.devices:
+            ev = evaluate_billing(dev)
+            if self._billing_filter == "locked":
+                if not dev.is_locked:
+                    continue
+            elif self._billing_filter != "all" and ev.status != self._billing_filter:
+                continue
+            hay = f"{dev.name} {dev.group} {dev.customer_phone} {dev.tailscale_ip} {dev.lan_ip} {dev.notes}".lower()
+            if q and q not in hay:
+                continue
+            rows_data.append((prio.get(ev.status, 9), ev.days_remaining if ev.days_remaining is not None else 9999, dev, ev))
+        rows_data.sort(key=lambda x: (x[0], x[1], x[2].name.lower()))
+
+        for _, _, dev, ev in rows_data:
+            row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+            row.add_css_class("list-row-pad")
+
+            tone = "ico-coral" if ev.is_overdue else ("ico-amber" if ev.is_due_soon else ("ico-emerald" if ev.status == "active" else "ico-sky"))
+            ico_n = "changes-prevent-symbolic" if dev.is_locked else ("dialog-warning-symbolic" if ev.is_overdue else "x-office-calendar-symbolic")
+            row.append(self._make_icon_badge(ico_n, tone))
+
+            col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
+            col.set_hexpand(True)
+
+            top_l = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            nm = Gtk.Label(label=dev.name, xalign=0)
+            nm.add_css_class("card-title")
+            nm.set_ellipsize(3)
+            top_l.append(nm)
+
+            grp = Gtk.Label(label=dev.group or "Umum")
+            grp.add_css_class("badge-user")
+            top_l.append(grp)
+
+            b_ev = Gtk.Label(label=ev.badge_text)
+            b_ev.add_css_class(
+                "badge-offline" if ev.is_overdue else ("badge-amber" if ev.is_due_soon else ("badge-online" if ev.status == "active" else "badge-neutral"))
+            )
+            top_l.append(b_ev)
+
+            if dev.is_locked:
+                lm_lbl = "Terkunci Banner TV" if dev.lock_mode == "banner" else "Terkunci Sleep"
+                lb = Gtk.Label(label=lm_lbl)
+                lb.add_css_class("badge-offline")
+                top_l.append(lb)
+            col.append(top_l)
+
+            meta_parts = [ev.detail_text]
+            if dev.rental_price:
+                meta_parts.append(f"Tarif: {format_rupiah(dev.rental_price)}/{dev.rental_cycle_days or 30}h")
+            if dev.customer_phone:
+                meta_parts.append(f"WA: {dev.customer_phone}")
+            if dev.last_paid_date:
+                meta_parts.append(f"Bayar terakhir: {format_date_id(parse_iso_date(dev.last_paid_date))}")
+            meta_parts.append(dev.preferred_ip() or "Belum ada IP")
+            sub = Gtk.Label(label="  •  ".join(meta_parts), xalign=0)
+            sub.add_css_class("card-muted")
+            sub.set_ellipsize(3)
+            col.append(sub)
+            row.append(col)
+
+            acts = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            acts.set_valign(Gtk.Align.CENTER)
+
+            b_paid = self._make_btn(
+                f"Lunas (+{dev.rental_cycle_days or 30}h)",
+                "emblem-ok-symbolic",
+                emerald=True,
+            )
+            b_paid.set_tooltip_text("Catat pembayaran lunas, perpanjang tanggal jatuh tempo, & otomatis buka kunci jika terkunci")
+            b_paid.connect("clicked", lambda _, d=dev: self._on_billing_mark_paid(d))
+            acts.append(b_paid)
+
+            if dev.is_locked:
+                b_lk = self._make_btn("Buka Kunci", "changes-allow-symbolic", primary=True)
+                b_lk.connect("clicked", lambda _, d=dev: self._on_billing_toggle_lock(d, unlock=True))
+            else:
+                b_lk = self._make_btn("Kunci Banner", "changes-prevent-symbolic", danger=True)
+                b_lk.set_tooltip_text("Kunci aplikasi hiburan & tampilkan Banner Jatuh Tempo (layar TV tetap menyala)")
+                b_lk.connect("clicked", lambda _, d=dev: self._on_billing_toggle_lock(d, unlock=False))
+            acts.append(b_lk)
+
+            b_rem = Gtk.Button(icon_name="mail-send-symbolic")
+            b_rem.add_css_class("btn-secondary")
+            b_rem.set_tooltip_text("Kirim banner pengingat sopan ke TV klien (tanpa mengunci app)")
+            b_rem.connect("clicked", lambda _, d=dev: self._on_billing_send_reminder(d))
+            acts.append(b_rem)
+
+            b_ed = Gtk.Button(icon_name="document-edit-symbolic")
+            b_ed.add_css_class("btn-secondary")
+            b_ed.set_tooltip_text("Atur tanggal jatuh tempo, tarif sewa, dan nomor WA klien")
+            b_ed.connect("clicked", lambda _, d=dev: self._open_device_editor(d))
+            acts.append(b_ed)
+
+            row.append(acts)
+            self.billing_listbox.append(row)
+
+    def _on_billing_mark_paid(self, dev: StbDevice) -> None:
+        cycle = dev.rental_cycle_days or 30
+        extra_note = "\n\nSTB sedang dalam status TERKUNCI — aplikasi juga akan otomatis dibuka kuncinya & banner TV ditutup!" if dev.is_locked else ""
+        dlg = Adw.AlertDialog(
+            heading=f"Tandai Lunas — {dev.name}?",
+            body=(
+                f"Perangkat: {dev.name} ({dev.preferred_ip() or '-'})\n"
+                f"Tarif: {format_rupiah(dev.rental_price)}\n"
+                f"Masa sewa akan diperpanjang +{cycle} hari.{extra_note}"
+            ),
+        )
+        dlg.add_response("cancel", "Batal")
+        dlg.add_response("paid", f"Tandai Lunas (+{cycle}h)")
+        dlg.set_response_appearance("paid", Adw.ResponseAppearance.SUGGESTED)
+
+        def on_resp(d: Adw.AlertDialog, res: Gio.AsyncResult) -> None:
+            if d.choose_finish(res) != "paid":
+                return
+            was_locked = dev.is_locked
+            new_due = mark_device_paid(dev, extra_days=cycle)
+            self.fleet.save()
+            self._render_fleet_list()
+            self._render_billing_page()
+            self._toast(f"{dev.name} ditandai LUNAS s/d {format_date_id(parse_iso_date(new_due))}!")
+            if was_locked:
+                self._on_billing_toggle_lock(dev, unlock=True, skip_confirm=True)
+
+        dlg.choose(self, None, on_resp)
+
+    def _on_billing_toggle_lock(self, dev: StbDevice, unlock: bool, skip_confirm: bool = False) -> None:
+        ev = evaluate_billing(dev)
+
+        def do_exec() -> None:
+            def worker() -> None:
+                st = probe_device(dev)
+                if not st.connected:
+                    GLib.idle_add(self._toast, f"{dev.name} sedang offline ({st.error or 'tidak terjangkau'}).")
+                    return
+                if unlock:
+                    ok, msg = unlock_stb(st.serial, wake_screen=True)
+                    if ok:
+                        dev.is_locked = False
+                        dev.lock_mode = ""
+                else:
+                    ok, msg = lock_stb(
+                        st.serial,
+                        reason=f"Jatuh tempo ({ev.due_date_str})",
+                        sleep_screen=False,
+                        billing_banner=True,
+                        banner_title=self.cfg.billing_banner_title,
+                        banner_message=self.cfg.billing_banner_message,
+                        customer_name=dev.name,
+                        due_date_text=ev.due_date_str,
+                        amount_text=format_rupiah(dev.rental_price),
+                        admin_name=self.cfg.billing_admin_name,
+                        admin_contact=self.cfg.billing_admin_contact,
+                        excluded_packages=dev.lock_excluded_pkgs,
+                    )
+                    if ok:
+                        dev.is_locked = True
+                        dev.lock_mode = "banner"
+                self.fleet.save()
+                GLib.idle_add(self._render_fleet_list)
+                GLib.idle_add(self._render_billing_page)
+                GLib.idle_add(self._toast, f"[{dev.name}] {msg}")
+                GLib.idle_add(self._log, f"[{'OK' if ok else 'ERR'}] {dev.name}: {msg}")
+
+            self._toast(f"{'Membuka kunci' if unlock else 'Mengunci dengan Banner TV'} {dev.name}...")
+            threading.Thread(target=worker, daemon=True).start()
+
+        if skip_confirm:
+            do_exec()
+            return
+
+        dlg = Adw.AlertDialog(
+            heading=f"{'Buka Kunci' if unlock else 'Kunci Banner Jatuh Tempo'} — {dev.name}?",
+            body=(
+                f"Perangkat : {dev.name}\n"
+                f"Grup      : {dev.group or 'Umum'}\n"
+                f"Alamat IP : {dev.preferred_ip() or '-'}\n"
+                f"Status    : {ev.detail_text}\n\n"
+                + (
+                    "Semua aplikasi hiburan akan dipulihkan normal dan banner di TV akan ditutup."
+                    if unlock
+                    else "Aplikasi hiburan pada STB INI SAJA akan dibekukan dan layar TV akan tetap menyala menampilkan Banner Jatuh Tempo + kontak admin. STB lain tidak akan terpengaruh."
+                )
+            ),
+        )
+        dlg.add_response("cancel", "Batal")
+        dlg.add_response("go", "Buka Kunci Sekarang" if unlock else "Kunci & Tampilkan Banner TV")
+        dlg.set_response_appearance("go", Adw.ResponseAppearance.SUGGESTED if unlock else Adw.ResponseAppearance.DESTRUCTIVE)
+
+        def on_resp(d: Adw.AlertDialog, res: Gio.AsyncResult) -> None:
+            if d.choose_finish(res) == "go":
+                do_exec()
+
+        dlg.choose(self, None, on_resp)
+
+    def _on_billing_send_reminder(self, dev: StbDevice) -> None:
+        ev = evaluate_billing(dev)
+
+        def worker() -> None:
+            st = probe_device(dev)
+            if not st.connected:
+                GLib.idle_add(self._toast, f"{dev.name} sedang offline.")
+                return
+            msg_txt = (
+                f"Pengingat ramah: masa sewa STB atas nama {dev.name} jatuh tempo pada {ev.due_date_str}. "
+                "Silakan konfirmasi pembayaran ke admin agar layanan tidak terganggu."
+            )
+            ok, msg = show_tv_banner(
+                st.serial,
+                title="PENGINGAT PERPANJANGAN SEWA STB",
+                message=msg_txt,
+                theme="announcement",
+                customer_name=dev.name,
+                due_date_text=ev.due_date_str,
+                amount_text=format_rupiah(dev.rental_price),
+                admin_name=self.cfg.billing_admin_name,
+                admin_contact=self.cfg.billing_admin_contact,
+            )
+            GLib.idle_add(self._toast, f"[{dev.name}] {msg}")
+
+        self._toast(f"Mengirim pengingat ke layar TV {dev.name}...")
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_billing_lock_all_overdue(self, *_) -> None:
+        targets = [d for d in self.fleet.devices if evaluate_billing(d).is_overdue and not d.is_locked]
+        if not targets:
+            self._toast("Tidak ada STB telat bayar yang belum dikunci.")
+            return
+        listed = "\n".join(f"• {d.name} ({d.preferred_ip() or '-'}) — {evaluate_billing(d).badge_text}" for d in targets[:10])
+        if len(targets) > 10:
+            listed += f"\n... dan {len(targets) - 10} STB lainnya"
+        dlg = Adw.AlertDialog(
+            heading=f"Kunci Banner {len(targets)} STB yang Telat Bayar?",
+            body=(
+                f"Hanya daftar STB TELAT BAYAR berikut yang akan dikunci dengan Banner Jatuh Tempo:\n\n{listed}\n\n"
+                "STB yang berstatus Lunas / Belum Diatur TIDAK disentuh sama sekali."
+            ),
+        )
+        dlg.add_response("cancel", "Batal")
+        dlg.add_response("go", f"Kunci {len(targets)} STB Telat")
+        dlg.set_response_appearance("go", Adw.ResponseAppearance.DESTRUCTIVE)
+
+        def on_resp(d: Adw.AlertDialog, res: Gio.AsyncResult) -> None:
+            if d.choose_finish(res) != "go":
+                return
+            win = BatchOperationWindow(self, f"Kunci Banner Telat Bayar ({len(targets)} STB)", targets)
+            win.present()
+
+            def worker() -> None:
+                def on_upd(dev: StbDevice, ok: bool, msg: str) -> None:
+                    if ok:
+                        dev.is_locked = True
+                        dev.lock_mode = "banner"
+                    GLib.idle_add(win.update_device, dev.id, msg, ok)
+
+                ok_c, fail_c = batch_billing_lock(targets, self.cfg, on_upd)
+                self.fleet.save()
+                GLib.idle_add(win.mark_finished, ok_c, fail_c)
+                GLib.idle_add(self._render_fleet_list)
+                GLib.idle_add(self._render_billing_page)
+
+            threading.Thread(target=worker, daemon=True).start()
+
+        dlg.choose(self, None, on_resp)
+
+    def _on_billing_remind_due_soon(self, *_) -> None:
+        targets = [d for d in self.fleet.devices if evaluate_billing(d).is_due_soon]
+        if not targets:
+            self._toast("Tidak ada STB yang jatuh tempo dalam 3 hari ke depan (H-3).")
+            return
+        win = BatchOperationWindow(self, f"Kirim Pengingat H-3 ({len(targets)} STB)", targets)
+        win.present()
+
+        def worker() -> None:
+            ok_c, fail_c = batch_send_tv_banner(
+                targets,
+                "PENGINGAT JATUH TEMPO SEWA STB",
+                "Masa sewa STB Anda akan segera berakhir. Mohon lakukan perpanjangan sebelum jatuh tempo agar layanan tetap lancar.",
+                self.cfg,
+                lambda dev, ok, msg: GLib.idle_add(win.update_device, dev.id, msg, ok),
+            )
+            GLib.idle_add(win.mark_finished, ok_c, fail_c)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _open_billing_template_dialog(self, *_) -> None:
+        dlg = Adw.AlertDialog(
+            heading="Template Banner Jatuh Tempo & Kontak Admin",
+            body="Teks ini otomatis ditampilkan di layar TV saat Anda mengunci STB dengan Mode Banner Jatuh Tempo.",
+        )
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        e_admin = Gtk.Entry(text=self.cfg.billing_admin_name)
+        e_admin.set_placeholder_text("Nama Admin / Usaha (mis. Ruang Rifai STB)")
+        e_contact = Gtk.Entry(text=self.cfg.billing_admin_contact)
+        e_contact.set_placeholder_text("No. WA / Info Rekening / QRIS (mis. WA 08xx-xxxx-xxxx)")
+        e_title = Gtk.Entry(text=self.cfg.billing_banner_title)
+        e_title.set_placeholder_text("Judul Banner (mis. LAYANAN STB DITANGGUHKAN)")
+        e_msg = Gtk.Entry(text=self.cfg.billing_banner_message)
+        e_msg.set_placeholder_text("Pesan instruksi pembayaran untuk klien...")
+        for lbl_s, w in [
+            ("Nama Admin / Teknisi:", e_admin),
+            ("Kontak WA & Info Pembayaran:", e_contact),
+            ("Judul Banner di TV:", e_title),
+            ("Pesan Tagihan di TV:", e_msg),
+        ]:
+            kl = Gtk.Label(label=lbl_s, xalign=0)
+            kl.add_css_class("kv-key")
+            box.append(kl)
+            box.append(w)
+        dlg.set_extra_child(box)
+        dlg.add_response("cancel", "Batal")
+        dlg.add_response("save", "Simpan Template")
+        dlg.set_response_appearance("save", Adw.ResponseAppearance.SUGGESTED)
+
+        def on_resp(d: Adw.AlertDialog, res: Gio.AsyncResult) -> None:
+            if d.choose_finish(res) != "save":
+                return
+            self.cfg.billing_admin_name = e_admin.get_text().strip() or "Admin Layanan STB"
+            self.cfg.billing_admin_contact = e_contact.get_text().strip()
+            self.cfg.billing_banner_title = e_title.get_text().strip() or "LAYANAN STB DITANGGUHKAN"
+            self.cfg.billing_banner_message = e_msg.get_text().strip() or self.cfg.billing_banner_message
+            self.cfg.save()
+            self._apply_config_to_widgets()
+            self._toast("Template Banner Tagihan & kontak admin tersimpan.")
+
+        dlg.choose(self, None, on_resp)
 
     # ------------------------------------------------------------------
     # PAGE 1: 1-CLICK TAILSCALE & MAGISK STB PROVISIONING WIZARD
@@ -1658,6 +2331,7 @@ class RifStbControlWindow(Adw.ApplicationWindow):
             self.fleet.upsert(dev)
             self._refresh_device_switcher()
             self._render_fleet_list()
+            self._render_billing_page()
             self._log(f"Provisioning 1-Klik selesai: {name} -> {res.tailscale_ip}")
             self._toast(f"Berhasil! {name} terdaftar di Tailscale ({res.tailscale_ip}).")
         else:
@@ -2429,6 +3103,24 @@ class RifStbControlWindow(Adw.ApplicationWindow):
             act.append(cb)
 
             if not app.is_system:
+                b_boot = Gtk.Button(icon_name="media-playback-start-symbolic")
+                b_boot.add_css_class("btn-secondary")
+                b_boot.set_tooltip_text(f"Jadikan {app.name} otomatis terbuka saat STB boot (Auto-Start)")
+                b_boot.connect("clicked", lambda _, a=app: self._on_set_boot_app_pkg(serial, a.package, a.name))
+                act.append(b_boot)
+
+                b_bk = Gtk.Button(icon_name="document-save-symbolic")
+                b_bk.add_css_class("btn-secondary")
+                b_bk.set_tooltip_text(f"Backup data/pengaturan {app.name} (Root .tar.gz)")
+                b_bk.connect("clicked", lambda _, a=app: self._on_backup_app_data(serial, a))
+                act.append(b_bk)
+
+                b_rs = Gtk.Button(icon_name="document-open-symbolic")
+                b_rs.add_css_class("btn-secondary")
+                b_rs.set_tooltip_text(f"Restore data/pengaturan {app.name} dari file backup .tar.gz")
+                b_rs.connect("clicked", lambda _, a=app: self._on_restore_app_data(serial, a))
+                act.append(b_rs)
+
                 db = self._make_btn("Hapus", "user-trash-symbolic", danger=True)
                 db.connect("clicked", lambda _, a=app: self._confirm_uninstall_app(serial, a))
                 act.append(db)
@@ -2441,6 +3133,48 @@ class RifStbControlWindow(Adw.ApplicationWindow):
 
             row.append(act)
             self.apps_listbox.append(row)
+
+    def _on_set_boot_app_pkg(self, serial: str, pkg: str, label: str) -> None:
+        self._run_bg(
+            lambda: set_boot_app(serial, pkg),
+            f"Mengatur Auto-Start Boot untuk {label}..." if pkg else "Menonaktifkan Auto-Start Boot App...",
+            on_done=lambda ok, _: self._load_network_and_display_info() if ok else None,
+        )
+
+    def _on_backup_app_data(self, serial: str, app: InstalledApp) -> None:
+        dialog = Gtk.FileDialog(
+            title=f"Simpan Backup Data {app.name}",
+            initial_name=f"{app.package}-backup.tar.gz",
+        )
+
+        def on_save(dlg: Gtk.FileDialog, res: Gio.AsyncResult) -> None:
+            try:
+                f = dlg.save_finish(res)
+            except Exception:
+                return
+            if f and f.get_path():
+                self._run_bg(
+                    lambda: backup_app_data(serial, app.package, f.get_path()),
+                    f"Mengarsipkan data {app.name}...",
+                )
+
+        dialog.save(self, None, on_save)
+
+    def _on_restore_app_data(self, serial: str, app: InstalledApp) -> None:
+        dialog = Gtk.FileDialog(title=f"Pilih File Backup (.tar.gz) untuk {app.name}")
+
+        def on_open(dlg: Gtk.FileDialog, res: Gio.AsyncResult) -> None:
+            try:
+                f = dlg.open_finish(res)
+            except Exception:
+                return
+            if f and f.get_path():
+                self._run_bg(
+                    lambda: restore_app_data(serial, app.package, f.get_path()),
+                    f"Memulihkan data {app.name}...",
+                )
+
+        dialog.open(self, None, on_open)
 
     def _confirm_uninstall_app(self, serial: str, app: InstalledApp) -> None:
         dev_name = self._active_device().name if self._active_device() else "STB"
@@ -2569,7 +3303,12 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         lhdr.append(self._make_icon_badge("input-gaming-symbolic", "ico-sky", small=True))
         lk = Gtk.Label(label="NAVIGASI ANDROID TV", xalign=0)
         lk.add_css_class("card-kicker")
+        lk.set_hexpand(True)
         lhdr.append(lk)
+        kb_badge = Gtk.Label(label="Keyboard PC Aktif")
+        kb_badge.add_css_class("badge-online")
+        kb_badge.set_tooltip_text("Gunakan tombol panah ↑↓←→, Enter (OK), Backspace/Esc (Kembali), dan +/- (Volume) langsung dari keyboard PC")
+        lhdr.append(kb_badge)
         left_card.append(lhdr)
 
         dpad_grid = Gtk.Grid(row_spacing=10, column_spacing=10)
@@ -2674,12 +3413,104 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         url_card.append(url_row)
         right_col.append(url_card)
 
+        # TV Announcement / Message Banner Card
+        msg_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        msg_card.add_css_class("surface-card")
+        mhdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        mhdr.append(self._make_icon_badge("mail-send-symbolic", "ico-emerald", small=True))
+        mk = Gtk.Label(label="KIRIM PESAN / PENGUMUMAN KE LAYAR TV", xalign=0)
+        mk.add_css_class("card-kicker")
+        mhdr.append(mk)
+        msg_card.append(mhdr)
+
+        m_sub = Gtk.Label(
+            label="Tampilkan pengumuman besar & jelas langsung di layar TV klien (mis. info update, pengingat sewa, atau jadwal restart).",
+            xalign=0,
+            wrap=True,
+        )
+        m_sub.add_css_class("card-muted")
+        msg_card.append(m_sub)
+
+        self.tv_notice_title = Gtk.Entry()
+        self.tv_notice_title.set_placeholder_text("Judul pesan (mis. Pengumuman Admin STB)")
+        self.tv_notice_title.set_text("Pemberitahuan Admin STB")
+        msg_card.append(self.tv_notice_title)
+
+        self.tv_notice_body = Gtk.Entry()
+        self.tv_notice_body.set_placeholder_text("Isi pesan yang tampil di layar TV...")
+        self.tv_notice_body.connect("activate", self._on_send_tv_notice)
+        msg_card.append(self.tv_notice_body)
+
+        m_btns = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        b_send_nt = self._make_btn("Tampilkan Banner di TV", "mail-send-symbolic", emerald=True)
+        b_send_nt.connect("clicked", self._on_send_tv_notice)
+        b_cls_nt = self._make_btn("Tutup Banner TV", "window-close-symbolic")
+        b_cls_nt.connect("clicked", self._on_dismiss_tv_notice)
+        m_btns.append(b_send_nt)
+        m_btns.append(b_cls_nt)
+        msg_card.append(m_btns)
+        right_col.append(msg_card)
+
         outer.append(right_col)
         scrolled.set_child(outer)
         return scrolled
 
+    def _on_window_key_pressed(self, _ctrl: Gtk.EventControllerKey, keyval: int, _keycode: int, _state: Gdk.ModifierType) -> bool:
+        if self._current_page_key != "remote":
+            return False
+        focus = self.get_focus()
+        if isinstance(focus, (Gtk.Editable, Gtk.Text, Gtk.Entry, Gtk.SearchEntry, Gtk.TextView)):
+            return False
+        key_map = {
+            Gdk.KEY_Up: "KEYCODE_DPAD_UP",
+            Gdk.KEY_Down: "KEYCODE_DPAD_DOWN",
+            Gdk.KEY_Left: "KEYCODE_DPAD_LEFT",
+            Gdk.KEY_Right: "KEYCODE_DPAD_RIGHT",
+            Gdk.KEY_Return: "KEYCODE_DPAD_CENTER",
+            Gdk.KEY_KP_Enter: "KEYCODE_DPAD_CENTER",
+            Gdk.KEY_BackSpace: "KEYCODE_BACK",
+            Gdk.KEY_Escape: "KEYCODE_BACK",
+            Gdk.KEY_plus: "KEYCODE_VOLUME_UP",
+            Gdk.KEY_equal: "KEYCODE_VOLUME_UP",
+            Gdk.KEY_minus: "KEYCODE_VOLUME_DOWN",
+            Gdk.KEY_Home: "KEYCODE_HOME",
+        }
+        kc = key_map.get(keyval)
+        if kc:
+            self._send_key(kc)
+            return True
+        return False
+
+    def _on_send_tv_notice(self, *_) -> None:
+        serial = self._require_connected()
+        if not serial:
+            return
+        title = self.tv_notice_title.get_text().strip() or "Pemberitahuan Admin STB"
+        body = self.tv_notice_body.get_text().strip()
+        if not body:
+            self._toast("Isi teks pesan terlebih dahulu.")
+            return
+        dev = self._active_device()
+        self._run_bg(
+            lambda: show_tv_banner(
+                serial,
+                title=title,
+                message=body,
+                theme="announcement",
+                customer_name=dev.name if dev else "",
+                admin_name=self.cfg.billing_admin_name,
+                admin_contact=self.cfg.billing_admin_contact,
+            ),
+            "Menampilkan banner pesan di layar TV...",
+        )
+
+    def _on_dismiss_tv_notice(self, *_) -> None:
+        serial = self._require_connected()
+        if serial:
+            self._run_bg(lambda: dismiss_tv_banner(serial), "Menutup banner TV...")
+
     # ------------------------------------------------------------------
-    # PAGE 5B: KUNCI STB, TIMER TIDUR & JADWAL JAM MALAM (SEWA / PARENTAL)
+    # PAGE 5B: KUNCI STB, TIMER TIDUR & JADWAL JAM MALAM (MODERN v7.0 REDESIGN)
     # ------------------------------------------------------------------
     def _build_lock_page(self) -> Gtk.Widget:
         scrolled = Gtk.ScrolledWindow()
@@ -2691,93 +3522,146 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         root.set_margin_start(22)
         root.set_margin_end(22)
 
-        # Header & Instant Lock/Unlock Card
-        lock_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
-        lock_card.add_css_class("surface-card")
+        # 1. MODERN LOCK STATUS HERO CARD
+        self.lock_hero_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+        self.lock_hero_card.add_css_class("lock-hero-open")
 
-        lhdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
-        lhdr.append(self._make_icon_badge("changes-prevent-symbolic", "ico-coral"))
-        lt = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-        lt.set_hexpand(True)
-        t1 = Gtk.Label(label="Kunci STB & Kontrol Sewa / Orang Tua", xalign=0)
-        t1.add_css_class("page-title")
-        t2 = Gtk.Label(
-            label="Bekukan aplikasi hiburan (YouTube, MeeTube, IPTV, dll.) dari jarak jauh, tidurkan/matikan STB, atau atur jadwal jam malam otomatis. Tailscale & akses admin tetap aktif 100%.",
-            xalign=0,
-            wrap=True,
-        )
-        t2.add_css_class("page-subtitle")
-        lt.append(t1)
-        lt.append(t2)
-        lhdr.append(lt)
+        top_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=14)
+        self.lock_hero_icon = self._make_icon_badge("changes-allow-symbolic", "ico-emerald")
+        top_row.append(self.lock_hero_icon)
 
-        self.lock_status_badge = Gtk.Label(label="Normal")
+        htxt = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
+        htxt.set_hexpand(True)
+        h_line = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.lock_hero_title = Gtk.Label(label="STB Normal — Semua Aplikasi Aktif", xalign=0)
+        self.lock_hero_title.add_css_class("page-title")
+        h_line.append(self.lock_hero_title)
+
+        self.lock_status_badge = Gtk.Label(label="Normal / Terbuka")
         self.lock_status_badge.add_css_class("badge-online")
         self.lock_status_badge.set_valign(Gtk.Align.CENTER)
-        lhdr.append(self.lock_status_badge)
-        lock_card.append(lhdr)
+        h_line.append(self.lock_status_badge)
+        htxt.append(h_line)
 
         self.lock_detail_lbl = Gtk.Label(
-            label="Klik 'Cek Status Kunci' untuk membaca status kunci, timer, dan jadwal aktif di STB.",
+            label="Tailscale, ADB, & akses admin tetap aktif 100% walaupun STB dikunci. Klik 'Cek Status' untuk membaca status langsung dari STB.",
             xalign=0,
             wrap=True,
         )
-        self.lock_detail_lbl.add_css_class("card-muted")
-        lock_card.append(self.lock_detail_lbl)
+        self.lock_detail_lbl.add_css_class("page-subtitle")
+        htxt.append(self.lock_detail_lbl)
+
+        self.lock_due_meta_lbl = Gtk.Label(label="", xalign=0, wrap=True)
+        self.lock_due_meta_lbl.add_css_class("card-muted")
+        htxt.append(self.lock_due_meta_lbl)
+        top_row.append(htxt)
+
+        h_acts = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        h_acts.set_valign(Gtk.Align.CENTER)
+        b_chk_lock = self._make_btn("Cek Status", "view-refresh-symbolic")
+        b_chk_lock.connect("clicked", lambda *_: self._load_lock_state())
+        self.lock_primary_btn = self._make_btn("Kunci STB Sekarang", "changes-prevent-symbolic", danger=True)
+        self.lock_primary_btn.connect("clicked", self._on_lock_primary_clicked)
+        self.lock_unlock_btn = self._make_btn("Buka Kunci STB", "changes-allow-symbolic", emerald=True)
+        self.lock_unlock_btn.connect("clicked", self._on_unlock_stb)
+        h_acts.append(b_chk_lock)
+        h_acts.append(self.lock_primary_btn)
+        h_acts.append(self.lock_unlock_btn)
+        top_row.append(h_acts)
+        self.lock_hero_card.append(top_row)
 
         self.lock_loading = ModernLoadingBanner(
             "Membaca Status Kunci & Jadwal STB...",
-            "Mengecek daftar aplikasi terkunci, timer aktif, dan jadwal jam malam...",
+            "Mengecek aplikasi dibekukan, banner jatuh tempo, timer, dan jadwal jam malam...",
         )
-        lock_card.append(self.lock_loading)
+        self.lock_hero_card.append(self.lock_loading)
 
-        self.lock_reason_entry = Gtk.Entry()
-        self.lock_reason_entry.set_placeholder_text("Alasan kunci (mis. Sewa belum diperpanjang / Waktunya tidur)")
-        lock_card.append(self.lock_reason_entry)
+        # Lock Mode & Reason Panel inside Hero
+        cfg_panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        cfg_panel.add_css_class("sub-panel")
 
-        lbtns = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        b_lock_sleep = self._make_btn("Kunci STB + Sleep", "changes-prevent-symbolic", danger=True)
-        b_lock_sleep.connect("clicked", lambda *_: self._on_lock_stb(sleep_screen=True, shutdown_after=False))
-        b_unlock = self._make_btn("Buka Kunci STB", "changes-allow-symbolic", emerald=True)
-        b_unlock.connect("clicked", self._on_unlock_stb)
-        b_shutdown = self._make_btn("Matikan STB (Shutdown)", "system-shutdown-symbolic", danger=True)
+        mode_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        mk = Gtk.Label(label="MODE KUNCI:", xalign=0)
+        mk.add_css_class("card-kicker")
+        mk.set_valign(Gtk.Align.CENTER)
+        mode_row.append(mk)
+
+        self.lock_mode_banner_btn = Gtk.Button(label="Banner Jatuh Tempo (TV Tetap Hidup)")
+        self.lock_mode_banner_btn.add_css_class("mode-pill")
+        self.lock_mode_banner_btn.add_css_class("mode-pill-active")
+        self.lock_mode_banner_btn.connect("clicked", lambda *_: self._set_lock_mode_ui("banner"))
+
+        self.lock_mode_sleep_btn = Gtk.Button(label="Kunci + Tidurkan Layar (Sleep)")
+        self.lock_mode_sleep_btn.add_css_class("mode-pill")
+        self.lock_mode_sleep_btn.connect("clicked", lambda *_: self._set_lock_mode_ui("sleep"))
+
+        mode_row.append(self.lock_mode_banner_btn)
+        mode_row.append(self.lock_mode_sleep_btn)
+
+        sp = Gtk.Box()
+        sp.set_hexpand(True)
+        mode_row.append(sp)
+
+        b_shutdown = self._make_btn("Matikan STB", "system-shutdown-symbolic", danger=True)
+        b_shutdown.set_tooltip_text("Matikan daya STB total (Shutdown)")
         b_shutdown.connect("clicked", self._on_shutdown_stb)
-        b_chk_lock = self._make_btn("Cek Status", "view-refresh-symbolic")
-        b_chk_lock.connect("clicked", lambda *_: self._load_lock_state())
-        for b in (b_lock_sleep, b_unlock, b_shutdown, b_chk_lock):
-            lbtns.append(b)
-        lock_card.append(lbtns)
-        root.append(lock_card)
+        mode_row.append(b_shutdown)
+        cfg_panel.append(mode_row)
 
-        # Two-column split: Countdown Timer + Daily Curfew Schedule
+        reason_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.lock_reason_entry = Gtk.Entry()
+        self.lock_reason_entry.set_placeholder_text("Alasan kunci / catatan di banner TV (mis. Masa sewa belum diperpanjang)")
+        self.lock_reason_entry.set_hexpand(True)
+        reason_row.append(self.lock_reason_entry)
+        for preset_r in ("Sewa Jatuh Tempo", "Waktunya Tidur", "Maintenance"):
+            rb = Gtk.Button(label=preset_r)
+            rb.add_css_class("recent-chip")
+            rb.connect("clicked", lambda _, txt=preset_r: self.lock_reason_entry.set_text(txt))
+            reason_row.append(rb)
+        cfg_panel.append(reason_row)
+        self.lock_hero_card.append(cfg_panel)
+        root.append(self.lock_hero_card)
+
+        # 2. TWO BALANCED MODERN CARDS: COUNTDOWN TIMER + 24H NIGHT SCHEDULE
         cols = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=14)
+        cols.set_homogeneous(True)
 
-        # Left: Autonomous Countdown Timer (runs on STB even if laptop closes)
-        t_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        # Left: Autonomous Countdown Timer
+        t_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=11)
         t_card.add_css_class("surface-card")
-        t_card.set_hexpand(True)
+
         th = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
         th.append(self._make_icon_badge("alarm-symbolic", "ico-amber", small=True))
         tk = Gtk.Label(label="TIMER HITUNG MUNDUR (MANDIRI DI STB)", xalign=0)
         tk.add_css_class("card-kicker")
+        tk.set_hexpand(True)
         th.append(tk)
+        self.timer_pill = Gtk.Label(label="Standby")
+        self.timer_pill.add_css_class("badge-neutral")
+        th.append(self.timer_pill)
         t_card.append(th)
 
-        self.timer_state_lbl = Gtk.Label(label="Tidak ada timer aktif. Timer tetap berjalan di STB walau laptop ditutup.", xalign=0, wrap=True)
-        self.timer_state_lbl.add_css_class("card-muted")
-        t_card.append(self.timer_state_lbl)
+        t_disp_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        self.timer_big_lbl = Gtk.Label(label="30 MENIT", xalign=0.5)
+        self.timer_big_lbl.add_css_class("timer-big-display")
+        self.timer_big_lbl.set_hexpand(True)
+        t_disp_row.append(self.timer_big_lbl)
 
-        tr1 = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         self.timer_min_spin = Gtk.SpinButton.new_with_range(1, 720, 5)
         self.timer_min_spin.set_value(30)
-        tr1.append(Gtk.Label(label="Durasi (menit):"))
-        tr1.append(self.timer_min_spin)
-        for m in (15, 30, 60, 120):
-            qb = Gtk.Button(label=f"{m}m")
+        self.timer_min_spin.set_valign(Gtk.Align.CENTER)
+        self.timer_min_spin.connect("value-changed", self._on_timer_spin_changed)
+        t_disp_row.append(self.timer_min_spin)
+        t_card.append(t_disp_row)
+
+        t_chips = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        t_chips.set_homogeneous(True)
+        for m, lbl_m in [(15, "15 mnt"), (30, "30 mnt"), (60, "1 jam"), (120, "2 jam"), (180, "3 jam")]:
+            qb = Gtk.Button(label=lbl_m)
             qb.add_css_class("recent-chip")
             qb.connect("clicked", lambda _, mins=m: self.timer_min_spin.set_value(mins))
-            tr1.append(qb)
-        t_card.append(tr1)
+            t_chips.append(qb)
+        t_card.append(t_chips)
 
         self.timer_action_keys = ["lock_sleep", "sleep", "shutdown"]
         self.timer_action_dd = Gtk.DropDown.new_from_strings([
@@ -2787,7 +3671,16 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         ])
         t_card.append(self.timer_action_dd)
 
+        self.timer_state_lbl = Gtk.Label(
+            label="Tidak ada timer aktif. Timer berjalan mandiri di STB walau PC dimatikan.",
+            xalign=0,
+            wrap=True,
+        )
+        self.timer_state_lbl.add_css_class("card-muted")
+        t_card.append(self.timer_state_lbl)
+
         tr2 = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        tr2.set_homogeneous(True)
         b_start_t = self._make_btn("Mulai Timer", "media-playback-start-symbolic", primary=True)
         b_start_t.connect("clicked", self._on_start_timer)
         b_stop_t = self._make_btn("Batalkan Timer", "process-stop-symbolic")
@@ -2797,39 +3690,77 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         t_card.append(tr2)
         cols.append(t_card)
 
-        # Right: Daily Curfew / Parental Schedule (e.g. 22:00 - 06:00)
-        s_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        # Right: Daily Curfew / Parental Schedule with 24H Visual Timeline
+        s_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=11)
         s_card.add_css_class("surface-card")
-        s_card.set_hexpand(True)
+
         sh = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
         sh.append(self._make_icon_badge("weather-clear-night-symbolic", "ico-sky", small=True))
         sk = Gtk.Label(label="JADWAL JAM MALAM OTOMATIS (PARENTAL)", xalign=0)
         sk.add_css_class("card-kicker")
+        sk.set_hexpand(True)
         sh.append(sk)
+        self.sched_pill = Gtk.Label(label="Nonaktif")
+        self.sched_pill.add_css_class("badge-neutral")
+        sh.append(self.sched_pill)
         s_card.append(sh)
 
+        self.sched_timeline = ScheduleTimelineBar("22:00", "06:00", enabled=False)
+        s_card.append(self.sched_timeline)
+
+        s_presets = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        s_presets.set_homogeneous(True)
+        for lbl_p, lt_p, ut_p in [
+            ("Anak 21:00–06:00", "21:00", "06:00"),
+            ("Malam 22:00–06:00", "22:00", "06:00"),
+            ("Dewasa 23:30–06:00", "23:30", "06:00"),
+        ]:
+            pb = Gtk.Button(label=lbl_p)
+            pb.add_css_class("recent-chip")
+            pb.connect("clicked", lambda _, a=lt_p, b=ut_p: self._apply_sched_preset(a, b))
+            s_presets.append(pb)
+        s_card.append(s_presets)
+
+        sr1 = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        sr1.add_css_class("sub-panel")
+        sr1.set_homogeneous(True)
+
+        box_lt = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        kl1 = Gtk.Label(label="Jam Kunci:", xalign=0)
+        kl1.add_css_class("kv-key")
+        self.sched_lock_entry = Gtk.Entry()
+        self.sched_lock_entry.set_text("22:00")
+        self.sched_lock_entry.set_width_chars(6)
+        self.sched_lock_entry.set_hexpand(True)
+        self.sched_lock_entry.connect("changed", lambda *_: self._refresh_sched_timeline())
+        box_lt.append(kl1)
+        box_lt.append(self.sched_lock_entry)
+
+        box_ut = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        kl2 = Gtk.Label(label="Jam Buka:", xalign=0)
+        kl2.add_css_class("kv-key")
+        self.sched_unlock_entry = Gtk.Entry()
+        self.sched_unlock_entry.set_text("06:00")
+        self.sched_unlock_entry.set_width_chars(6)
+        self.sched_unlock_entry.set_hexpand(True)
+        self.sched_unlock_entry.connect("changed", lambda *_: self._refresh_sched_timeline())
+        box_ut.append(kl2)
+        box_ut.append(self.sched_unlock_entry)
+
+        sr1.append(box_lt)
+        sr1.append(box_ut)
+        s_card.append(sr1)
+
         self.sched_state_lbl = Gtk.Label(
-            label="Otomatis kunci app & tidurkan TV setiap malam (mis. jam 22:00) dan buka kembali pagi hari (06:00). Tahan reboot!",
+            label="Otomatis kunci app & tidurkan TV setiap malam dan buka lagi pagi hari (tahan reboot, tidak mengganggu Kunci Tagihan).",
             xalign=0,
             wrap=True,
         )
         self.sched_state_lbl.add_css_class("card-muted")
         s_card.append(self.sched_state_lbl)
 
-        sr1 = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
-        self.sched_lock_entry = Gtk.Entry()
-        self.sched_lock_entry.set_text("22:00")
-        self.sched_lock_entry.set_width_chars(7)
-        self.sched_unlock_entry = Gtk.Entry()
-        self.sched_unlock_entry.set_text("06:00")
-        self.sched_unlock_entry.set_width_chars(7)
-        sr1.append(Gtk.Label(label="Jam Kunci:"))
-        sr1.append(self.sched_lock_entry)
-        sr1.append(Gtk.Label(label="Jam Buka:"))
-        sr1.append(self.sched_unlock_entry)
-        s_card.append(sr1)
-
         sr2 = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        sr2.set_homogeneous(True)
         b_sched_on = self._make_btn("Aktifkan Jadwal", "emblem-ok-symbolic", emerald=True)
         b_sched_on.connect("clicked", lambda *_: self._on_set_schedule(True))
         b_sched_off = self._make_btn("Matikan Jadwal", "process-stop-symbolic")
@@ -2840,55 +3771,296 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         cols.append(s_card)
 
         root.append(cols)
+
+        # 3. SELECTIVE APP LOCK & WHITELIST CARD
+        sel_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        sel_card.add_css_class("surface-card")
+        sel_h = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        sel_h.append(self._make_icon_badge("application-x-executable-symbolic", "ico-teal", small=True))
+        sk2 = Gtk.Label(label="CAKUPAN APLIKASI YANG DIKUNCI (SELECTIVE LOCK & WHITELIST)", xalign=0)
+        sk2.add_css_class("card-kicker")
+        sk2.set_hexpand(True)
+        sel_h.append(sk2)
+
+        b_pick_apps = self._make_btn("Pilih Aplikasi / Whitelist", "document-edit-symbolic")
+        b_pick_apps.connect("clicked", self._open_selective_lock_dialog)
+        sel_h.append(b_pick_apps)
+        sel_card.append(sel_h)
+
+        self.lock_scope_lbl = Gtk.Label(
+            label="Mode saat ini: Kunci semua aplikasi hiburan pihak ketiga (Magisk, Tailscale, Launcher, & Viewer Banner selalu dilindungi).",
+            xalign=0,
+            wrap=True,
+        )
+        self.lock_scope_lbl.add_css_class("card-muted")
+        sel_card.append(self.lock_scope_lbl)
+        root.append(sel_card)
+
         scrolled.set_child(root)
         return scrolled
+
+    def _set_lock_mode_ui(self, mode: str) -> None:
+        self._lock_mode_selected = mode
+        if mode == "banner":
+            self.lock_mode_banner_btn.add_css_class("mode-pill-active")
+            self.lock_mode_sleep_btn.remove_css_class("mode-pill-active")
+        else:
+            self.lock_mode_sleep_btn.add_css_class("mode-pill-active")
+            self.lock_mode_banner_btn.remove_css_class("mode-pill-active")
+
+    def _on_timer_spin_changed(self, spin: Gtk.SpinButton) -> None:
+        mins = int(spin.get_value())
+        if mins >= 60 and mins % 60 == 0:
+            self.timer_big_lbl.set_label(f"{mins // 60} JAM ({mins}m)")
+        else:
+            self.timer_big_lbl.set_label(f"{mins} MENIT")
+
+    def _apply_sched_preset(self, lt: str, ut: str) -> None:
+        self.sched_lock_entry.set_text(lt)
+        self.sched_unlock_entry.set_text(ut)
+        self._refresh_sched_timeline()
+
+    def _refresh_sched_timeline(self) -> None:
+        if hasattr(self, "sched_timeline"):
+            self.sched_timeline.set_schedule(
+                self.sched_lock_entry.get_text().strip(),
+                self.sched_unlock_entry.get_text().strip(),
+                self._lock_state_cache.schedule_enabled,
+            )
+
+    def _sync_lock_hero_meta(self) -> None:
+        dev = self._active_device()
+        if not dev or not hasattr(self, "lock_due_meta_lbl"):
+            return
+        ev = evaluate_billing(dev)
+        parts = [f"STB Aktif: {dev.name} ({dev.preferred_ip() or '-'})", f"Tagihan: {ev.detail_text}"]
+        if dev.rental_price:
+            parts.append(f"Tarif: {format_rupiah(dev.rental_price)}")
+        self.lock_due_meta_lbl.set_label("  •  ".join(parts))
+        if self._lock_use_selective and self._lock_selected_pkgs:
+            self.lock_scope_lbl.set_label(
+                f"Mode Selektif: Hanya {len(self._lock_selected_pkgs)} aplikasi terpilih yang akan dikunci saat klik Kunci STB."
+            )
+        elif dev.lock_excluded_pkgs:
+            self.lock_scope_lbl.set_label(
+                f"Mode Semua Hiburan dengan Whitelist: {len(dev.lock_excluded_pkgs)} aplikasi dikecualikan agar tetap bisa dibuka."
+            )
+        else:
+            self.lock_scope_lbl.set_label(
+                "Mode saat ini: Kunci semua aplikasi hiburan pihak ketiga (Magisk, Tailscale, Launcher, & Viewer Banner selalu dilindungi)."
+            )
+
+    def _open_selective_lock_dialog(self, *_) -> None:
+        serial = self._require_connected()
+        if not serial:
+            return
+        dev = self._active_device()
+        if not self._installed_apps:
+            self._toast("Memuat daftar aplikasi STB dulu — klik lagi setelah selesai.")
+            self._load_installed_apps()
+            return
+        user_apps = [a for a in self._installed_apps if not a.is_system]
+        if not user_apps:
+            self._toast("Tidak ada aplikasi pihak ketiga yang terdeteksi di STB ini.")
+            return
+
+        win = Adw.Window(
+            transient_for=self,
+            modal=True,
+            title="Pilih Aplikasi untuk Dikunci / Dikecualikan",
+            default_width=520,
+            default_height=540,
+        )
+        tv = Adw.ToolbarView()
+        hb = Adw.HeaderBar()
+        b_c = Gtk.Button(label="Batal")
+        b_c.connect("clicked", lambda *_: win.close())
+        hb.pack_start(b_c)
+        b_ok = Gtk.Button(label="Terapkan")
+        b_ok.add_css_class("btn-primary")
+        hb.pack_end(b_ok)
+        tv.add_top_bar(hb)
+
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        box.set_margin_top(14)
+        box.set_margin_bottom(14)
+        box.set_margin_start(16)
+        box.set_margin_end(16)
+
+        info = Gtk.Label(
+            label="Centang aplikasi yang BOLEH DIKUNCI. Aplikasi yang tidak dicentang akan otomatis masuk Whitelist (tetap bisa dibuka saat STB terkunci).",
+            xalign=0,
+            wrap=True,
+        )
+        info.add_css_class("card-muted")
+        box.append(info)
+
+        sc = Gtk.ScrolledWindow()
+        sc.set_vexpand(True)
+        lb = Gtk.ListBox()
+        lb.set_selection_mode(Gtk.SelectionMode.NONE)
+        lb.add_css_class("boxed-list")
+
+        excluded_set = set(dev.lock_excluded_pkgs if dev else [])
+        checks: list[tuple[Gtk.CheckButton, InstalledApp]] = []
+        for a in user_apps:
+            r = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+            r.add_css_class("list-row-pad")
+            chk = Gtk.CheckButton(label=f"{a.name}  ({a.package})")
+            chk.set_active(a.package not in excluded_set)
+            r.append(chk)
+            lb.append(r)
+            checks.append((chk, a))
+        sc.set_child(lb)
+        box.append(sc)
+
+        def on_apply(*_) -> None:
+            checked = [a.package for c, a in checks if c.get_active()]
+            unchecked = [a.package for c, a in checks if not c.get_active()]
+            if dev:
+                dev.lock_excluded_pkgs = unchecked
+                self.fleet.save()
+            self._lock_selected_pkgs = set(checked)
+            self._lock_use_selective = len(unchecked) > 0
+            self._sync_lock_hero_meta()
+            self._toast(f"Cakupan kunci disimpan: {len(checked)} dikunci, {len(unchecked)} di-whitelist.")
+            win.close()
+
+        b_ok.connect("clicked", on_apply)
+        tv.set_content(box)
+        win.set_content(tv)
+        win.present()
+
+    def _on_lock_primary_clicked(self, *_) -> None:
+        use_banner = self._lock_mode_selected == "banner"
+        self._on_lock_stb(sleep_screen=(not use_banner), shutdown_after=False, billing_banner=use_banner)
 
     def _load_lock_state(self) -> None:
         serial = self._require_connected()
         if not serial:
             return
+        self._sync_lock_hero_meta()
         self.header_spinner.start()
         self.lock_loading.set_loading(True)
         threading.Thread(target=lambda: GLib.idle_add(self._render_lock_state, get_lock_state(serial)), daemon=True).start()
 
     def _render_lock_state(self, st: LockState) -> None:
+        self._lock_state_cache = st
         self.header_spinner.stop()
         self.lock_loading.set_loading(False)
         dev = self._active_device()
-        if dev and dev.is_locked != st.is_locked:
+        if dev and (dev.is_locked != st.is_locked or dev.lock_mode != st.lock_mode):
             dev.is_locked = st.is_locked
+            dev.lock_mode = st.lock_mode
             self.fleet.save()
             self._render_fleet_list()
+            self._render_billing_page()
 
+        for cls in ("lock-hero-open", "lock-hero-locked"):
+            self.lock_hero_card.remove_css_class(cls)
         for cls in ("badge-online", "badge-offline"):
             self.lock_status_badge.remove_css_class(cls)
+
         if st.is_locked:
+            self.lock_hero_card.add_css_class("lock-hero-locked")
+            mode_txt = "BANNER JATUH TEMPO" if st.lock_mode == "banner" else "MODE SLEEP"
+            self.lock_hero_title.set_label(f"STB TERKUNCI — {mode_txt}")
             self.lock_status_badge.set_label(f"TERKUNCI ({st.disabled_count} app)")
             self.lock_status_badge.add_css_class("badge-offline")
-            self.lock_detail_lbl.set_label(f"STB sedang dikunci ({st.disabled_count} app hiburan dibekukan). Alasan: {st.reason or '-'}")
+            self.lock_detail_lbl.set_label(
+                f"{st.disabled_count} aplikasi hiburan dibekukan • Alasan: {st.reason or '-'}"
+            )
         else:
+            self.lock_hero_card.add_css_class("lock-hero-open")
+            self.lock_hero_title.set_label("STB Normal — Semua Aplikasi Aktif")
             self.lock_status_badge.set_label("Normal / Terbuka")
             self.lock_status_badge.add_css_class("badge-online")
-            self.lock_detail_lbl.set_label("STB dalam kondisi normal (semua aplikasi dapat dibuka).")
+            self.lock_detail_lbl.set_label("STB dalam kondisi normal (semua aplikasi hiburan dapat dibuka).")
 
-        self.timer_state_lbl.set_label(f"Timer aktif: {st.timer_desc}" if st.timer_active else "Tidak ada timer aktif.")
+        self._sync_lock_hero_meta()
+
+        for cls in ("badge-amber", "badge-neutral"):
+            self.timer_pill.remove_css_class(cls)
+        if st.timer_active:
+            self.timer_pill.set_label("Aktif")
+            self.timer_pill.add_css_class("badge-amber")
+            self.timer_state_lbl.set_label(f"Timer berjalan di STB: {st.timer_desc}")
+        else:
+            self.timer_pill.set_label("Standby")
+            self.timer_pill.add_css_class("badge-neutral")
+            self.timer_state_lbl.set_label("Tidak ada timer aktif. Timer berjalan mandiri di STB walau PC dimatikan.")
+
         self.sched_lock_entry.set_text(st.schedule_lock_time)
         self.sched_unlock_entry.set_text(st.schedule_unlock_time)
+        for cls in ("badge-online", "badge-neutral"):
+            self.sched_pill.remove_css_class(cls)
         if st.schedule_enabled:
-            self.sched_state_lbl.set_label(f"Jadwal AKTIF di STB: kunci tiap jam {st.schedule_lock_time}, buka tiap jam {st.schedule_unlock_time}.")
+            self.sched_pill.set_label("Aktif")
+            self.sched_pill.add_css_class("badge-online")
+            self.sched_state_lbl.set_label(
+                f"Jadwal AKTIF di STB: kunci otomatis jam {st.schedule_lock_time}, buka kembali jam {st.schedule_unlock_time}."
+            )
         else:
-            self.sched_state_lbl.set_label("Jadwal jam malam belum aktif. Atur jam kunci & jam buka lalu klik 'Aktifkan Jadwal'.")
+            self.sched_pill.set_label("Nonaktif")
+            self.sched_pill.add_css_class("badge-neutral")
+            self.sched_state_lbl.set_label("Jadwal jam malam belum aktif. Pilih preset atau atur jam lalu klik 'Aktifkan Jadwal'.")
+        self.sched_timeline.set_schedule(st.schedule_lock_time, st.schedule_unlock_time, st.schedule_enabled)
 
-    def _on_lock_stb(self, sleep_screen: bool = True, shutdown_after: bool = False) -> None:
+    def _on_lock_stb(self, sleep_screen: bool = True, shutdown_after: bool = False, billing_banner: bool = False) -> None:
         serial = self._require_connected()
         if not serial:
             return
-        reason = self.lock_reason_entry.get_text().strip() or "Dikunci oleh admin"
-        self._run_bg(
-            lambda: lock_stb(serial, reason=reason, sleep_screen=sleep_screen, shutdown_after=shutdown_after),
-            "Mengunci aplikasi hiburan di STB...",
-            on_done=lambda ok, _: self._load_lock_state() if ok and not shutdown_after else None,
+        dev = self._active_device()
+        dev_name = dev.name if dev else serial
+        ev = evaluate_billing(dev) if dev else None
+        reason = self.lock_reason_entry.get_text().strip() or (
+            f"Jatuh tempo ({ev.due_date_str})" if (billing_banner and ev and ev.due_date_str != "—") else "Dikunci oleh admin"
         )
+        mode_desc = (
+            "Layar TV tetap MENYALA menampilkan Banner Jatuh Tempo + kontak pembayaran admin"
+            if billing_banner
+            else "Layar TV akan ditidurkan (Sleep)"
+        )
+        dlg = Adw.AlertDialog(
+            heading=f"Konfirmasi Kunci — {dev_name}?",
+            body=(
+                f"Target STB : {dev_name} ({serial})\n"
+                f"Mode Kunci : {mode_desc}\n"
+                f"Alasan     : {reason}\n\n"
+                "Pastikan nama STB di atas sudah benar. Tailscale & akses admin tetap aktif 100%."
+            ),
+        )
+        dlg.add_response("cancel", "Batal")
+        dlg.add_response("go", "Kunci STB Ini")
+        dlg.set_response_appearance("go", Adw.ResponseAppearance.DESTRUCTIVE)
+
+        def on_resp(d: Adw.AlertDialog, res: Gio.AsyncResult) -> None:
+            if d.choose_finish(res) != "go":
+                return
+            sel_pkgs = list(self._lock_selected_pkgs) if (self._lock_use_selective and self._lock_selected_pkgs) else None
+            excl_pkgs = dev.lock_excluded_pkgs if dev else None
+            self._run_bg(
+                lambda: lock_stb(
+                    serial,
+                    reason=reason,
+                    sleep_screen=sleep_screen,
+                    shutdown_after=shutdown_after,
+                    billing_banner=billing_banner,
+                    banner_title=self.cfg.billing_banner_title,
+                    banner_message=self.cfg.billing_banner_message,
+                    customer_name=dev_name,
+                    due_date_text=ev.due_date_str if ev else "",
+                    amount_text=format_rupiah(dev.rental_price) if dev else "",
+                    admin_name=self.cfg.billing_admin_name,
+                    admin_contact=self.cfg.billing_admin_contact,
+                    selected_packages=sel_pkgs,
+                    excluded_packages=excl_pkgs,
+                ),
+                "Mengunci STB & menampilkan Banner TV..." if billing_banner else "Mengunci aplikasi hiburan di STB...",
+                on_done=lambda ok, _: self._load_lock_state() if ok and not shutdown_after else None,
+            )
+
+        dlg.choose(self, None, on_resp)
 
     def _on_unlock_stb(self, *_) -> None:
         serial = self._require_connected()
@@ -3075,6 +4247,7 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         for label, icon, cb, danger in [
             ("Log Tailscale", "utilities-terminal-symbolic", self._on_view_tailscale_log, False),
             ("Log Magisk", "document-properties-symbolic", self._on_view_magisk_log, False),
+            ("Logcat Error", "dialog-warning-symbolic", self._on_view_logcat_error, False),
             ("Pangkas Cache Semua App", "edit-clear-all-symbolic", self._on_trim_caches, False),
             ("Reboot Recovery", "system-reboot-symbolic", self._on_reboot_recovery, True),
         ]:
@@ -3084,8 +4257,179 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         sys_card.append(maint_row)
         root.append(sys_card)
 
+        # Jaringan, Private DNS AdGuard, Layar HDMI/DPI & Auto-Start Boot App Card
+        net_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        net_card.add_css_class("surface-card")
+
+        nhdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        nhdr.append(self._make_icon_badge("network-wireless-symbolic", "ico-teal", small=True))
+        nk = Gtk.Label(label="JARINGAN, PRIVATE DNS (BLOKIR IKLAN), LAYAR HDMI & BOOT APP", xalign=0)
+        nk.add_css_class("card-kicker")
+        nk.set_hexpand(True)
+        nhdr.append(nk)
+        b_ref_net = self._make_btn("Muat Info", "view-refresh-symbolic")
+        b_ref_net.connect("clicked", lambda *_: self._load_network_and_display_info())
+        nhdr.append(b_ref_net)
+        net_card.append(nhdr)
+
+        net_cols = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        net_cols.set_homogeneous(True)
+
+        # Sub-panel 1: Wi-Fi + Private DNS + Ping Test
+        p_wifi = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        p_wifi.add_css_class("sub-panel")
+        w_k = Gtk.Label(label="WI-FI, PRIVATE DNS & PING", xalign=0)
+        w_k.add_css_class("kv-key")
+        p_wifi.append(w_k)
+        self.net_wifi_lbl = Gtk.Label(label="Wi-Fi: — • DNS: —", xalign=0, wrap=True)
+        self.net_wifi_lbl.add_css_class("kv-val")
+        p_wifi.append(self.net_wifi_lbl)
+
+        dns_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        for lbl_d, mode_d, host_d in [
+            ("AdGuard DNS", "hostname", "dns.adguard-dns.com"),
+            ("Cloudflare", "hostname", "1dot1dot1dot1.cloudflare-dns.com"),
+            ("DNS Off", "off", ""),
+        ]:
+            bd = Gtk.Button(label=lbl_d)
+            bd.add_css_class("recent-chip")
+            bd.connect("clicked", lambda _, m=mode_d, h=host_d: self._on_set_private_dns(m, h))
+            dns_row.append(bd)
+        p_wifi.append(dns_row)
+
+        b_ping = self._make_btn("Tes Ping Internet STB (1.1.1.1)", "network-transmit-receive-symbolic", primary=True)
+        b_ping.connect("clicked", self._on_run_ping_test)
+        p_wifi.append(b_ping)
+        net_cols.append(p_wifi)
+
+        # Sub-panel 2: HDMI Resolution & DPI
+        p_disp = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        p_disp.add_css_class("sub-panel")
+        d_k = Gtk.Label(label="LAYAR HDMI & SKALA DPI", xalign=0)
+        d_k.add_css_class("kv-key")
+        p_disp.append(d_k)
+        self.net_disp_lbl = Gtk.Label(label="Resolusi: — • DPI: —", xalign=0, wrap=True)
+        self.net_disp_lbl.add_css_class("kv-val")
+        p_disp.append(self.net_disp_lbl)
+
+        res_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        for lbl_r, sz in [("1080p", "1920x1080"), ("720p", "1280x720"), ("Reset Res", "reset")]:
+            br = Gtk.Button(label=lbl_r)
+            br.add_css_class("recent-chip")
+            br.connect("clicked", lambda _, s=sz: self._on_set_display_size(s))
+            res_row.append(br)
+        p_disp.append(res_row)
+
+        dpi_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        for lbl_dp, dv in [("DPI 240", "240"), ("DPI 320", "320"), ("Reset DPI", "reset")]:
+            bdp = Gtk.Button(label=lbl_dp)
+            bdp.add_css_class("recent-chip")
+            bdp.connect("clicked", lambda _, v=dv: self._on_set_display_dpi(v))
+            dpi_row.append(bdp)
+        p_disp.append(dpi_row)
+        net_cols.append(p_disp)
+
+        # Sub-panel 3: Auto-Start Boot App (Kiosk / IPTV)
+        p_boot = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        p_boot.add_css_class("sub-panel")
+        b_k = Gtk.Label(label="AUTO-START APP SAAT BOOT", xalign=0)
+        b_k.add_css_class("kv-key")
+        p_boot.append(b_k)
+        self.net_boot_lbl = Gtk.Label(label="Belum diatur (masuk Launcher biasa)", xalign=0, wrap=True)
+        self.net_boot_lbl.add_css_class("kv-val")
+        p_boot.append(self.net_boot_lbl)
+
+        boot_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        b_go_apps = self._make_btn("Pilih dari Daftar App", "application-x-executable-symbolic", emerald=True)
+        b_go_apps.connect("clicked", lambda *_: self._switch_page("apps"))
+        b_clr_boot = self._make_btn("Matikan", "process-stop-symbolic")
+        b_clr_boot.connect("clicked", lambda *_: self._on_clear_boot_app())
+        boot_row.append(b_go_apps)
+        boot_row.append(b_clr_boot)
+        p_boot.append(boot_row)
+        net_cols.append(p_boot)
+
+        net_card.append(net_cols)
+        root.append(net_card)
+
         scrolled.set_child(root)
         return scrolled
+
+    def _load_network_and_display_info(self) -> None:
+        serial = self._require_connected()
+        if not serial:
+            return
+
+        def worker() -> None:
+            ni = get_stb_network_info(serial)
+            di = get_display_info(serial)
+            ba = get_boot_app(serial)
+            GLib.idle_add(self._render_network_and_display_info, ni, di, ba)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _render_network_and_display_info(self, ni: StbNetworkInfo, di: StbDisplayInfo, boot_pkg: str) -> None:
+        self._boot_app_pkg = boot_pkg
+        if not hasattr(self, "net_wifi_lbl"):
+            return
+        dns_txt = ni.private_dns_host if ni.private_dns_mode == "hostname" else (ni.private_dns_mode or "off")
+        spd = f" ({ni.wifi_speed_mbps} Mbps)" if ni.wifi_speed_mbps else ""
+        self.net_wifi_lbl.set_label(f"{ni.wifi_ssid} • {ni.wifi_quality}{spd}\nPrivate DNS: {dns_txt}")
+        sz = di.override_size or di.physical_size
+        dp = di.override_density or di.physical_density
+        self.net_disp_lbl.set_label(f"Resolusi: {sz}\nSkala DPI: {dp}")
+        self.net_boot_lbl.set_label(f"Aktif: {boot_pkg}" if boot_pkg else "Belum diatur (masuk Launcher biasa)")
+
+    def _on_set_private_dns(self, mode: str, host: str) -> None:
+        serial = self._require_connected()
+        if serial:
+            self._run_bg(
+                lambda: set_stb_private_dns(serial, mode, host),
+                "Mengatur Private DNS STB...",
+                on_done=lambda ok, _: self._load_network_and_display_info() if ok else None,
+            )
+
+    def _on_run_ping_test(self, *_) -> None:
+        serial = self._require_connected()
+        if serial:
+            self._run_bg(lambda: run_stb_ping_test(serial, "1.1.1.1", 4), "Menjalankan Ping Test dari STB...")
+
+    def _on_set_display_size(self, sz: str) -> None:
+        serial = self._require_connected()
+        if serial:
+            self._run_bg(
+                lambda: set_display_size(serial, sz),
+                f"Mengubah resolusi layar STB ({sz})...",
+                on_done=lambda ok, _: self._load_network_and_display_info() if ok else None,
+            )
+
+    def _on_set_display_dpi(self, dpi: str) -> None:
+        serial = self._require_connected()
+        if serial:
+            self._run_bg(
+                lambda: set_display_density(serial, dpi),
+                f"Mengubah skala DPI STB ({dpi})...",
+                on_done=lambda ok, _: self._load_network_and_display_info() if ok else None,
+            )
+
+    def _on_clear_boot_app(self) -> None:
+        serial = self._require_connected()
+        if serial:
+            self._run_bg(
+                lambda: set_boot_app(serial, ""),
+                "Menonaktifkan Auto-Start Boot App...",
+                on_done=lambda ok, _: self._load_network_and_display_info() if ok else None,
+            )
+
+    def _on_view_logcat_error(self, *_) -> None:
+        serial = self._require_connected()
+        if not serial:
+            return
+        self._toast("Mengambil log error terbaru (Logcat) dari STB...")
+        threading.Thread(
+            target=lambda: GLib.idle_add(self._show_text_window, "Diagnostic Logcat Error (STB)", get_recent_logcat(serial, 150, "E")),
+            daemon=True,
+        ).start()
 
     # ------------------------------------------------------------------
     # PAGE 7: SETTINGS (ADAPTIVE ANDROID + SYSTEM DEPENDENCY CHECK + ABOUT)
@@ -3213,6 +4557,51 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         self.root_row.connect("notify::active", self._on_settings_changed)
         term_group.add(self.root_row)
         page.add(term_group)
+
+        # Billing & TV Banner Defaults
+        bill_grp = Adw.PreferencesGroup(
+            title="Identitas Tagihan dan Banner Jatuh Tempo TV",
+            description="Ditampilkan otomatis di layar TV klien saat STB dikunci dengan mode Banner Jatuh Tempo.",
+        )
+        self.bill_admin_row = Adw.EntryRow(title="Nama Admin / Usaha")
+        self.bill_admin_row.connect("changed", self._on_settings_changed)
+        bill_grp.add(self.bill_admin_row)
+
+        self.bill_contact_row = Adw.EntryRow(title="Kontak WA dan Info Pembayaran (Rekening / QRIS)")
+        self.bill_contact_row.connect("changed", self._on_settings_changed)
+        bill_grp.add(self.bill_contact_row)
+
+        self.bill_title_row = Adw.EntryRow(title="Judul Banner Jatuh Tempo")
+        self.bill_title_row.connect("changed", self._on_settings_changed)
+        bill_grp.add(self.bill_title_row)
+
+        self.bill_msg_row = Adw.EntryRow(title="Pesan Banner Jatuh Tempo")
+        self.bill_msg_row.connect("changed", self._on_settings_changed)
+        bill_grp.add(self.bill_msg_row)
+        page.add(bill_grp)
+
+        # App Updates
+        upd_group = Adw.PreferencesGroup(
+            title="Pembaruan RIF STB Control",
+            description="Cek rilis terbaru secara ringan dari GitHub Releases (1x saat buka aplikasi).",
+        )
+        self.chk_upd_row = Adw.SwitchRow(
+            title="Cek Update Otomatis Saat Aplikasi Dibuka",
+            subtitle="Menampilkan banner pemberitahuan jika versi baru tersedia",
+        )
+        self.chk_upd_row.connect("notify::active", self._on_settings_changed)
+        upd_group.add(self.chk_upd_row)
+
+        upd_now_row = Adw.ActionRow(
+            title=f"Versi Terpasang: v{__version__}",
+            subtitle="Klik untuk memeriksa versi terbaru di GitHub sekarang",
+        )
+        b_chk_upd = self._make_btn("Cek Update", "software-update-available-symbolic", primary=True)
+        b_chk_upd.set_valign(Gtk.Align.CENTER)
+        b_chk_upd.connect("clicked", lambda *_: self._check_for_updates(manual=True))
+        upd_now_row.add_suffix(b_chk_upd)
+        upd_group.add(upd_now_row)
+        page.add(upd_group)
 
         # Backup & Restore Fleet JSON
         bk_group = Adw.PreferencesGroup(
@@ -3352,10 +4741,40 @@ class RifStbControlWindow(Adw.ApplicationWindow):
             self.awake_row.set_active(self.cfg.scrcpy_stay_awake)
             self.term_row.set_selected(self.term_keys.index(self.cfg.terminal_app) if self.cfg.terminal_app in self.term_keys else 0)
             self.root_row.set_active(self.cfg.terminal_root)
+            self.bill_admin_row.set_text(self.cfg.billing_admin_name)
+            self.bill_contact_row.set_text(self.cfg.billing_admin_contact)
+            self.bill_title_row.set_text(self.cfg.billing_banner_title)
+            self.bill_msg_row.set_text(self.cfg.billing_banner_message)
+            self.chk_upd_row.set_active(self.cfg.check_updates_on_start)
             self._sync_scrcpy_custom_rows()
             self._update_mode_labels()
         finally:
             self._loading_cfg = False
+
+    def _check_for_updates(self, manual: bool = False) -> None:
+        if manual:
+            self._toast("Memeriksa versi terbaru di GitHub...")
+
+        def worker() -> None:
+            res = check_app_update(__version__)
+            GLib.idle_add(self._on_update_checked, res, manual)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_update_checked(self, res: UpdateCheckResult, manual: bool) -> None:
+        if res.has_update:
+            self._latest_update_url = res.release_url
+            self.update_banner_lbl.set_label(
+                f"Versi baru RIF STB Control v{res.latest_version} tersedia! (Terpasang: v{__version__})"
+            )
+            self.update_banner.set_visible(True)
+            if manual:
+                self._toast(f"Update tersedia: v{res.latest_version}!")
+        elif manual:
+            if res.checked:
+                self._toast(f"RIF STB Control v{__version__} sudah versi terbaru!")
+            else:
+                self._toast("Gagal mengecek update (cek koneksi internet).")
 
     def _sync_scrcpy_custom_rows(self) -> None:
         is_custom = self.cfg.scrcpy_preset == "custom"
@@ -3382,6 +4801,11 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         self.cfg.scrcpy_stay_awake = self.awake_row.get_active()
         self.cfg.terminal_app = self.term_keys[self.term_row.get_selected()]
         self.cfg.terminal_root = self.root_row.get_active()
+        self.cfg.billing_admin_name = self.bill_admin_row.get_text().strip() or "Admin Layanan STB"
+        self.cfg.billing_admin_contact = self.bill_contact_row.get_text().strip()
+        self.cfg.billing_banner_title = self.bill_title_row.get_text().strip() or "LAYANAN STB DITANGGUHKAN"
+        self.cfg.billing_banner_message = self.bill_msg_row.get_text().strip() or self.cfg.billing_banner_message
+        self.cfg.check_updates_on_start = self.chk_upd_row.get_active()
         self.cfg.save()
         self._sync_scrcpy_custom_rows()
         self._update_mode_labels()
@@ -3538,6 +4962,7 @@ class RifStbControlWindow(Adw.ApplicationWindow):
             self._update_mode_labels()
             self._refresh_device_switcher()
             self._render_fleet_list()
+            self._render_billing_page()
 
             self._log(f"Tersambung ke {dev.name} ({st.serial}, {st.via_label}, {ping_str}) — Layar: {st.foreground_name}")
             if manual:
@@ -3575,6 +5000,7 @@ class RifStbControlWindow(Adw.ApplicationWindow):
             self.gauge_disk.set_value(0.0, "—", "Offline")
             self._refresh_device_switcher()
             self._render_fleet_list()
+            self._render_billing_page()
             self._log(f"{dev.name} offline: {st.error}")
             if manual:
                 self._toast(f"{dev.name} tidak tersambung")

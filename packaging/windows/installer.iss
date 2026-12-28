@@ -4,7 +4,7 @@
 ; ==============================================================================
 
 #define MyAppName "RIF STB Control"
-#define MyAppVersion "6.8.1"
+#define MyAppVersion "7.0.0"
 #define MyAppPublisher "Ruang Rifai"
 #define MyAppURL "https://github.com/mohnipaki27/rif-stb-control"
 #define MyAppExeName "RIF-STB-Control.exe"

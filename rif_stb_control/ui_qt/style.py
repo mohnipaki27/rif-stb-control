@@ -665,4 +665,93 @@ QLabel#ToastBanner {
     font-weight: 600;
     padding: 9px 16px;
 }
+
+/* v7.0 Modern Lock Hero, Billing KPIs, Update Banner & Sub-Panels */
+QFrame[card="lockHeroOpen"] {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 rgba(16, 185, 129, 0.16), stop:0.55 #0f1726, stop:1 rgba(14, 165, 233, 0.12));
+    border: 1px solid rgba(16, 185, 129, 0.36);
+    border-radius: 16px;
+}
+QFrame[card="lockHeroLocked"] {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 rgba(244, 63, 94, 0.24), stop:0.55 #1c0e16, stop:1 rgba(245, 158, 11, 0.14));
+    border: 1px solid rgba(244, 63, 94, 0.50);
+    border-radius: 16px;
+}
+QFrame[card="subPanel"] {
+    background-color: rgba(9, 14, 23, 0.78);
+    border: 1px solid rgba(148, 163, 184, 0.16);
+    border-radius: 12px;
+}
+QFrame[card="updateBanner"] {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 rgba(14, 165, 233, 0.22), stop:1 rgba(16, 185, 129, 0.18));
+    border: 1px solid rgba(56, 189, 248, 0.45);
+    border-radius: 12px;
+}
+QFrame[kpi="danger"] {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 rgba(244, 63, 94, 0.20), stop:1 #0f1624);
+    border: 1px solid rgba(244, 63, 94, 0.40);
+    border-radius: 14px;
+}
+QFrame[kpi="amber"] {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 rgba(245, 158, 11, 0.18), stop:1 #0f1624);
+    border: 1px solid rgba(245, 158, 11, 0.38);
+    border-radius: 14px;
+}
+QFrame[kpi="emerald"] {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 rgba(16, 185, 129, 0.18), stop:1 #0f1624);
+    border: 1px solid rgba(16, 185, 129, 0.38);
+    border-radius: 14px;
+}
+QFrame[kpi="sky"] {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 rgba(56, 189, 248, 0.18), stop:1 #0f1624);
+    border: 1px solid rgba(56, 189, 248, 0.36);
+    border-radius: 14px;
+}
+QLabel[role="kpiNum"] {
+    font-size: 22px;
+    font-weight: 800;
+    color: #f8fafc;
+}
+QLabel[role="kpiSub"] {
+    font-size: 11px;
+    color: #94a3b8;
+    font-weight: 600;
+}
+QLabel[role="timerBig"] {
+    font-family: "Cascadia Mono", "Consolas", monospace;
+    font-size: 24px;
+    font-weight: 800;
+    color: #f8fafc;
+    background-color: rgba(9, 14, 23, 0.85);
+    border: 1px solid rgba(245, 158, 11, 0.30);
+    border-radius: 11px;
+    padding: 8px 12px;
+}
+QLabel[navBadge="danger"] {
+    background-color: rgba(244, 63, 94, 0.25);
+    border: 1px solid rgba(244, 63, 94, 0.55);
+    color: #fda4af;
+    border-radius: 9px;
+    padding: 1px 6px;
+    font-size: 10px;
+    font-weight: 800;
+}
+QPushButton[modePill="true"] {
+    background-color: rgba(15, 23, 42, 0.85);
+    border: 1px solid rgba(148, 163, 184, 0.22);
+    color: #94a3b8;
+    border-radius: 9px;
+    padding: 6px 12px;
+    font-size: 12px;
+    font-weight: 700;
+}
+QPushButton[modePill="true"]:hover {
+    border-color: rgba(56, 189, 248, 0.45);
+    color: #e2e8f0;
+}
+QPushButton[modePill="true"][active="true"] {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 rgba(37, 99, 235, 0.30), stop:1 rgba(2, 132, 199, 0.26));
+    border-color: rgba(56, 189, 248, 0.65);
+    color: #e0f2fe;
+}
 """

@@ -918,4 +918,115 @@ button:disabled {
     color: #e2e8f0;
     font-weight: 600;
 }
+
+/* v7.0 Modern Lock Hero, Billing KPIs, Update Banner & Sub-Panels */
+.lock-hero-open {
+    background: linear-gradient(135deg, rgba(16, 185, 129, 0.14) 0%, rgba(15, 23, 38, 0.96) 55%, rgba(14, 165, 233, 0.10) 100%);
+    border: 1px solid rgba(16, 185, 129, 0.34);
+    border-radius: 18px;
+    padding: 18px 20px;
+}
+
+.lock-hero-locked {
+    background: linear-gradient(135deg, rgba(244, 63, 94, 0.22) 0%, rgba(28, 14, 22, 0.96) 55%, rgba(245, 158, 11, 0.12) 100%);
+    border: 1px solid rgba(244, 63, 94, 0.48);
+    border-radius: 18px;
+    padding: 18px 20px;
+}
+
+.timer-big-display {
+    font-family: monospace;
+    font-size: 26px;
+    font-weight: 800;
+    color: #f8fafc;
+    letter-spacing: 0.5px;
+    background-color: rgba(9, 14, 23, 0.78);
+    border: 1px solid rgba(245, 158, 11, 0.28);
+    border-radius: 12px;
+    padding: 10px 14px;
+}
+
+.kpi-card {
+    background: linear-gradient(180deg, rgba(20, 29, 46, 0.96) 0%, rgba(13, 19, 31, 0.98) 100%);
+    border: 1px solid rgba(148, 163, 184, 0.16);
+    border-radius: 15px;
+    padding: 14px 16px;
+}
+
+.kpi-danger {
+    background: linear-gradient(145deg, rgba(244, 63, 94, 0.18) 0%, rgba(15, 22, 36, 0.96) 100%);
+    border-color: rgba(244, 63, 94, 0.38);
+}
+
+.kpi-amber {
+    background: linear-gradient(145deg, rgba(245, 158, 11, 0.16) 0%, rgba(15, 22, 36, 0.96) 100%);
+    border-color: rgba(245, 158, 11, 0.36);
+}
+
+.kpi-emerald {
+    background: linear-gradient(145deg, rgba(16, 185, 129, 0.16) 0%, rgba(15, 22, 36, 0.96) 100%);
+    border-color: rgba(16, 185, 129, 0.36);
+}
+
+.kpi-sky {
+    background: linear-gradient(145deg, rgba(56, 189, 248, 0.16) 0%, rgba(15, 22, 36, 0.96) 100%);
+    border-color: rgba(56, 189, 248, 0.34);
+}
+
+.kpi-num {
+    font-size: 24px;
+    font-weight: 800;
+    color: #f8fafc;
+}
+
+.kpi-sub {
+    font-size: 11.5px;
+    color: #94a3b8;
+    font-weight: 600;
+}
+
+.nav-badge-danger {
+    background-color: rgba(244, 63, 94, 0.24);
+    border: 1px solid rgba(244, 63, 94, 0.55);
+    color: #fda4af;
+    border-radius: 999px;
+    padding: 1px 7px;
+    font-size: 10.5px;
+    font-weight: 800;
+}
+
+.update-banner {
+    background: linear-gradient(135deg, rgba(14, 165, 233, 0.20) 0%, rgba(16, 185, 129, 0.16) 100%);
+    border: 1px solid rgba(56, 189, 248, 0.42);
+    border-radius: 14px;
+    padding: 10px 14px;
+}
+
+.sub-panel {
+    background-color: rgba(9, 14, 23, 0.72);
+    border: 1px solid rgba(148, 163, 184, 0.14);
+    border-radius: 13px;
+    padding: 12px 14px;
+}
+
+.mode-pill {
+    background-color: rgba(15, 23, 42, 0.85);
+    border: 1px solid rgba(148, 163, 184, 0.20);
+    color: #94a3b8;
+    border-radius: 10px;
+    padding: 7px 12px;
+    font-size: 12px;
+    font-weight: 700;
+}
+
+.mode-pill:hover {
+    border-color: rgba(56, 189, 248, 0.42);
+    color: #e2e8f0;
+}
+
+.mode-pill-active {
+    background: linear-gradient(135deg, rgba(37, 99, 235, 0.28) 0%, rgba(2, 132, 199, 0.24) 100%);
+    border-color: rgba(56, 189, 248, 0.62);
+    color: #e0f2fe;
+}
 """

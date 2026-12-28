@@ -52,8 +52,8 @@ jobs:
             *Developed by **Ruang Rifai***
 
             ### 🪟 Windows 10 / 11 (64-bit) — Langsung Pakai!
-            - **`RIF-STB-Control-v6.8.1-Windows-Setup.exe`** — Installer modern (sudah **include Python, `adb.exe`, `scrcpy.exe`, dan opsi installer resmi Tailscale Windows** — tinggal klik Next → Install → Finish! Aman langsung timpa versi lama tanpa pop-up `adb.exe` nyangkut).
-            - **`RIF-STB-Control-v6.8.1-Windows-Portable.zip`** — Versi portable tanpa install.
+            - **`RIF-STB-Control-v7.0.0-Windows-Setup.exe`** — Installer modern (sudah **include Python, `adb.exe`, `scrcpy.exe`, dan opsi installer resmi Tailscale Windows** — aman langsung timpa versi lama tanpa pop-up `adb.exe` nyangkut).
+            - **`RIF-STB-Control-v7.0.0-Windows-Portable.zip`** — Versi portable tanpa install.
             - **`SHA256SUMS.txt`** — Checksum SHA-256 resmi untuk verifikasi keaslian file.
 
             ### 🐧 Linux (Arch/CachyOS, Ubuntu/Debian/Mint, Fedora, openSUSE)
@@ -67,14 +67,14 @@ jobs:
             - File `.exe` dan `.zip` ini dibangun **100% otomatis dari source code publik** oleh server GitHub Actions (bukan di-compile di komputer pribadi) dan dilengkapi **GitHub Build Provenance Attestation** serta **`SHA256SUMS.txt`**.
             - Jika Windows SmartScreen muncul saat pertama kali menjalankan `.exe` (*karena proyek open-source indie belum memakai sertifikat komersial berbayar*), klik **More info → Run anyway** — atau verifikasi hash-nya dulu di PowerShell:
               ```powershell
-              Get-FileHash RIF-STB-Control-v6.8.1-Windows-Setup.exe -Algorithm SHA256
+              Get-FileHash RIF-STB-Control-v7.0.0-Windows-Setup.exe -Algorithm SHA256
               ```
 
-            ### ✨ Yang Baru di v6.8.1 (Audit Kode Menyeluruh & Stabilitas)
-            - **🛡️ Fix `pkill -f` Self-Kill & `nohup` Hang:** Setup Tailscale 1-Klik, Timer Hitung Mundur, dan Jadwal Jam Malam kini jauh lebih stabil di semua tipe STB (termasuk STB lambat) tanpa risiko subshell mati sendiri atau menggantung.
-            - **🔄 Update Windows Mulus Tanpa Nyangkut `adb.exe`:** Installer Windows kini otomatis menutup proses latar belakang `adb.exe` sebelum menimpa file — langsung klik Next → Install tanpa pop-up *"File in use"*.
-            - **🔧 Fix Tombol `Pasang Tailscale` di Dalam Aplikasi Windows:** Memperbaiki deteksi path `tools\tailscale-setup-latest.exe` pada paket `.exe` (`PyInstaller --onedir`).
-            - **✨ Perbaikan Keandalan Lainnya:** Bersihkan file temp root sebelum `adb push` (Kunci/Jadwal/APK), escaping karakter khusus di **Ketik Teks** & **Kirim Link YouTube (`&t=`)**, penyimpanan atomik `devices.json` anti-korup, serta guard penuh pada operasi Batch & Scan LAN.
+            ### ✨ Yang Baru di v7.0.0 (Major Release — Billing, TV Banner & Full Upgrade)
+            - **💳 Menu Baru `Tagihan & Sewa STB`:** Monitoring lengkap klien telat bayar, hampir jatuh tempo (H-3), & lunas dengan 4 kartu KPI, badge pengingat merah di sidebar, tombol 1-klik **Lunas (+30h & Otomatis Buka Kunci)**, **Kirim Pengingat H-3**, serta proteksi konfirmasi ketat per perangkat agar tidak pernah salah kunci.
+            - **📺 Mode Kunci Banner Jatuh Tempo (TV Tetap Hidup):** Layar TV klien tetap menyala menampilkan banner tagihan modern (nama klien, tanggal jatuh tempo, nominal, & kontak WA/rekening admin), tahan reboot, dan otomatis hilang bersih saat admin klik Buka Kunci / Lunas.
+            - **🔒 Redesign Total `Kunci & Jadwal`:** Hero status baru, toggle Mode Banner vs Sleep, tampilan Timer monospace besar, **Timeline Visual 24 Jam** untuk Jadwal Jam Malam, serta **Selective App Lock / Whitelist**.
+            - **📣 Pesan ke Layar TV, Keyboard PC, Multi-APK Bundel, DNS AdGuard, Boot App & Cek Update:** Kirim pengumuman ke 1/banyak TV, kontrol Remote TV pakai keyboard PC, Batch Install banyak APK sekaligus, Backup/Restore data app (`.tar.gz`), 1-klik **AdGuard DNS (blokir iklan)** & **Ping Test**, atur **Resolusi HDMI/DPI**, **Auto-Start Boot App (IPTV/Kiosk)**, **Logcat Error**, dan **Cek Update Otomatis**!
           files: |
             release_out/*.exe
             release_out/*.zip

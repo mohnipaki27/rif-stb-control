@@ -2,6 +2,23 @@
 
 Catatan perubahan setiap rilis **RIF STB Control** (*Developed by Ruang Rifai*).
 
+## [7.0.0] — Tagihan & Sewa STB, Banner Jatuh Tempo TV, Redesign Kunci/Jadwal & Fitur Lengkap Teknisi
+- **Menu Baru `Tagihan & Sewa STB` (Khusus Teknisi & Rental STB):**
+  - 4 Kartu KPI langsung di atas (Telat Bayar + nominal tertunggak, Segera Jatuh Tempo H-3, Aktif/Lunas + estimasi bulanan, dan jumlah STB Terkunci) plus badge angka merah otomatis di sidebar saat ada klien telat bayar.
+  - Filter cepat (`Semua`, `Telat`, `H-3`, `Lunas`, `Terkunci`, `Belum Diatur`), pencarian nama/grup/no WA, tombol 1-klik **Lunas (+30h & Otomatis Buka Kunci)**, **Kunci Banner TV**, **Kirim Pengingat H-3**, serta verifikasi konfirmasi ketat per perangkat agar tidak pernah salah kunci STB lain.
+- **Mode Kunci Banner Jatuh Tempo (Layar TV Tetap Menyala):**
+  - STB tetap hidup dan layar menyala menampilkan **Banner Jatuh Tempo HTML5 modern** terbaca dari jarak 3–4 meter berisi nama klien, tanggal jatuh tempo, nominal tagihan, pesan instruksi, dan kontak WhatsApp/rekening admin (tahan reboot & langsung hilang bersih saat admin klik Buka Kunci / Lunas).
+- **Redesign Total Halaman `Kunci & Jadwal`:**
+  - Hero status modern beraksen hijau/merah, pilihan **Mode Kunci** (*Banner Jatuh Tempo — TV Hidup* vs *Kunci + Tidurkan Layar*), chip preset alasan cepat, tampilan **Timer Hitung Mundur** besar monospace, **Visual Timeline Bar 24 Jam** untuk Jadwal Jam Malam (Cairo / QPainter), serta **Selective App Lock / Whitelist** (pilih aplikasi tertentu yang dikunci atau dikecualikan).
+- **Kirim Pesan / Pengumuman ke Layar TV + Shortcut Keyboard PC:**
+  - Halaman **Remote & Pesan TV** kini mendukung navigasi langsung dari keyboard PC (`↑↓←→`, `Enter`, `Backspace/Esc`, `+/-`) dan pengiriman banner pengumuman ke 1 TV maupun **Batch Pesan TV** ke banyak STB sekaligus.
+- **Batch Install Multi-APK (Paket Bundel) & Backup/Restore Data App:**
+  - Pilih banyak file `.apk` sekaligus untuk ditanam berurutan ke puluhan STB, serta fitur **Backup & Restore data aplikasi (`.tar.gz` Root)** dan **Auto-Start App saat Boot (Kiosk / IPTV)** langsung dari daftar aplikasi.
+- **Kontrol Jaringan, Private DNS AdGuard (Blokir Iklan), HDMI/DPI & Logcat Error:**
+  - Halaman **File, Jaringan & Sistem** diperluas dengan info Wi-Fi/RSSI, 1-klik **AdGuard DNS / Cloudflare / Off**, **Tes Ping Internet dari STB**, atur **Resolusi HDMI & Skala DPI**, kelola **Auto-Start Boot App**, dan **Diagnostic Logcat Error**.
+- **Cek Update Otomatis (In-App Update Banner):**
+  - Notifikasi banner ringan di dalam aplikasi bila rilis terbaru tersedia di GitHub Releases.
+
 ## [6.8.1] — Audit Kode Menyeluruh & Perbaikan Stabilitas (Anti-Nyangkut & Anti-Crash)
 - **Fix `pkill -f` Self-Kill Trap (Setup Tailscale, Timer & Jadwal Malam):** Mengganti `pkill -f` yang berpotensi mematikan subshell `su -c` dirinya sendiri dengan `killall`/`pkill -x` serta file PID + pola `[t]imer\.sh`/`[r]if-schedule\.sh`.
 - **Fix `nohup` Hang di `adb shell`:** Menambahkan `</dev/null` pada seluruh daemon latar belakang (`tailscaled`, timer, dan jadwal malam) serta polling aktif soket `tailscaled.sock` hingga 15 detik agar tidak gagal atau menggantung pada STB lambat.

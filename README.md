@@ -12,7 +12,7 @@
 [![UI](https://img.shields.io/badge/UI-GTK4_%7C_Qt6_PySide6-2563eb?style=for-the-badge&logo=qt&logoColor=white)](#️-tech-stack--arsitektur)
 [![Python](https://img.shields.io/badge/Python-3.10+-10b981?style=for-the-badge&logo=python&logoColor=white)](#️-tech-stack--arsitektur)
 [![Tailscale](https://img.shields.io/badge/Remote-Tailscale_P2P-14b8a6?style=for-the-badge&logo=tailscale&logoColor=white)](#-panduan-setup-tailscale-dari-nol-simpel-untuk-pemula--teknisi-10-stb)
-[![Release](https://img.shields.io/badge/Release-v6.8.1-f59e0b?style=for-the-badge&logo=github&logoColor=white)](https://github.com/mohnipaki27/rif-stb-control/releases/latest)
+[![Release](https://img.shields.io/badge/Release-v7.0.0-f59e0b?style=for-the-badge&logo=github&logoColor=white)](https://github.com/mohnipaki27/rif-stb-control/releases/latest)
 [![License](https://img.shields.io/badge/License-MIT-64748b?style=for-the-badge)](LICENSE)
 
 [🪟 Download Windows (.exe)](https://github.com/mohnipaki27/rif-stb-control/releases/latest) •
@@ -25,9 +25,9 @@
 </div>
 
 > [!IMPORTANT]
-> **🎉 Baru di v6.8.1 — RIF STB Control untuk Windows (`.exe`) & Linux!**
-> - Pengguna **Windows 10 / 11 (64-bit)** cukup unduh installer modern **`RIF-STB-Control-v6.8.1-Windows-Setup.exe`** di halaman **[GitHub Releases](https://github.com/mohnipaki27/rif-stb-control/releases/latest)** (sudah termasuk Python, `adb.exe`, `scrcpy.exe`, dan opsi installer resmi **Tailscale Windows** — aman langsung timpa versi lama tanpa pop-up `adb.exe` nyangkut!).
-> - Pembaruan terbaru: **Audit Kode Menyeluruh (Anti-Self-Kill, Anti-Hang, Penyimpanan Atomik `devices.json`)**, **Fix Stuck 55% Setup Tailscale B860H V2**, **Ikon Asli Aplikasi**, **Tombol `Buka di TV` + `Scrcpy` Mandiri (Virtual Display Android 10+)**, dan **Akselerasi GPU Hardware**!
+> **🎉 Baru di v7.0.0 — RIF STB Control untuk Windows (`.exe`) & Linux!**
+> - Pengguna **Windows 10 / 11 (64-bit)** cukup unduh installer modern **`RIF-STB-Control-v7.0.0-Windows-Setup.exe`** di halaman **[GitHub Releases](https://github.com/mohnipaki27/rif-stb-control/releases/latest)** (sudah termasuk Python, `adb.exe`, `scrcpy.exe`, dan opsi installer resmi **Tailscale Windows** — aman langsung timpa versi lama tanpa pop-up `adb.exe` nyangkut!).
+> - Pembaruan besar v7.0: **Menu Tagihan & Sewa STB**, **Kunci Banner Jatuh Tempo (Layar TV Tetap Hidup)**, **Redesign Kunci & Jadwal (Timeline 24 Jam + Whitelist App)**, **Kirim Pengumuman ke TV & Keyboard PC**, **Batch Multi-APK Bundel**, **AdGuard DNS / Ping / HDMI-DPI / Auto-Start Boot App**, dan **Cek Update Otomatis**!
 
 ---
 
@@ -61,7 +61,7 @@ Jadinya dibikin **RIF STB Control** — aplikasi desktop **native Linux** (bukan
 ### 🪟 Windows 10 / 11 (64-bit) — Langsung Pakai (`.exe`)
 Tidak perlu install **Python**, **ADB**, maupun **Scrcpy** — semuanya sudah dibungkus *all-in-one* di dalam installer!
 
-1. Unduh **`RIF-STB-Control-v6.8.1-Windows-Setup.exe`** di halaman **[Releases terbaru](https://github.com/mohnipaki27/rif-stb-control/releases/latest)** *(tersedia juga versi `Windows-Portable.zip` tanpa install)*.
+1. Unduh **`RIF-STB-Control-v7.0.0-Windows-Setup.exe`** di halaman **[Releases terbaru](https://github.com/mohnipaki27/rif-stb-control/releases/latest)** *(tersedia juga versi `Windows-Portable.zip` tanpa install)*.
 2. Jalankan installer → **Next → Install → Finish** *(jika update dari versi sebelumnya, installer otomatis menutup `adb.exe` latar belakang dan daftar STB kamu tetap aman)*.
 3. **Untuk kontrol di 1 Wi-Fi / LAN yang sama:** langsung pakai, **0 alat tambahan**.
 4. **Untuk remote STB beda Wi-Fi / beda kota:** di layar Finish installer sudah tersedia centang otomatis **"Pasang Tailscale Windows"** (installer resmi Tailscale sudah ikut dibundel, atau bisa juga diklik kapan saja lewat tombol **Pasang Tailscale** di dalam aplikasi) lalu login ke akun Tailscale kamu agar laptop Windows terhubung ke IP `100.x.x.x` STB.
@@ -208,7 +208,7 @@ Semua rilis Windows (`.exe` dan `.zip`) di repo ini dibangun **100% otomatis dar
 
 Cara cek hash di PowerShell Windows sebelum menjalankan installer:
 ```powershell
-Get-FileHash RIF-STB-Control-v6.8.1-Windows-Setup.exe -Algorithm SHA256
+Get-FileHash RIF-STB-Control-v7.0.0-Windows-Setup.exe -Algorithm SHA256
 ```
 Cocokkan hasilnya dengan isi file `SHA256SUMS.txt` di halaman Release.
 
@@ -246,7 +246,11 @@ Folder `core/` sengaja dipisah bersih dari UI Linux supaya kode intinya bisa dip
 | **Installer & Packaging** | Universal Linux Installer, Arch `PKGBUILD`, Inno Setup `.exe` | [`install.sh`](install.sh), [`packaging/`](packaging/) |
 
 ### 🗺️ Changelog & Roadmap
-- [x] **v6.8.1 — Audit Kode Menyeluruh & Perbaikan Stabilitas (Terbaru):**
+- [x] **v7.0.0 — Tagihan & Sewa STB, Banner Jatuh Tempo TV, Redesign Kunci/Jadwal & Fitur Lengkap Teknisi (Terbaru):**
+  - Menu baru **Tagihan & Sewa STB** (4 kartu KPI, badge telat di sidebar, 1-klik Lunas +30h & buka kunci otomatis, pengingat H-3, proteksi konfirmasi ketat per STB).
+  - **Mode Kunci Banner Jatuh Tempo (Layar TV Hidup)** menampilkan info pembayaran & kontak admin di TV, plus **Redesign total Kunci & Jadwal** (Timeline 24 jam, Timer monospace, Selective App Lock / Whitelist).
+  - **Kirim Pengumuman ke TV**, **Shortcut Keyboard PC di Remote TV**, **Batch Multi-APK Bundel**, **Backup/Restore Data App**, **Private DNS AdGuard (Blokir Iklan)**, **Ping Test**, **HDMI/DPI**, **Auto-Start Boot App**, **Logcat Error**, dan **Cek Update Otomatis**.
+- [x] **v6.8.1 — Audit Kode Menyeluruh & Perbaikan Stabilitas:**
   - Perbaikan `pkill -f` self-kill & `nohup` hang di Setup Tailscale 1-Klik, Timer, dan Jadwal Malam; update Windows mulus otomatis tutup `adb.exe`; perbaikan tombol `Pasang Tailscale` di Windows `.exe`; escaping karakter khusus di Ketik Teks/URL YouTube; serta penyimpanan atomik `devices.json` anti-korup.
 - [x] **v6.8 — Fix Stuck 55% Tailscale, Ikon Asli Aplikasi & Scrcpy App Mandiri:**
   - Perbaikan bug `Permission denied` (stuck 55%) saat mengirim `tailscaled` ke STB B860H V2 / V2.1.

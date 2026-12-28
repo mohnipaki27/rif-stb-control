@@ -32,8 +32,8 @@ class DeviceEditorDialog(Adw.Window):
             transient_for=parent,
             modal=True,
             title="Edit Perangkat STB" if is_edit else "Tambah Perangkat STB",
-            default_width=480,
-            default_height=520,
+            default_width=500,
+            default_height=620,
         )
         self._device = device or StbDevice(name="", group="Umum")
         self._on_save = on_save
@@ -97,11 +97,31 @@ class DeviceEditorDialog(Adw.Window):
         self.notes_row.set_text(self._device.notes)
         grp.add(self.notes_row)
 
-        self.due_row = Adw.EntryRow(title="Jatuh Tempo Sewa (opsional: YYYY-MM-DD)")
-        self.due_row.set_text(self._device.rental_due_date)
-        grp.add(self.due_row)
-
         page.add(grp)
+
+        bill_grp = Adw.PreferencesGroup(
+            title="Sewa dan Tagihan Klien (Opsional)",
+            description="Isi jika STB disewakan agar otomatis muncul di menu Tagihan dan Sewa STB.",
+        )
+        self.phone_row = Adw.EntryRow(title="No. WhatsApp / HP Klien")
+        self.phone_row.set_text(self._device.customer_phone)
+        bill_grp.add(self.phone_row)
+
+        self.due_row = Adw.EntryRow(title="Jatuh Tempo Sewa (YYYY-MM-DD)")
+        self.due_row.set_text(self._device.rental_due_date)
+        bill_grp.add(self.due_row)
+
+        self.price_row = Adw.SpinRow.new_with_range(0, 10_000_000, 5000)
+        self.price_row.set_title("Tarif Sewa per Siklus (Rp)")
+        self.price_row.set_value(int(self._device.rental_price or 0))
+        bill_grp.add(self.price_row)
+
+        self.cycle_row = Adw.SpinRow.new_with_range(1, 366, 1)
+        self.cycle_row.set_title("Siklus Perpanjangan (Hari)")
+        self.cycle_row.set_value(int(self._device.rental_cycle_days or 30))
+        bill_grp.add(self.cycle_row)
+
+        page.add(bill_grp)
         tv.set_content(page)
         self.set_content(tv)
 
@@ -118,7 +138,10 @@ class DeviceEditorDialog(Adw.Window):
         self._device.adb_port = int(self.port_row.get_value())
         self._device.connection_mode = self._mode_keys[self.mode_row.get_selected()]
         self._device.notes = self.notes_row.get_text().strip()
+        self._device.customer_phone = self.phone_row.get_text().strip()
         self._device.rental_due_date = self.due_row.get_text().strip()
+        self._device.rental_price = int(self.price_row.get_value())
+        self._device.rental_cycle_days = int(self.cycle_row.get_value())
         self._on_save(self._device)
         self.close()
 
