@@ -12,8 +12,9 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import urllib.error
 import urllib.request
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -376,16 +377,109 @@ def _parse_ver_tuple(ver: str) -> tuple[int, ...]:
     return tuple(int(x) for x in nums[:4]) if nums else (0,)
 
 
-def check_app_update(current_version: str, timeout: float = 6.0) -> UpdateCheckResult:
-    """Checks GitHub Releases API once (on-demand) for a newer RIF STB Control version & installer assets."""
+_LAST_UPDATE_ETAG: str = ""
+_LAST_UPDATE_CACHE: Optional[UpdateCheckResult] = None
+
+
+def _strip_md(text: str) -> str:
+    s = re.sub(r"`([^`]*)`", r"\1", text)
+    s = re.sub(r"\*\*([^*]+)\*\*", r"\1", s)
+    s = re.sub(r"\*([^*]+)\*", r"\1", s)
+    s = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", s)
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def parse_release_highlights(changelog: str) -> list[tuple[str, str]]:
+    """
+    Parses GitHub Release markdown into clean, human-readable (title, description) items
+    for rendering as modern visual cards (strips raw markdown, code fences, & install boilerplate).
+    """
+    if not (changelog or "").strip():
+        return []
+
+    lines = changelog.splitlines()
+    # Prefer the "Yang Baru" / "Perubahan" section if present
+    start_idx = 0
+    for idx, ln in enumerate(lines):
+        low = ln.strip().lower()
+        if low.startswith("#") and any(k in low for k in ("yang baru", "perubahan", "changelog", "what's new", "fitur")):
+            start_idx = idx + 1
+            break
+
+    items: list[tuple[str, str]] = []
+    in_code = False
+    for ln in lines[start_idx:]:
+        s = ln.strip()
+        if s.startswith("```"):
+            in_code = not in_code
+            continue
+        if in_code or not s:
+            continue
+        if s.startswith("#") and items:
+            break
+        if s.startswith(("- ", "* ", "• ")):
+            raw = s[2:].strip()
+            # Split "**Title:** Description", "**Title**: Description", or "**Title** — Description"
+            m_colon = re.match(r"^\*\*([^*]+?):\*\*\s+(.+)$", raw) or re.match(
+                r"^\*\*([^*]+?)\*\*\s*[:—–-]\s*(.+)$", raw
+            )
+            if m_colon:
+                title = _strip_md(m_colon.group(1)).rstrip(":")
+                desc = _strip_md(m_colon.group(2))
+            else:
+                cleaned = _strip_md(raw)
+                if ":" in cleaned and len(cleaned.split(":", 1)[0]) <= 72:
+                    t, d = cleaned.split(":", 1)
+                    title, desc = t.strip(), d.strip()
+                elif " — " in cleaned and len(cleaned.split(" — ", 1)[0]) <= 72:
+                    t, d = cleaned.split(" — ", 1)
+                    title, desc = t.strip(), d.strip()
+                else:
+                    title, desc = "Pembaruan", cleaned
+            # Strip leading stray emoji symbols on title for crisp typographic cards
+            title = re.sub(r"^[^\w\(\[]+\s*", "", title).strip() or "Pembaruan"
+            if desc:
+                items.append((title, desc))
+
+    if not items:
+        # Fallback: first 3 non-heading prose lines
+        for ln in lines:
+            s = _strip_md(ln)
+            if s and not ln.strip().startswith("#") and not ln.strip().startswith("```"):
+                items.append(("Info Rilis", s))
+                if len(items) >= 3:
+                    break
+    return items
+
+
+def check_app_update(current_version: str, timeout: float = 6.0, force: bool = False) -> UpdateCheckResult:
+    """Checks GitHub Releases API with ETag caching (0 rate-limit waste on 304 Not Modified)."""
+    global _LAST_UPDATE_ETAG, _LAST_UPDATE_CACHE
     res = UpdateCheckResult(current_version=current_version)
     try:
-        req = urllib.request.Request(
-            GITHUB_LATEST_RELEASE_API,
-            headers={"User-Agent": f"RIF-STB-Control/{current_version}", "Accept": "application/vnd.github+json"},
-        )
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            data = json.loads(resp.read().decode("utf-8", errors="replace"))
+        headers = {
+            "User-Agent": f"RIF-STB-Control/{current_version}",
+            "Accept": "application/vnd.github+json",
+        }
+        if not force and _LAST_UPDATE_ETAG and _LAST_UPDATE_CACHE is not None:
+            headers["If-None-Match"] = _LAST_UPDATE_ETAG
+        req = urllib.request.Request(GITHUB_LATEST_RELEASE_API, headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                etag = resp.headers.get("ETag") or ""
+                data = json.loads(resp.read().decode("utf-8", errors="replace"))
+        except urllib.error.HTTPError as he:
+            if he.code == 304 and _LAST_UPDATE_CACHE is not None:
+                return replace(
+                    _LAST_UPDATE_CACHE,
+                    current_version=current_version,
+                    has_update=bool(
+                        _LAST_UPDATE_CACHE.latest_version
+                        and _parse_ver_tuple(_LAST_UPDATE_CACHE.latest_version) > _parse_ver_tuple(current_version)
+                    ),
+                )
+            raise
+
         tag = str(data.get("tag_name") or "").strip()
         latest = tag.lstrip("vV")
         res.checked = True
@@ -410,6 +504,9 @@ def check_app_update(current_version: str, timeout: float = 6.0) -> UpdateCheckR
                 res.sha256_url = aurl
         if latest and _parse_ver_tuple(latest) > _parse_ver_tuple(current_version):
             res.has_update = True
+        if etag:
+            _LAST_UPDATE_ETAG = etag
+        _LAST_UPDATE_CACHE = res
         return res
     except Exception as exc:
         res.error = str(exc)

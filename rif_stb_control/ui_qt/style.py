@@ -754,4 +754,56 @@ QPushButton[modePill="true"][active="true"] {
     border-color: rgba(56, 189, 248, 0.65);
     color: #e0f2fe;
 }
+
+/* v7.2 Modern Top Bar Update Pill & Aesthetic Updates Page */
+QPushButton[btn="updatePill"] {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #0284c7, stop:1 #059669);
+    color: #ffffff;
+    font-weight: 700;
+    font-size: 12px;
+    border-radius: 15px;
+    padding: 6px 14px;
+    border: 1px solid rgba(110, 231, 183, 0.48);
+}
+QPushButton[btn="updatePill"]:hover {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #0ea5e9, stop:1 #10b981);
+}
+QPushButton[btn="headerRefresh"] {
+    background-color: rgba(25, 34, 50, 0.92);
+    color: #e2e8f0;
+    font-weight: 600;
+    font-size: 12px;
+    border-radius: 15px;
+    padding: 6px 14px;
+    border: 1px solid rgba(148, 163, 184, 0.26);
+}
+QPushButton[btn="headerRefresh"]:hover {
+    background-color: #233047;
+    border-color: rgba(56, 189, 248, 0.45);
+    color: #ffffff;
+}
+QFrame[card="updateHeroLatest"] {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 rgba(16, 185, 129, 0.18), stop:0.55 #0f1726, stop:1 rgba(14, 165, 233, 0.13));
+    border: 1px solid rgba(16, 185, 129, 0.38);
+    border-radius: 16px;
+}
+QFrame[card="updateHeroAvail"] {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 rgba(14, 165, 233, 0.26), stop:0.55 #0f1726, stop:1 rgba(16, 185, 129, 0.20));
+    border: 1px solid rgba(56, 189, 248, 0.54);
+    border-radius: 16px;
+}
+QFrame[card="releaseItem"] {
+    background-color: rgba(15, 23, 38, 0.78);
+    border: 1px solid rgba(148, 163, 184, 0.14);
+    border-radius: 11px;
+}
+QLabel[role="releaseTitle"] {
+    font-size: 13px;
+    font-weight: 700;
+    color: #f1f5f9;
+}
+QLabel[role="releaseDesc"] {
+    font-size: 12px;
+    color: #94a3b8;
+}
 """

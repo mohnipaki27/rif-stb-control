@@ -126,6 +126,7 @@ from ..core.stb_tools import (
     get_display_info,
     get_recent_logcat,
     get_stb_network_info,
+    parse_release_highlights,
     restore_app_data,
     run_stb_ping_test,
     set_boot_app,
@@ -264,6 +265,7 @@ class RifStbControlWindow(QMainWindow):
         self._latest_update_url: str = ""
         self._latest_update_result: Optional[UpdateCheckResult] = None
         self._updating_app: bool = False
+        self._checking_update: bool = False
         self._boot_app_pkg: str = ""
 
         if self.fleet.devices and not self.fleet.get(self.cfg.active_device_id):
@@ -300,7 +302,16 @@ class RifStbControlWindow(QMainWindow):
 
         self._schedule_auto_refresh()
         self._refresh_tailscale_account()
-        if self.cfg.check_updates_on_start:
+
+        self._update_poll_timer = QTimer(self)
+        self._update_poll_timer.setInterval(90_000)
+        self._update_poll_timer.timeout.connect(self._realtime_update_poll_tick)
+        if self.cfg.check_updates_on_start and "--smoke-test" not in sys.argv:
+            self._check_for_updates(manual=False)
+            self._update_poll_timer.start()
+
+    def _realtime_update_poll_tick(self) -> None:
+        if self.cfg.check_updates_on_start and not self._updating_app and not self._checking_update:
             self._check_for_updates(manual=False)
 
     def _connect_bridge(self) -> None:
@@ -366,10 +377,10 @@ class RifStbControlWindow(QMainWindow):
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
 
-        # Top Bar
+        # Top Bar (Modern & Clean: Title + Realtime Update Pill + Refresh STB)
         top_bar = QFrame()
         top_bar.setObjectName("TopBar")
-        top_bar.setFixedHeight(50)
+        top_bar.setFixedHeight(52)
         tl = QHBoxLayout(top_bar)
         tl.setContentsMargins(18, 0, 18, 0)
         tl.setSpacing(10)
@@ -379,11 +390,14 @@ class RifStbControlWindow(QMainWindow):
         tl.addWidget(self.header_title_lbl)
         tl.addStretch(1)
 
-        self.header_mode_badge = QLabel("On-Demand • 0% Loop")
-        self.header_mode_badge.setProperty("badge", "neutral")
-        tl.addWidget(self.header_mode_badge)
+        self.header_update_btn = _make_btn("⬆  Versi Baru Tersedia", "updatePill")
+        self.header_update_btn.setToolTip("Klik untuk melihat catatan rilis dan pasang pembaruan otomatis")
+        self.header_update_btn.hide()
+        self.header_update_btn.clicked.connect(lambda: self._switch_page("updates"))
+        tl.addWidget(self.header_update_btn)
 
-        ref_btn = _make_btn("Perbarui", "secondary")
+        ref_btn = _make_btn("↻  Refresh STB", "headerRefresh")
+        ref_btn.setToolTip("Tarik data terbaru dari STB aktif & Tailscale")
         ref_btn.clicked.connect(lambda: (self.refresh_status(manual=True), self._refresh_tailscale_account()))
         tl.addWidget(ref_btn)
         outer.addWidget(top_bar)
@@ -397,30 +411,6 @@ class RifStbControlWindow(QMainWindow):
         content_col = QVBoxLayout()
         content_col.setContentsMargins(0, 0, 0, 0)
         content_col.setSpacing(0)
-
-        # Optional In-App Update Banner
-        self.update_banner = QFrame()
-        self.update_banner.setProperty("card", "updateBanner")
-        self.update_banner.hide()
-        ubl = QHBoxLayout(self.update_banner)
-        ubl.setContentsMargins(14, 9, 12, 9)
-        ubl.setSpacing(10)
-        ubl.addWidget(IconBadge("vpn", "sky", small=True))
-        self.update_banner_lbl = QLabel("")
-        self.update_banner_lbl.setProperty("role", "cardTitle")
-        self.update_banner_lbl.setWordWrap(True)
-        ubl.addWidget(self.update_banner_lbl, 1)
-        b_uo = _make_btn("Lihat & Pasang Otomatis", "primary")
-        b_uo.clicked.connect(lambda: self._switch_page("updates"))
-        b_uc = _make_btn("✕", "secondary")
-        b_uc.setFixedWidth(34)
-        b_uc.clicked.connect(lambda: self.update_banner.hide())
-        ubl.addWidget(b_uo)
-        ubl.addWidget(b_uc)
-        ub_wrap = QHBoxLayout()
-        ub_wrap.setContentsMargins(22, 10, 22, 0)
-        ub_wrap.addWidget(self.update_banner)
-        content_col.addLayout(ub_wrap)
 
         self.page_stack = QStackedWidget()
         pages = [
@@ -840,8 +830,8 @@ class RifStbControlWindow(QMainWindow):
                 self._load_lock_state()
         elif page_key == "files" and self.status.connected:
             self._load_network_and_display_info()
-        elif page_key == "updates" and self._latest_update_result is None:
-            self._check_for_updates(manual=False)
+        elif page_key == "updates" and "--smoke-test" not in sys.argv:
+            self._check_for_updates(manual=False, force=True)
 
     def _device_dropdown_entry(self, dev: StbDevice) -> tuple[QIcon, str]:
         ip = dev.preferred_ip() or "-"
@@ -3956,7 +3946,7 @@ class RifStbControlWindow(QMainWindow):
         ).start()
 
     # ------------------------------------------------------------------
-    # PAGE 6B: CEK PEMBARUAN & 1-KLIK AUTO-UPDATER
+    # PAGE 6B: CEK PEMBARUAN & 1-KLIK AUTO-UPDATER (MODERN v7.2 REDESIGN)
     # ------------------------------------------------------------------
     def _build_updates_page(self) -> QWidget:
         sc = QScrollArea()
@@ -3966,14 +3956,18 @@ class RifStbControlWindow(QMainWindow):
         root.setContentsMargins(22, 18, 22, 24)
         root.setSpacing(14)
 
-        hero = QFrame()
-        hero.setProperty("card", "surface")
-        hl = QHBoxLayout(hero)
-        hl.setContentsMargins(18, 16, 18, 16)
-        hl.setSpacing(14)
+        # 1. MODERN GRADIENT HERO CARD
+        self.upd_hero_card = QFrame()
+        self.upd_hero_card.setProperty("card", "updateHeroLatest")
+        hl_outer = QVBoxLayout(self.upd_hero_card)
+        hl_outer.setContentsMargins(20, 18, 20, 18)
+        hl_outer.setSpacing(14)
+
+        hl = QHBoxLayout()
+        hl.setSpacing(16)
         if self._icon_png.exists():
             pic = QLabel()
-            pic.setPixmap(QPixmap(str(self._icon_png)).scaled(48, 48, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
+            pic.setPixmap(QPixmap(str(self._icon_png)).scaled(56, 56, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
             hl.addWidget(pic)
         else:
             hl.addWidget(IconBadge("vpn", "sky"))
@@ -3982,46 +3976,53 @@ class RifStbControlWindow(QMainWindow):
         ht.setSpacing(4)
         hl1 = QHBoxLayout()
         hl1.setSpacing(10)
-        t1 = QLabel(f"{__app_name__} v{__version__}")
+        t1 = QLabel(__app_name__)
         t1.setProperty("role", "pageTitle")
-        self.upd_status_badge = QLabel("Belum Dicek")
-        self.upd_status_badge.setProperty("badge", "neutral")
+        self.upd_status_badge = QLabel("Memeriksa...")
+        self.upd_status_badge.setProperty("badge", "checking")
         hl1.addWidget(t1)
         hl1.addWidget(self.upd_status_badge)
         hl1.addStretch(1)
         ht.addLayout(hl1)
-        self.upd_sub_lbl = QLabel("Periksa rilis terbaru langsung dari GitHub Releases. Jika ada pembaruan, kamu bisa memasangnya otomatis dalam 1 klik tanpa repot.")
+        self.upd_sub_lbl = QLabel("Pembaruan dicek otomatis secara realtime. Bila ada versi baru, kamu bisa memasangnya dalam 1 klik tanpa repot.")
         self.upd_sub_lbl.setProperty("role", "pageSub")
         self.upd_sub_lbl.setWordWrap(True)
         ht.addWidget(self.upd_sub_lbl)
         hl.addLayout(ht, 1)
 
-        self.upd_check_btn = _make_btn("Cek Pembaruan", "primary")
-        self.upd_check_btn.clicked.connect(lambda: self._check_for_updates(manual=True))
+        self.upd_install_btn = _make_btn("Pasang Update Otomatis", "emerald")
+        self.upd_install_btn.hide()
+        self.upd_install_btn.clicked.connect(self._on_install_app_update)
+        hl.addWidget(self.upd_install_btn)
+
+        self.upd_check_btn = _make_btn("Cek Sekarang", "primary")
+        self.upd_check_btn.clicked.connect(lambda: self._check_for_updates(manual=True, force=True))
         hl.addWidget(self.upd_check_btn)
-        root.addWidget(hero)
+        hl_outer.addLayout(hl)
 
-        self.upd_loading = ModernLoadingBannerWidget(
-            "Memeriksa Pembaruan dari GitHub Releases...",
-            "Mengecek versi terbaru RIF STB Control...",
-        )
-        root.addWidget(self.upd_loading)
+        # 3 Clean Meta Tiles inside Hero
+        meta_row = QHBoxLayout()
+        meta_row.setSpacing(10)
 
-        dc = QFrame()
-        dc.setProperty("card", "surface")
-        dl = QVBoxLayout(dc)
-        dl.setContentsMargins(16, 14, 16, 14)
-        dl.setSpacing(12)
+        def _upd_meta(kicker: str, initial: str) -> QLabel:
+            b = QFrame()
+            b.setProperty("card", "subPanel")
+            bl = QVBoxLayout(b)
+            bl.setContentsMargins(12, 9, 12, 9)
+            bl.setSpacing(2)
+            kl = QLabel(kicker)
+            kl.setProperty("role", "kvKey")
+            vl = QLabel(initial)
+            vl.setProperty("role", "cardTitle")
+            bl.addWidget(kl)
+            bl.addWidget(vl)
+            meta_row.addWidget(b, 1)
+            return vl
 
-        dh = QHBoxLayout()
-        dh.addWidget(IconBadge("apk", "emerald", small=True))
-        self.upd_detail_title = QLabel("STATUS VERSI & CATATAN RILIS")
-        self.upd_detail_title.setProperty("role", "kicker")
-        self.upd_date_lbl = QLabel("")
-        self.upd_date_lbl.setProperty("role", "muted")
-        dh.addWidget(self.upd_detail_title, 1)
-        dh.addWidget(self.upd_date_lbl)
-        dl.addLayout(dh)
+        self.upd_meta_cur = _upd_meta("VERSI TERPASANG", f"v{__version__}")
+        self.upd_meta_lat = _upd_meta("VERSI TERBARU (GITHUB)", "Memeriksa...")
+        self.upd_meta_date = _upd_meta("TANGGAL RILIS & KEAMANAN", "—")
+        hl_outer.addLayout(meta_row)
 
         self.upd_prog_box = QFrame()
         self.upd_prog_box.setProperty("card", "subPanel")
@@ -4029,36 +4030,83 @@ class RifStbControlWindow(QMainWindow):
         pl = QVBoxLayout(self.upd_prog_box)
         pl.setContentsMargins(12, 10, 12, 10)
         pl.setSpacing(6)
-        self.upd_prog_stage = QLabel("Menyiapkan...")
+        self.upd_prog_stage = QLabel("Menyiapkan pembaruan...")
         self.upd_prog_stage.setProperty("role", "cardTitle")
         self.upd_prog_stage.setWordWrap(True)
         self.upd_prog_bar = QProgressBar()
         self.upd_prog_bar.setRange(0, 100)
         pl.addWidget(self.upd_prog_stage)
         pl.addWidget(self.upd_prog_bar)
-        dl.addWidget(self.upd_prog_box)
+        hl_outer.addWidget(self.upd_prog_box)
+        root.addWidget(self.upd_hero_card)
 
-        ar = QHBoxLayout()
-        ar.setSpacing(8)
-        self.upd_install_btn = _make_btn("Unduh & Pasang Otomatis (1-Klik)", "emerald")
-        self.upd_install_btn.setEnabled(False)
-        self.upd_install_btn.clicked.connect(self._on_install_app_update)
-        self.upd_browser_btn = _make_btn("Lihat di GitHub", "secondary")
+        self.upd_loading = ModernLoadingBannerWidget(
+            "Memeriksa Pembaruan Realtime dari GitHub...",
+            "Mengecek versi terbaru RIF STB Control...",
+        )
+        root.addWidget(self.upd_loading)
+
+        # 2. CLEAN VISUAL RELEASE HIGHLIGHTS CARD (NO RAW MARKDOWN!)
+        dc = QFrame()
+        dc.setProperty("card", "surface")
+        dl = QVBoxLayout(dc)
+        dl.setContentsMargins(18, 16, 18, 16)
+        dl.setSpacing(12)
+
+        dh = QHBoxLayout()
+        dh.addWidget(IconBadge("apk", "sky", small=True))
+        self.upd_detail_title = QLabel("APA YANG BARU DI VERSI INI")
+        self.upd_detail_title.setProperty("role", "kicker")
+        dh.addWidget(self.upd_detail_title, 1)
+        self.upd_browser_btn = _make_btn("Buka Halaman Rilis GitHub", "secondary")
         self.upd_browser_btn.clicked.connect(lambda: webbrowser.open(self._latest_update_url or "https://github.com/mohnipaki27/rif-stb-control/releases/latest"))
-        ar.addWidget(self.upd_install_btn)
-        ar.addWidget(self.upd_browser_btn)
-        ar.addStretch(1)
-        dl.addLayout(ar)
+        dh.addWidget(self.upd_browser_btn)
+        dl.addLayout(dh)
 
-        self.upd_changelog_view = QPlainTextEdit()
-        self.upd_changelog_view.setReadOnly(True)
-        self.upd_changelog_view.setMinimumHeight(220)
-        self.upd_changelog_view.setPlainText("Klik 'Cek Pembaruan' untuk melihat catatan rilis terbaru dari GitHub.")
-        dl.addWidget(self.upd_changelog_view, 1)
+        self.upd_highlights_lay = QVBoxLayout()
+        self.upd_highlights_lay.setSpacing(8)
+        ph = QLabel("Memuat daftar pembaruan terbaru dari GitHub...")
+        ph.setProperty("role", "muted")
+        self.upd_highlights_lay.addWidget(ph)
+        dl.addLayout(self.upd_highlights_lay)
+        dl.addStretch(1)
 
         root.addWidget(dc, 1)
         sc.setWidget(host)
         return sc
+
+    def _render_update_highlights(self, items: list[tuple[str, str]], fallback_text: str) -> None:
+        if not hasattr(self, "upd_highlights_lay"):
+            return
+        _clear_layout(self.upd_highlights_lay)
+        if not items:
+            lbl = QLabel(fallback_text)
+            lbl.setProperty("role", "muted")
+            lbl.setWordWrap(True)
+            self.upd_highlights_lay.addWidget(lbl)
+            return
+        for title, desc in items:
+            card = QFrame()
+            card.setProperty("card", "releaseItem")
+            cl = QHBoxLayout(card)
+            cl.setContentsMargins(14, 11, 14, 11)
+            cl.setSpacing(12)
+            dot = QLabel("●")
+            dot.setStyleSheet("color: #38bdf8; font-size: 12px; font-weight: 900; background: transparent;")
+            dot.setAlignment(Qt.AlignmentFlag.AlignTop)
+            cl.addWidget(dot)
+            col = QVBoxLayout()
+            col.setSpacing(3)
+            tl = QLabel(title)
+            tl.setProperty("role", "releaseTitle")
+            tl.setWordWrap(True)
+            dl = QLabel(desc)
+            dl.setProperty("role", "releaseDesc")
+            dl.setWordWrap(True)
+            col.addWidget(tl)
+            col.addWidget(dl)
+            cl.addLayout(col, 1)
+            self.upd_highlights_lay.addWidget(card)
 
     def _on_install_app_update(self) -> None:
         if self._updating_app or not self._latest_update_result or not self._latest_update_result.has_update:
@@ -4320,17 +4368,21 @@ class RifStbControlWindow(QMainWindow):
         finally:
             self._loading_cfg = False
 
-    def _check_for_updates(self, manual: bool = False) -> None:
+    def _check_for_updates(self, manual: bool = False, force: bool = False) -> None:
+        if self._checking_update:
+            return
+        self._checking_update = True
         if manual:
             self._toast("Memeriksa versi terbaru di GitHub...")
-        if hasattr(self, "upd_loading"):
+        if hasattr(self, "upd_loading") and (manual or self._active_page_key == "updates"):
             self.upd_loading.set_loading(True)
         threading.Thread(
-            target=lambda: self.bridge.update_checked.emit(check_app_update(__version__), manual),
+            target=lambda: self.bridge.update_checked.emit(check_app_update(__version__, force=(manual or force)), manual),
             daemon=True,
         ).start()
 
     def _on_update_checked(self, res: UpdateCheckResult, manual: bool) -> None:
+        self._checking_update = False
         self._latest_update_result = res
         if hasattr(self, "upd_loading"):
             self.upd_loading.set_loading(False)
@@ -4338,43 +4390,53 @@ class RifStbControlWindow(QMainWindow):
             self._latest_update_url = res.release_url
 
         if hasattr(self, "upd_status_badge"):
+            sz_s = f" • {res.win_installer_size / 1_048_576:.1f} MB" if res.win_installer_size else ""
             if res.has_update:
-                self.upd_status_badge.setText(f"Update Tersedia: v{res.latest_version}")
+                self.upd_hero_card.setProperty("card", "updateHeroAvail")
+                self.upd_status_badge.setText(f"Versi Baru Tersedia • v{res.latest_version}")
                 self.upd_status_badge.setProperty("badge", "amber")
                 self.upd_sub_lbl.setText(
-                    f"Versi baru RIF STB Control v{res.latest_version} tersedia (kamu memakai v{__version__}). Klik 'Unduh & Pasang Otomatis' di bawah!"
+                    f"RIF STB Control v{res.latest_version} sudah siap dipasang! Klik 'Pasang Update Otomatis' untuk memperbarui langsung."
                 )
-                self.upd_detail_title.setText(f"PEMBARUAN TERSEDIA — v{res.latest_version}")
-                self.upd_date_lbl.setText(f"Dirilis {res.published_at}" if res.published_at else "")
+                self.upd_meta_lat.setText(f"v{res.latest_version} (Baru!)")
+                self.upd_meta_date.setText(f"{res.published_at or 'Terbaru'}{sz_s} • SHA-256")
+                self.upd_detail_title.setText(f"APA YANG BARU DI v{res.latest_version}")
+                self.upd_install_btn.show()
                 self.upd_install_btn.setEnabled(True)
-                self.upd_changelog_view.setPlainText(res.changelog or res.summary or f"Rilis terbaru v{res.latest_version}.")
+                self._render_update_highlights(parse_release_highlights(res.changelog), f"Rilis baru v{res.latest_version} tersedia.")
             elif res.checked:
-                self.upd_status_badge.setText("Versi Terbaru (Latest)")
+                self.upd_hero_card.setProperty("card", "updateHeroLatest")
+                self.upd_status_badge.setText("Sudah Versi Terbaru")
                 self.upd_status_badge.setProperty("badge", "online")
                 self.upd_sub_lbl.setText(
-                    f"Kamu sudah menggunakan versi paling baru (v{__version__} • Latest Release: v{res.latest_version or __version__})."
+                    f"Mantap! Aplikasi kamu sudah berada di versi paling baru (v{__version__}). Cek otomatis berjalan di latar belakang."
                 )
-                self.upd_detail_title.setText(f"CATATAN RILIS SAAT INI — v{res.latest_version or __version__}")
-                self.upd_date_lbl.setText(f"Dirilis {res.published_at}" if res.published_at else "")
-                self.upd_install_btn.setEnabled(False)
-                self.upd_changelog_view.setPlainText(res.changelog or "Aplikasi sudah versi terbaru.")
+                self.upd_meta_lat.setText(f"v{res.latest_version or __version__} (Latest)")
+                self.upd_meta_date.setText(f"{res.published_at or 'Terbaru'}{sz_s} • SHA-256")
+                self.upd_detail_title.setText(f"FITUR & PERUBAHAN DI v{res.latest_version or __version__}")
+                self.upd_install_btn.hide()
+                self._render_update_highlights(parse_release_highlights(res.changelog), "Kamu sudah memakai versi terbaru RIF STB Control.")
             else:
-                self.upd_status_badge.setText("Gagal Cek")
+                self.upd_hero_card.setProperty("card", "updateHeroLatest")
+                self.upd_status_badge.setText("Offline / Gagal Cek")
                 self.upd_status_badge.setProperty("badge", "offline")
-                self.upd_sub_lbl.setText(f"Tidak dapat menghubungi GitHub Releases ({res.error or 'cek internet'}).")
-                self.upd_install_btn.setEnabled(False)
+                self.upd_sub_lbl.setText(f"Tidak dapat menghubungi GitHub Releases ({res.error or 'periksa internet'}).")
+                self.upd_meta_lat.setText("Tidak terjangkau")
+                self.upd_install_btn.hide()
+            _repolish(self.upd_hero_card)
             _repolish(self.upd_status_badge)
 
         if hasattr(self, "sidebar_update_badge"):
             self.sidebar_update_badge.setVisible(bool(res.has_update))
+        if hasattr(self, "header_update_btn"):
+            if res.has_update:
+                self.header_update_btn.setText(f"⬆  Versi Baru Tersedia (v{res.latest_version})")
+                self.header_update_btn.show()
+            else:
+                self.header_update_btn.hide()
 
-        if res.has_update:
-            self.update_banner_lbl.setText(
-                f"Versi baru RIF STB Control v{res.latest_version} tersedia! (Terpasang: v{__version__})"
-            )
-            self.update_banner.show()
-            if manual:
-                self._toast(f"Update tersedia: v{res.latest_version}! Klik Pasang Otomatis.")
+        if res.has_update and manual:
+            self._toast(f"Versi baru v{res.latest_version} tersedia! Klik 'Pasang Update Otomatis'.")
         elif manual:
             if res.checked:
                 self._toast(f"RIF STB Control v{__version__} sudah versi terbaru (Latest)!")
@@ -4414,11 +4476,6 @@ class RifStbControlWindow(QMainWindow):
         self._schedule_auto_refresh()
 
     def _update_mode_labels(self) -> None:
-        if self.cfg.auto_refresh:
-            pause_s = " • Jeda tak fokus" if self.cfg.pause_when_unfocused else ""
-            self.header_mode_badge.setText(f"Live {self.cfg.refresh_interval} dtk{pause_s}")
-        else:
-            self.header_mode_badge.setText("On-Demand • 0% Loop")
         codec, max_sz, br, fps = resolve_scrcpy_profile(self.cfg, self.status)
         res = "Asli" if max_sz == "0" else f"{max_sz}p"
         freq = f"{self.status.cpu_freq_mhz} MHz ({self.status.cpu_gov})" if self.status.cpu_freq_mhz else "—"
@@ -5086,12 +5143,12 @@ def main() -> int:
     win = RifStbControlWindow()
     if smoke:
         # Verify every single page switches & lays out cleanly without exceptions
-        for key in ("fleet", "provision", "dashboard", "apps", "apk", "remote", "lock", "files", "settings"):
+        for key in ("fleet", "billing", "provision", "dashboard", "apps", "apk", "remote", "lock", "files", "updates", "settings"):
             win._switch_page(key)
         win.show()
         QTimer.singleShot(350, app.quit)
         rc = app.exec()
         print("WINDOWS_SMOKE_TEST_OK")
         return rc
-    win.show()
+    win.showMaximized()
     return app.exec()

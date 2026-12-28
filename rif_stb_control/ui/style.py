@@ -1029,4 +1029,77 @@ button:disabled {
     border-color: rgba(56, 189, 248, 0.62);
     color: #e0f2fe;
 }
+
+/* v7.2 Modern Top Bar Update Pill & Aesthetic Updates Page */
+.header-update-btn {
+    background: linear-gradient(135deg, #0284c7 0%, #059669 100%);
+    color: #ffffff;
+    font-weight: 700;
+    font-size: 12px;
+    border-radius: 999px;
+    padding: 5px 14px;
+    border: 1px solid rgba(110, 231, 183, 0.48);
+    box-shadow: 0 3px 14px rgba(14, 165, 233, 0.34);
+    transition: all 160ms ease;
+}
+
+.header-update-btn:hover {
+    background: linear-gradient(135deg, #0ea5e9 0%, #10b981 100%);
+    box-shadow: 0 5px 18px rgba(16, 185, 129, 0.44);
+}
+
+.header-refresh-btn {
+    background-color: rgba(25, 34, 50, 0.92);
+    color: #e2e8f0;
+    font-weight: 600;
+    font-size: 12px;
+    border-radius: 999px;
+    padding: 5px 13px;
+    border: 1px solid rgba(148, 163, 184, 0.24);
+    transition: all 150ms ease;
+}
+
+.header-refresh-btn:hover {
+    background-color: #233047;
+    border-color: rgba(56, 189, 248, 0.45);
+    color: #ffffff;
+}
+
+.update-hero-latest {
+    background: linear-gradient(135deg, rgba(16, 185, 129, 0.16) 0%, rgba(15, 23, 38, 0.96) 55%, rgba(14, 165, 233, 0.12) 100%);
+    border: 1px solid rgba(16, 185, 129, 0.36);
+    border-radius: 18px;
+    padding: 20px 22px;
+}
+
+.update-hero-avail {
+    background: linear-gradient(135deg, rgba(14, 165, 233, 0.24) 0%, rgba(15, 23, 38, 0.96) 55%, rgba(16, 185, 129, 0.18) 100%);
+    border: 1px solid rgba(56, 189, 248, 0.52);
+    border-radius: 18px;
+    padding: 20px 22px;
+}
+
+.release-item {
+    background-color: rgba(15, 23, 38, 0.72);
+    border: 1px solid rgba(148, 163, 184, 0.13);
+    border-radius: 12px;
+    padding: 12px 14px;
+}
+
+.release-bullet {
+    color: #38bdf8;
+    font-size: 14px;
+    font-weight: 900;
+}
+
+.release-title {
+    font-size: 13px;
+    font-weight: 700;
+    color: #f1f5f9;
+}
+
+.release-desc {
+    font-size: 12px;
+    color: #94a3b8;
+}
 """

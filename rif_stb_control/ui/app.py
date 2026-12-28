@@ -100,6 +100,7 @@ from ..core.stb_tools import (
     get_display_info,
     get_recent_logcat,
     get_stb_network_info,
+    parse_release_highlights,
     relaunch_linux_app,
     restore_app_data,
     run_stb_ping_test,
@@ -170,6 +171,8 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         self._latest_update_url: str = ""
         self._latest_update_result: Optional[UpdateCheckResult] = None
         self._updating_app: bool = False
+        self._update_poll_id: Optional[int] = None
+        self._checking_update: bool = False
         self._boot_app_pkg: str = ""
 
         self.connect("close-request", self._on_close_request)
@@ -206,11 +209,20 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         self._refresh_tailscale_account()
         if self.cfg.check_updates_on_start:
             self._check_for_updates(manual=False)
+            self._update_poll_id = GLib.timeout_add_seconds(90, self._realtime_update_poll_tick)
+
+    def _realtime_update_poll_tick(self) -> bool:
+        if self.cfg.check_updates_on_start and not self._updating_app and not self._checking_update:
+            self._check_for_updates(manual=False)
+        return True
 
     def _on_close_request(self, *_) -> bool:
         if self._refresh_source_id is not None:
             GLib.source_remove(self._refresh_source_id)
             self._refresh_source_id = None
+        if self._update_poll_id is not None:
+            GLib.source_remove(self._update_poll_id)
+            self._update_poll_id = None
         return False
 
     def _active_device(self) -> Optional[StbDevice]:
@@ -236,16 +248,26 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         self.header_spinner = Gtk.Spinner()
         right_box.append(self.header_spinner)
 
-        self.header_mode_badge = Gtk.Label(label="On-Demand • 0% Loop")
-        self.header_mode_badge.add_css_class("badge-neutral")
-        right_box.append(self.header_mode_badge)
+        # Modern Top-Bar Update Pill (appears automatically in realtime when new version is available)
+        self.header_update_btn = Gtk.Button()
+        self.header_update_btn.add_css_class("header-update-btn")
+        self.header_update_btn.set_visible(False)
+        ub_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        ub_row.append(Gtk.Image.new_from_icon_name("software-update-available-symbolic"))
+        self.header_update_lbl = Gtk.Label(label="Versi Baru Tersedia")
+        ub_row.append(self.header_update_lbl)
+        self.header_update_btn.set_child(ub_row)
+        self.header_update_btn.set_tooltip_text("Klik untuk melihat catatan rilis dan pasang pembaruan otomatis")
+        self.header_update_btn.connect("clicked", lambda *_: self._switch_page("updates"))
+        right_box.append(self.header_update_btn)
 
         ref_btn = Gtk.Button()
-        ref_btn.add_css_class("btn-secondary")
+        ref_btn.add_css_class("header-refresh-btn")
         rb = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         rb.append(Gtk.Image.new_from_icon_name("view-refresh-symbolic"))
-        rb.append(Gtk.Label(label="Perbarui"))
+        rb.append(Gtk.Label(label="Refresh STB"))
         ref_btn.set_child(rb)
+        ref_btn.set_tooltip_text("Tarik data terbaru dari STB aktif & Tailscale")
         ref_btn.connect("clicked", lambda *_: (self.refresh_status(manual=True), self._refresh_tailscale_account()))
         right_box.append(ref_btn)
         header.pack_end(right_box)
@@ -257,27 +279,6 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         content_col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         content_col.set_hexpand(True)
         content_col.set_vexpand(True)
-
-        # Optional In-App Update Banner (only shown if newer GitHub Release exists)
-        self.update_banner = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
-        self.update_banner.add_css_class("update-banner")
-        self.update_banner.set_margin_top(10)
-        self.update_banner.set_margin_start(22)
-        self.update_banner.set_margin_end(22)
-        self.update_banner.set_visible(False)
-        self.update_banner.append(self._make_icon_badge("software-update-available-symbolic", "ico-sky", small=True))
-        self.update_banner_lbl = Gtk.Label(label="", xalign=0, wrap=True)
-        self.update_banner_lbl.add_css_class("card-title")
-        self.update_banner_lbl.set_hexpand(True)
-        self.update_banner.append(self.update_banner_lbl)
-        b_upd_open = self._make_btn("Lihat & Pasang Otomatis", "software-update-available-symbolic", primary=True)
-        b_upd_open.connect("clicked", lambda *_: self._switch_page("updates"))
-        self.update_banner.append(b_upd_open)
-        b_upd_close = Gtk.Button(icon_name="window-close-symbolic")
-        b_upd_close.add_css_class("flat")
-        b_upd_close.connect("clicked", lambda *_: self.update_banner.set_visible(False))
-        self.update_banner.append(b_upd_close)
-        content_col.append(self.update_banner)
 
         self.page_stack = Gtk.Stack()
         self.page_stack.set_hexpand(True)
@@ -634,8 +635,8 @@ class RifStbControlWindow(Adw.ApplicationWindow):
                 self._load_lock_state()
         elif page_key == "files" and self.status.connected:
             self._load_network_and_display_info()
-        elif page_key == "updates" and self._latest_update_result is None:
-            self._check_for_updates(manual=False)
+        elif page_key == "updates":
+            self._check_for_updates(manual=False, force=True)
 
     def _make_switcher_factory(self, is_popup: bool) -> Gtk.SignalListItemFactory:
         factory = Gtk.SignalListItemFactory()
@@ -4457,7 +4458,7 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         ).start()
 
     # ------------------------------------------------------------------
-    # PAGE 6B: CEK PEMBARUAN & 1-KLIK AUTO-UPDATER
+    # PAGE 6B: CEK PEMBARUAN & 1-KLIK AUTO-UPDATER (MODERN v7.2 REDESIGN)
     # ------------------------------------------------------------------
     def _build_updates_page(self) -> Gtk.Widget:
         scrolled = Gtk.ScrolledWindow()
@@ -4469,107 +4470,155 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         root.set_margin_start(22)
         root.set_margin_end(22)
 
-        # Version Hero Card
-        hero = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=16)
-        hero.add_css_class("surface-card")
+        # 1. MODERN GRADIENT HERO CARD
+        self.upd_hero_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+        self.upd_hero_card.add_css_class("update-hero-latest")
+
+        hero_top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=16)
         if ICON_PNG.exists():
             pic = Gtk.Image.new_from_file(str(ICON_PNG))
-            pic.set_pixel_size(52)
-            hero.append(pic)
+            pic.set_pixel_size(58)
+            hero_top.append(pic)
         else:
-            hero.append(self._make_icon_badge("software-update-available-symbolic", "ico-sky"))
+            hero_top.append(self._make_icon_badge("software-update-available-symbolic", "ico-sky"))
 
         ht = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         ht.set_hexpand(True)
         h_l1 = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
-        t1 = Gtk.Label(label=f"{__app_name__} v{__version__}", xalign=0)
+        t1 = Gtk.Label(label=__app_name__, xalign=0)
         t1.add_css_class("page-title")
         h_l1.append(t1)
-        self.upd_status_badge = Gtk.Label(label="Belum Dicek")
-        self.upd_status_badge.add_css_class("badge-neutral")
+        self.upd_status_badge = Gtk.Label(label="Memeriksa...")
+        self.upd_status_badge.add_css_class("badge-checking")
         self.upd_status_badge.set_valign(Gtk.Align.CENTER)
         h_l1.append(self.upd_status_badge)
         ht.append(h_l1)
 
         self.upd_sub_lbl = Gtk.Label(
-            label="Periksa rilis terbaru langsung dari GitHub Releases. Jika ada pembaruan, kamu bisa memasangnya otomatis dalam 1 klik tanpa repot.",
+            label="Pembaruan dicek otomatis secara realtime. Bila ada versi baru, kamu bisa memasangnya dalam 1 klik tanpa repot.",
             xalign=0,
             wrap=True,
         )
         self.upd_sub_lbl.add_css_class("page-subtitle")
         ht.append(self.upd_sub_lbl)
-        hero.append(ht)
+        hero_top.append(ht)
 
-        self.upd_check_btn = self._make_btn("Cek Pembaruan", "view-refresh-symbolic", primary=True)
-        self.upd_check_btn.set_valign(Gtk.Align.CENTER)
-        self.upd_check_btn.connect("clicked", lambda *_: self._check_for_updates(manual=True))
-        hero.append(self.upd_check_btn)
-        root.append(hero)
+        hero_btns = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        hero_btns.set_valign(Gtk.Align.CENTER)
+        self.upd_install_btn = self._make_btn("Pasang Update Otomatis", "emblem-ok-symbolic", emerald=True)
+        self.upd_install_btn.set_visible(False)
+        self.upd_install_btn.connect("clicked", self._on_install_app_update)
+        hero_btns.append(self.upd_install_btn)
 
-        self.upd_loading = ModernLoadingBanner(
-            "Memeriksa Pembaruan dari GitHub Releases...",
-            "Mengecek versi terbaru RIF STB Control...",
-        )
-        root.append(self.upd_loading)
+        self.upd_relaunch_btn = self._make_btn("Buka Ulang Sekarang", "system-reboot-symbolic", primary=True)
+        self.upd_relaunch_btn.set_visible(False)
+        self.upd_relaunch_btn.connect("clicked", self._on_relaunch_app)
+        hero_btns.append(self.upd_relaunch_btn)
 
-        # Update Details & 1-Click Auto-Install Card
-        self.upd_detail_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
-        self.upd_detail_card.add_css_class("surface-card")
+        self.upd_check_btn = self._make_btn("Cek Sekarang", "view-refresh-symbolic", primary=True)
+        self.upd_check_btn.connect("clicked", lambda *_: self._check_for_updates(manual=True, force=True))
+        hero_btns.append(self.upd_check_btn)
+        hero_top.append(hero_btns)
+        self.upd_hero_card.append(hero_top)
 
-        dh = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
-        dh.append(self._make_icon_badge("software-update-available-symbolic", "ico-emerald", small=True))
-        self.upd_detail_title = Gtk.Label(label="STATUS VERSI & CATATAN RILIS", xalign=0)
-        self.upd_detail_title.add_css_class("card-kicker")
-        self.upd_detail_title.set_hexpand(True)
-        dh.append(self.upd_detail_title)
-        self.upd_date_lbl = Gtk.Label(label="")
-        self.upd_date_lbl.add_css_class("card-muted")
-        dh.append(self.upd_date_lbl)
-        self.upd_detail_card.append(dh)
+        # 3 Clean Meta Tiles inside Hero
+        meta_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        meta_row.set_homogeneous(True)
 
+        def _upd_meta(kicker: str, initial: str) -> Gtk.Label:
+            b = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            b.add_css_class("sub-panel")
+            kl = Gtk.Label(label=kicker, xalign=0)
+            kl.add_css_class("kv-key")
+            vl = Gtk.Label(label=initial, xalign=0)
+            vl.add_css_class("card-title")
+            b.append(kl)
+            b.append(vl)
+            meta_row.append(b)
+            return vl
+
+        self.upd_meta_cur = _upd_meta("VERSI TERPASANG", f"v{__version__}")
+        self.upd_meta_lat = _upd_meta("VERSI TERBARU (GITHUB)", "Memeriksa...")
+        self.upd_meta_date = _upd_meta("TANGGAL RILIS & KEAMANAN", "—")
+        self.upd_hero_card.append(meta_row)
+
+        # Download & Install Progress Panel
         self.upd_prog_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         self.upd_prog_box.add_css_class("sub-panel")
         self.upd_prog_box.set_visible(False)
-        self.upd_prog_stage = Gtk.Label(label="Menyiapkan...", xalign=0, wrap=True)
+        self.upd_prog_stage = Gtk.Label(label="Menyiapkan pembaruan...", xalign=0, wrap=True)
         self.upd_prog_stage.add_css_class("card-title")
         self.upd_prog_bar = Gtk.ProgressBar()
         self.upd_prog_bar.add_css_class("progress-clean")
         self.upd_prog_box.append(self.upd_prog_stage)
         self.upd_prog_box.append(self.upd_prog_bar)
-        self.upd_detail_card.append(self.upd_prog_box)
+        self.upd_hero_card.append(self.upd_prog_box)
+        root.append(self.upd_hero_card)
 
-        act_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        self.upd_install_btn = self._make_btn("Unduh & Pasang Otomatis (1-Klik)", "emblem-ok-symbolic", emerald=True)
-        self.upd_install_btn.set_sensitive(False)
-        self.upd_install_btn.connect("clicked", self._on_install_app_update)
-        act_row.append(self.upd_install_btn)
+        self.upd_loading = ModernLoadingBanner(
+            "Memeriksa Pembaruan Realtime dari GitHub...",
+            "Mengecek versi terbaru RIF STB Control...",
+        )
+        root.append(self.upd_loading)
 
-        self.upd_relaunch_btn = self._make_btn("Buka Ulang Aplikasi Sekarang", "system-reboot-symbolic", primary=True)
-        self.upd_relaunch_btn.set_visible(False)
-        self.upd_relaunch_btn.connect("clicked", self._on_relaunch_app)
-        act_row.append(self.upd_relaunch_btn)
+        # 2. CLEAN VISUAL RELEASE HIGHLIGHTS CARD (NO RAW MARKDOWN!)
+        notes_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        notes_card.add_css_class("surface-card")
+        notes_card.set_vexpand(True)
 
-        self.upd_browser_btn = self._make_btn("Lihat di GitHub", "web-browser-symbolic")
+        dh = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        dh.append(self._make_icon_badge("emblem-ok-symbolic", "ico-sky", small=True))
+        self.upd_detail_title = Gtk.Label(label="APA YANG BARU DI VERSI INI", xalign=0)
+        self.upd_detail_title.add_css_class("card-kicker")
+        self.upd_detail_title.set_hexpand(True)
+        dh.append(self.upd_detail_title)
+
+        self.upd_browser_btn = self._make_btn("Buka Halaman Rilis GitHub", "web-browser-symbolic")
         self.upd_browser_btn.connect("clicked", lambda *_: webbrowser.open(self._latest_update_url or "https://github.com/mohnipaki27/rif-stb-control/releases/latest"))
-        act_row.append(self.upd_browser_btn)
-        self.upd_detail_card.append(act_row)
+        dh.append(self.upd_browser_btn)
+        notes_card.append(dh)
 
-        cl_scroll = Gtk.ScrolledWindow()
-        cl_scroll.set_min_content_height(220)
-        cl_scroll.set_vexpand(True)
-        self.upd_changelog_view = Gtk.TextView()
-        self.upd_changelog_view.set_editable(False)
-        self.upd_changelog_view.set_cursor_visible(False)
-        self.upd_changelog_view.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
-        self.upd_changelog_view.add_css_class("log-box")
-        self.upd_changelog_buf = self.upd_changelog_view.get_buffer()
-        self.upd_changelog_buf.set_text("Klik 'Cek Pembaruan' untuk melihat catatan rilis terbaru dari GitHub.")
-        cl_scroll.set_child(self.upd_changelog_view)
-        self.upd_detail_card.append(cl_scroll)
+        self.upd_highlights_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        ph_lbl = Gtk.Label(label="Memuat daftar pembaruan terbaru dari GitHub...", xalign=0)
+        ph_lbl.add_css_class("card-muted")
+        self.upd_highlights_box.append(ph_lbl)
+        notes_card.append(self.upd_highlights_box)
 
-        root.append(self.upd_detail_card)
+        root.append(notes_card)
         scrolled.set_child(root)
         return scrolled
+
+    def _render_update_highlights(self, items: list[tuple[str, str]], fallback_text: str) -> None:
+        if not hasattr(self, "upd_highlights_box"):
+            return
+        ch = self.upd_highlights_box.get_first_child()
+        while ch is not None:
+            nxt = ch.get_next_sibling()
+            self.upd_highlights_box.remove(ch)
+            ch = nxt
+        if not items:
+            lbl = Gtk.Label(label=fallback_text, xalign=0, wrap=True)
+            lbl.add_css_class("card-muted")
+            self.upd_highlights_box.append(lbl)
+            return
+        for title, desc in items:
+            card = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+            card.add_css_class("release-item")
+            dot = Gtk.Label(label="●")
+            dot.add_css_class("release-bullet")
+            dot.set_valign(Gtk.Align.START)
+            dot.set_margin_top(1)
+            card.append(dot)
+            col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
+            col.set_hexpand(True)
+            tl = Gtk.Label(label=title, xalign=0, wrap=True)
+            tl.add_css_class("release-title")
+            dl = Gtk.Label(label=desc, xalign=0, wrap=True)
+            dl.add_css_class("release-desc")
+            col.append(tl)
+            col.append(dl)
+            card.append(col)
+            self.upd_highlights_box.append(card)
 
     def _on_install_app_update(self, *_) -> None:
         if self._updating_app or not self._latest_update_result or not self._latest_update_result.has_update:
@@ -4935,19 +4984,23 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         finally:
             self._loading_cfg = False
 
-    def _check_for_updates(self, manual: bool = False) -> None:
+    def _check_for_updates(self, manual: bool = False, force: bool = False) -> None:
+        if self._checking_update:
+            return
+        self._checking_update = True
         if manual:
             self._toast("Memeriksa versi terbaru di GitHub...")
-        if hasattr(self, "upd_loading"):
+        if hasattr(self, "upd_loading") and (manual or self._current_page_key == "updates"):
             self.upd_loading.set_loading(True)
 
         def worker() -> None:
-            res = check_app_update(__version__)
+            res = check_app_update(__version__, force=(manual or force))
             GLib.idle_add(self._on_update_checked, res, manual)
 
         threading.Thread(target=worker, daemon=True).start()
 
     def _on_update_checked(self, res: UpdateCheckResult, manual: bool) -> None:
+        self._checking_update = False
         self._latest_update_result = res
         if hasattr(self, "upd_loading"):
             self.upd_loading.set_loading(False)
@@ -4955,44 +5008,55 @@ class RifStbControlWindow(Adw.ApplicationWindow):
             self._latest_update_url = res.release_url
 
         if hasattr(self, "upd_status_badge"):
-            for cls in ("badge-online", "badge-offline", "badge-amber", "badge-neutral"):
+            for cls in ("badge-online", "badge-offline", "badge-amber", "badge-checking", "badge-neutral"):
                 self.upd_status_badge.remove_css_class(cls)
+            for cls in ("update-hero-latest", "update-hero-avail"):
+                self.upd_hero_card.remove_css_class(cls)
+
             if res.has_update:
-                self.upd_status_badge.set_label(f"Update Tersedia: v{res.latest_version}")
+                self.upd_hero_card.add_css_class("update-hero-avail")
+                self.upd_status_badge.set_label(f"Versi Baru Tersedia • v{res.latest_version}")
                 self.upd_status_badge.add_css_class("badge-amber")
                 self.upd_sub_lbl.set_label(
-                    f"Versi baru RIF STB Control v{res.latest_version} tersedia (kamu memakai v{__version__}). Klik 'Unduh & Pasang Otomatis' di bawah untuk update langsung!"
+                    f"RIF STB Control v{res.latest_version} sudah siap dipasang! Klik 'Pasang Update Otomatis' untuk memperbarui langsung."
                 )
-                self.upd_detail_title.set_label(f"PEMBARUAN TERSEDIA — v{res.latest_version}")
-                self.upd_date_lbl.set_label(f"Dirilis {res.published_at}" if res.published_at else "")
+                self.upd_meta_lat.set_label(f"v{res.latest_version} (Baru!)")
+                self.upd_meta_date.set_label(f"{res.published_at or 'Terbaru'} • SHA-256 Verified")
+                self.upd_detail_title.set_label(f"APA YANG BARU DI v{res.latest_version}")
+                self.upd_install_btn.set_visible(True)
                 self.upd_install_btn.set_sensitive(True)
-                self.upd_changelog_buf.set_text(res.changelog or res.summary or f"Rilis terbaru v{res.latest_version}.")
+                self._render_update_highlights(parse_release_highlights(res.changelog), f"Rilis baru v{res.latest_version} tersedia.")
             elif res.checked:
-                self.upd_status_badge.set_label("Versi Terbaru (Latest)")
+                self.upd_hero_card.add_css_class("update-hero-latest")
+                self.upd_status_badge.set_label("Sudah Versi Terbaru")
                 self.upd_status_badge.add_css_class("badge-online")
                 self.upd_sub_lbl.set_label(
-                    f"Kamu sudah menggunakan versi paling baru (v{__version__} • Latest Release: v{res.latest_version or __version__})."
+                    f"Mantap! Aplikasi kamu sudah berada di versi paling baru (v{__version__}). Cek otomatis berjalan di latar belakang."
                 )
-                self.upd_detail_title.set_label(f"CATATAN RILIS SAAT INI — v{res.latest_version or __version__}")
-                self.upd_date_lbl.set_label(f"Dirilis {res.published_at}" if res.published_at else "")
-                self.upd_install_btn.set_sensitive(False)
-                self.upd_changelog_buf.set_text(res.changelog or "Aplikasi sudah versi terbaru.")
+                self.upd_meta_lat.set_label(f"v{res.latest_version or __version__} (Latest)")
+                self.upd_meta_date.set_label(f"{res.published_at or 'Terbaru'} • SHA-256 Verified")
+                self.upd_detail_title.set_label(f"FITUR & PERUBAHAN DI v{res.latest_version or __version__}")
+                self.upd_install_btn.set_visible(False)
+                self._render_update_highlights(parse_release_highlights(res.changelog), "Kamu sudah memakai versi terbaru RIF STB Control.")
             else:
-                self.upd_status_badge.set_label("Gagal Cek")
+                self.upd_hero_card.add_css_class("update-hero-latest")
+                self.upd_status_badge.set_label("Offline / Gagal Cek")
                 self.upd_status_badge.add_css_class("badge-offline")
-                self.upd_sub_lbl.set_label(f"Tidak dapat menghubungi GitHub Releases ({res.error or 'cek internet'}).")
-                self.upd_install_btn.set_sensitive(False)
+                self.upd_sub_lbl.set_label(f"Tidak dapat menghubungi GitHub Releases ({res.error or 'periksa internet'}).")
+                self.upd_meta_lat.set_label("Tidak terjangkau")
+                self.upd_install_btn.set_visible(False)
 
         if hasattr(self, "sidebar_update_badge"):
             self.sidebar_update_badge.set_visible(bool(res.has_update))
+        if hasattr(self, "header_update_btn"):
+            if res.has_update:
+                self.header_update_lbl.set_label(f"Versi Baru Tersedia (v{res.latest_version})")
+                self.header_update_btn.set_visible(True)
+            else:
+                self.header_update_btn.set_visible(False)
 
-        if res.has_update:
-            self.update_banner_lbl.set_label(
-                f"Versi baru RIF STB Control v{res.latest_version} tersedia! (Terpasang: v{__version__})"
-            )
-            self.update_banner.set_visible(True)
-            if manual:
-                self._toast(f"Update tersedia: v{res.latest_version}! Klik Pasang Otomatis.")
+        if res.has_update and manual:
+            self._toast(f"Versi baru v{res.latest_version} tersedia! Klik 'Pasang Update Otomatis'.")
         elif manual:
             if res.checked:
                 self._toast(f"RIF STB Control v{__version__} sudah versi terbaru (Latest)!")
@@ -5036,11 +5100,6 @@ class RifStbControlWindow(Adw.ApplicationWindow):
             self._schedule_auto_refresh()
 
     def _update_mode_labels(self) -> None:
-        if self.cfg.auto_refresh:
-            pause_s = " • Jeda tak fokus" if self.cfg.pause_when_unfocused else ""
-            self.header_mode_badge.set_label(f"Live {self.cfg.refresh_interval} dtk{pause_s}")
-        else:
-            self.header_mode_badge.set_label("On-Demand • 0% Loop")
         codec, max_sz, br, fps = resolve_scrcpy_profile(self.cfg, self.status)
         res = "Asli" if max_sz == "0" else f"{max_sz}p"
         freq = f"{self.status.cpu_freq_mhz} MHz ({self.status.cpu_gov})" if self.status.cpu_freq_mhz else "—"

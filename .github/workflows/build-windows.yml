@@ -52,8 +52,8 @@ jobs:
             *Developed by **Ruang Rifai***
 
             ### 🪟 Windows 10 / 11 (64-bit) — Langsung Pakai!
-            - **`RIF-STB-Control-v7.1.1-Windows-Setup.exe`** — Installer modern (sudah **include Python, `adb.exe`, `scrcpy.exe`, dan opsi installer resmi Tailscale Windows** — aman langsung timpa versi lama tanpa pop-up `adb.exe` nyangkut).
-            - **`RIF-STB-Control-v7.1.1-Windows-Portable.zip`** — Versi portable tanpa install.
+            - **`RIF-STB-Control-v7.2.0-Windows-Setup.exe`** — Installer modern (sudah **include Python, `adb.exe`, `scrcpy.exe`, dan opsi installer resmi Tailscale Windows** — aman langsung timpa versi lama tanpa pop-up `adb.exe` nyangkut).
+            - **`RIF-STB-Control-v7.2.0-Windows-Portable.zip`** — Versi portable tanpa install.
             - **`SHA256SUMS.txt`** — Checksum SHA-256 resmi untuk verifikasi keaslian file.
 
             ### 🐧 Linux (Arch/CachyOS, Ubuntu/Debian/Mint, Fedora, openSUSE)
@@ -67,12 +67,14 @@ jobs:
             - File `.exe` dan `.zip` ini dibangun **100% otomatis dari source code publik** oleh server GitHub Actions (bukan di-compile di komputer pribadi) dan dilengkapi **GitHub Build Provenance Attestation** serta **`SHA256SUMS.txt`**.
             - Jika Windows SmartScreen muncul saat pertama kali menjalankan `.exe` (*karena proyek open-source indie belum memakai sertifikat komersial berbayar*), klik **More info → Run anyway** — atau verifikasi hash-nya dulu di PowerShell:
               ```powershell
-              Get-FileHash RIF-STB-Control-v7.1.1-Windows-Setup.exe -Algorithm SHA256
+              Get-FileHash RIF-STB-Control-v7.2.0-Windows-Setup.exe -Algorithm SHA256
               ```
 
-            ### ✨ Yang Baru di v7.1.1 (Hardening & All v7.1 Features)
-            - **🛡️ Hardening Setup Tailscale 1-Klik (Fix Total Error 76% `Terminated` di B860H V1/V2):** Menggunakan `pidof tailscaled` + `rm -f` sebelum `mv` (0% risiko self-kill maupun `Text file busy`), verifikasi aktif soket `tailscaled.sock`, serta pesan error Tag / Auth Key dalam bahasa Indonesia yang jelas.
-            - **🐛 Fix Bug Scrcpy (`1500K`), Deteksi Sleep/Lockscreen, Live Auto-Refresh 20 Detik, Power Off Total + Konfirmasi, & Menu `Cek Pembaruan` + Auto-Updater 1-Klik** (termasuk semua fitur besar v7.0 seperti Tagihan & Sewa STB + Banner Jatuh Tempo TV!).
+            ### ✨ Yang Baru di v7.2.0
+            - **Cek Pembaruan Realtime (Otomatis Tiap 90 Detik):** Aplikasi otomatis memantau rilis terbaru GitHub dengan HTTP ETag (tanpa kena limit API) dan langsung mengecek ulang saat halaman Cek Pembaruan dibuka.
+            - **Top Bar Lebih Bersih & Pill `Versi Baru Tersedia`:** Teks *Live 20 dtk* dihapus, tombol *Perbarui* diubah menjadi **`Refresh STB`** agar tidak membingungkan, dan tombol pill menyala **`Versi Baru Tersedia`** langsung muncul di bar atas saat ada rilis baru.
+            - **Halaman `Cek Pembaruan` Baru yang Modern & Mudah Dibaca:** Catatan rilis kini tampil dalam bentuk kartu sorotan visual yang bersih (bukan teks markdown mentah), lengkap dengan ringkasan versi terpasang, versi terbaru, dan verifikasi SHA-256.
+            - **Windows Langsung Terbuka Maximized (Layar Penuh):** Aplikasi Windows kini otomatis terbuka memenuhi layar sejak awal sehingga dashboard dan daftar multi-STB langsung nyaman dipakai.
           files: |
             release_out/*.exe
             release_out/*.zip

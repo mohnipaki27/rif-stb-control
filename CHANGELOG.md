@@ -2,6 +2,12 @@
 
 Catatan perubahan setiap rilis **RIF STB Control** (*Developed by Ruang Rifai*).
 
+## [7.2.0] — Realtime Auto-Update, Redesign Cek Pembaruan & Top Bar Modern + Windows Maximized
+- **Cek Pembaruan Realtime (ETag Zero-Rate-Limit):** Memeriksa rilis baru secara otomatis setiap 90 detik memakai HTTP `If-None-Match` (`304 Not Modified`) serta langsung re-check setiap kali tab **Cek Pembaruan** dibuka — tanpa perlu klik manual.
+- **Top Bar Modern & Pill `Versi Baru Tersedia`:** Menghapus label *"Live 20 dtk • Jeda tak fokus"* yang memenuhi header, mengganti nama tombol *Perbarui* menjadi **`Refresh STB`** agar fungsinya jelas, serta memunculkan tombol pill menyala **`Versi Baru Tersedia (vX.Y.Z)`** langsung di bar atas setiap kali ada versi baru.
+- **Redesign Total Halaman `Cek Pembaruan`:** Tampilan kartu Hero gradien modern, 3 kartu ringkasan (*Versi Terpasang*, *Versi Terbaru*, *Tanggal Rilis & Keamanan*), serta **Kartu Sorotan Rilis Visual** yang rapi & mudah dibaca (menggantikan blok markdown mentah monospace) + perbaikan tombol `Pasang Update Otomatis` tanpa huruf terpotong di Qt6.
+- **Windows Langsung Terbuka Fullscreen (Maximized):** Di Windows, aplikasi kini langsung terbuka *maximized* (`showMaximized()`) memenuhi layar sehingga seluruh dashboard dan tabel multi-STB langsung lega tanpa perlu klik maximize manual.
+
 ## [7.1.1] — Hardening Setup Tailscale 1-Klik (Anti-Terminated & Anti Text-File-Busy)
 - **Hardening Step 76% Setup Tailscale (B860H V1 / V2 / V2.1 / V5):** Mengganti `killall`/`pkill` dengan `pidof tailscaled` + `kill`/`kill -9` (0% risiko `Terminated`) serta `rm -f` sebelum `mv` (0% risiko `Text file busy` saat memperbarui binary).
 - **Verifikasi Soket `tailscaled.sock` & Pesan Error Ramah:** Mengecek langsung apakah daemon Tailscale menyala (menampilkan tail log jika gagal) dan menerjemahkan error Tag / Auth Key Tailscale ke bahasa Indonesia yang jelas.
