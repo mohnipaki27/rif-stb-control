@@ -130,6 +130,7 @@ class FleetBillingSummary:
     active_count: int = 0
     active_revenue: int = 0
     unconfigured_count: int = 0
+    private_count: int = 0
     locked_banner_count: int = 0
     locked_total_count: int = 0
 
@@ -137,6 +138,9 @@ class FleetBillingSummary:
 def summarize_fleet_billing(devices: list[StbDevice], today: Optional[date] = None) -> FleetBillingSummary:
     summary = FleetBillingSummary()
     for dev in devices:
+        if getattr(dev, "exclude_from_billing", False):
+            summary.private_count += 1
+            continue
         ev = evaluate_billing(dev, today=today)
         price = max(0, int(dev.rental_price or 0))
         if ev.status == "overdue":

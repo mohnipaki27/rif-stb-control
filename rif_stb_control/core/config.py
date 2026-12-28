@@ -58,6 +58,7 @@ class StbDevice:
     rental_cycle_days: int = 30
     customer_phone: str = ""  # Optional WhatsApp / phone note for technician
     last_paid_date: str = ""  # Optional YYYY-MM-DD of last confirmed payment
+    exclude_from_billing: bool = False  # True for personal STBs excluded from rental/billing dashboard
     lock_excluded_pkgs: list[str] = field(default_factory=list)
 
     def preferred_ip(self) -> str:
@@ -140,6 +141,7 @@ class AppConfig:
     billing_banner_message: str = (
         "Masa sewa STB Anda telah jatuh tempo. Silakan lakukan pembayaran agar layanan segera aktif kembali."
     )
+    billing_banner_image: str = ""  # Optional local path to QRIS / payment image shown on TV lock banner
     check_updates_on_start: bool = True
 
     @classmethod

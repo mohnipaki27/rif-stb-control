@@ -11,7 +11,7 @@ import subprocess
 import sys
 import time
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -331,6 +331,8 @@ class StbStatus:
     storage_total: str = "—"
     storage_percent: float = 0.0
     uptime_str: str = "—"
+    uptime_seconds: int = 0
+    boot_since_str: str = ""
 
     # Active TV screen state
     screen_awake: bool = True
@@ -360,6 +362,9 @@ class RemoteFileEntry:
     full_path: str
     is_dir: bool
     size: str = ""
+    size_bytes: int = 0
+    modified: str = ""
+    kind: str = "file"  # dir | apk | image | video | audio | text | file
 
 
 @dataclass
@@ -378,57 +383,113 @@ class StbDeviceDetails:
     tailscaled_info: str = "—"
 
 
-def probe_device(device: StbDevice) -> StbStatus:
-    """Probes any Android TV / STB in a single lightweight batched ADB shell call (0% loop)."""
+def format_uptime_id(seconds: int) -> tuple[str, str]:
+    """Formats uptime seconds into crisp Indonesian text + boot timestamp (e.g. '8 jam 21 mnt', 'Aktif sejak 11:30')."""
+    s = max(0, int(seconds))
+    days, rem = divmod(s, 86400)
+    hours, rem = divmod(rem, 3600)
+    mins, secs = divmod(rem, 60)
+    if days > 0:
+        up_txt = f"{days} hari {hours} jam {mins} mnt"
+    elif hours > 0:
+        up_txt = f"{hours} jam {mins} mnt"
+    elif mins > 0:
+        up_txt = f"{mins} mnt {secs} dtk"
+    else:
+        up_txt = f"{secs} dtk"
+
+    boot_dt = datetime.now() - timedelta(seconds=s)
+    if boot_dt.date() == datetime.now().date():
+        since_txt = f"Aktif sejak {boot_dt.strftime('%H:%M')}"
+    else:
+        months = ("Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des")
+        since_txt = f"Aktif sejak {boot_dt.day:02d} {months[boot_dt.month - 1]} {boot_dt.strftime('%H:%M')}"
+    return up_txt, since_txt
+
+
+def probe_device(
+    device: StbDevice,
+    prev_status: Optional[StbStatus] = None,
+    lightweight: bool = False,
+) -> StbStatus:
+    """
+    Probes any Android TV / STB in a single lightweight batched ADB shell call.
+    When `lightweight=True` (used for live auto-refresh ticks) and `prev_status` is connected:
+      - Reuses cached Model/SDK/ABI/Root (0 `getprop`, 0 `su -c` Magisk forks!)
+      - Skips redundant `adb connect` + `get-state` round-trips when link is alive
+      - Skips 3 screen `dumpsys` calls whenever STB is Asleep
+    """
     st = StbStatus(device_id=device.id, checked_at=datetime.now().strftime("%H:%M:%S"))
     adb = get_adb_bin()
     if not adb:
         st.error = "ADB belum terpasang. Jalankan ./install.sh untuk memasang dependensi."
         return st
 
-    candidates: list[tuple[str, str, float]] = []
-    if device.connection_mode == "tailscale":
-        if device.tailscale_ip:
-            candidates = [(device.tailscale_ip, "tailscale", 2.4)]
-    elif device.connection_mode == "lan":
-        if device.lan_ip:
-            candidates = [(device.lan_ip, "lan", 0.9)]
-    elif device.connection_mode == "auto_lan":
-        if device.lan_ip:
-            candidates.append((device.lan_ip, "lan", 0.7))
-        if device.tailscale_ip:
-            candidates.append((device.tailscale_ip, "tailscale", 2.4))
-    else:  # auto_ts
-        if device.tailscale_ip:
-            candidates.append((device.tailscale_ip, "tailscale", 2.2))
-        if device.lan_ip:
-            candidates.append((device.lan_ip, "lan", 0.8))
-
-    if not candidates:
-        st.error = "IP Tailscale atau IP LAN STB belum diisi."
-        return st
+    use_light = bool(
+        lightweight
+        and prev_status is not None
+        and prev_status.connected
+        and prev_status.device_id == device.id
+        and prev_status.serial
+        and prev_status.sdk_int > 0
+    )
 
     chosen_ip = ""
     chosen_kind = ""
     latency = None
-    for ip, kind, tout in candidates:
-        ok, ms = _tcp_reachable(ip, device.adb_port, timeout=tout)
-        if ok:
-            chosen_ip = ip
-            chosen_kind = kind
+    serial = ""
+
+    if use_light and prev_status is not None:
+        serial = prev_status.serial
+        chosen_ip = prev_status.active_ip
+        chosen_kind = "lan" if "lan" in (prev_status.via_label or "").lower() else "tailscale"
+        ok, ms = _tcp_reachable(chosen_ip, device.adb_port, timeout=1.8)
+        if not ok:
+            use_light = False
+        else:
             latency = ms
-            break
 
-    if not chosen_ip:
-        st.error = "Port ADB tidak merespons (STB mati, atau LAN/Tailscale belum aktif)."
-        return st
+    if not use_light:
+        candidates: list[tuple[str, str, float]] = []
+        if device.connection_mode == "tailscale":
+            if device.tailscale_ip:
+                candidates = [(device.tailscale_ip, "tailscale", 2.4)]
+        elif device.connection_mode == "lan":
+            if device.lan_ip:
+                candidates = [(device.lan_ip, "lan", 0.9)]
+        elif device.connection_mode == "auto_lan":
+            if device.lan_ip:
+                candidates.append((device.lan_ip, "lan", 0.7))
+            if device.tailscale_ip:
+                candidates.append((device.tailscale_ip, "tailscale", 2.4))
+        else:  # auto_ts
+            if device.tailscale_ip:
+                candidates.append((device.tailscale_ip, "tailscale", 2.2))
+            if device.lan_ip:
+                candidates.append((device.lan_ip, "lan", 0.8))
 
-    serial = f"{chosen_ip}:{device.adb_port}"
-    _run([adb, "connect", serial], timeout=5.0)
-    rc, state_out, err = _run([adb, "-s", serial, "get-state"], timeout=4.0)
-    if rc != 0 or "device" not in state_out:
-        st.error = err or "ADB belum terotorisasi atau gagal konek."
-        return st
+        if not candidates:
+            st.error = "IP Tailscale atau IP LAN STB belum diisi."
+            return st
+
+        for ip, kind, tout in candidates:
+            ok, ms = _tcp_reachable(ip, device.adb_port, timeout=tout)
+            if ok:
+                chosen_ip = ip
+                chosen_kind = kind
+                latency = ms
+                break
+
+        if not chosen_ip:
+            st.error = "Port ADB tidak merespons (STB mati, atau LAN/Tailscale belum aktif)."
+            return st
+
+        serial = f"{chosen_ip}:{device.adb_port}"
+        _run([adb, "connect", serial], timeout=5.0)
+        rc, state_out, err = _run([adb, "-s", serial, "get-state"], timeout=4.0)
+        if rc != 0 or "device" not in state_out:
+            st.error = err or "ADB belum terotorisasi atau gagal konek."
+            return st
 
     st.connected = True
     st.serial = serial
@@ -436,16 +497,29 @@ def probe_device(device: StbDevice) -> StbStatus:
     st.latency_ms = latency
     st.via_label = "LAN Lokal" if chosen_kind == "lan" else get_tailscale_peer_route(chosen_ip)
 
-    # Single universal lightweight telemetry + capability query
+    static_part = ""
+    if use_light and prev_status is not None:
+        st.model = prev_status.model
+        st.board = prev_status.board
+        st.is_amlogic = prev_status.is_amlogic
+        st.android_ver = prev_status.android_ver
+        st.sdk_int = prev_status.sdk_int
+        st.abi = prev_status.abi
+        st.is_rooted = prev_status.is_rooted
+    else:
+        static_part = (
+            "echo MODEL=$(getprop ro.product.model);"
+            "echo BOARD=$(getprop ro.board.platform)/$(getprop ro.hardware);"
+            "echo AVER=$(getprop ro.build.version.release);"
+            "echo SDK=$(getprop ro.build.version.sdk);"
+            "echo ABI=$(getprop ro.product.cpu.abi);"
+            "ROOT=$(su -c id 2>/dev/null | grep -q uid=0 && echo 1 || echo 0);"
+            "echo ROOT=$ROOT;"
+        )
+
     shell_script = (
-        "echo MODEL=$(getprop ro.product.model);"
-        "echo BOARD=$(getprop ro.board.platform)/$(getprop ro.hardware);"
-        "echo AVER=$(getprop ro.build.version.release);"
-        "echo SDK=$(getprop ro.build.version.sdk);"
-        "echo ABI=$(getprop ro.product.cpu.abi);"
-        "ROOT=$(su -c id 2>/dev/null | grep -q uid=0 && echo 1 || echo 0);"
-        "echo ROOT=$ROOT;"
-        "TEMP=''; for z in /sys/class/thermal/thermal_zone*/temp; do "
+        static_part
+        + "TEMP=''; for z in /sys/class/thermal/thermal_zone*/temp; do "
         "  if [ -r \"$z\" ]; then v=$(cat \"$z\" 2>/dev/null); "
         "  case \"$v\" in ''|*[!0-9]*) ;; *) if [ \"$v\" -gt 1000 ]; then TEMP=$v; break; fi ;; esac; fi; done;"
         "echo TEMP=$TEMP;"
@@ -453,6 +527,7 @@ def probe_device(device: StbDevice) -> StbStatus:
         "echo GOV=$(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null);"
         "echo MEM=$(awk '/MemTotal|MemAvailable|MemFree|Buffers|^Cached:/{printf \"%s=%s \",$1,$2}' /proc/meminfo 2>/dev/null);"
         "echo DISK=$(df -h /data 2>/dev/null | tail -n 1);"
+        "echo UPSEC=$(cut -d' ' -f1 /proc/uptime 2>/dev/null);"
         "echo UP=$(uptime 2>/dev/null);"
         "PWR=$(dumpsys power 2>/dev/null | grep -E 'mWakefulness=|Display Power:' | head -n 3 | tr '\\n' '|');"
         "echo PWR=$PWR;"
@@ -467,6 +542,9 @@ def probe_device(device: StbDevice) -> StbStatus:
     )
     rc, out, _ = _run([adb, "-s", serial, "shell", shell_script], timeout=6.0)
     if rc != 0:
+        if use_light:
+            # Connection may have dropped mid-session; retry once with full connect
+            return probe_device(device, prev_status=None, lightweight=False)
         return st
 
     kv: dict[str, str] = {}
@@ -475,20 +553,21 @@ def probe_device(device: StbDevice) -> StbStatus:
             k, v = line.split("=", 1)
             kv[k.strip()] = v.strip()
 
-    if kv.get("MODEL"):
-        st.model = kv["MODEL"]
-    st.board = kv.get("BOARD", "")
-    board_low = (st.board + " " + st.model).lower()
-    st.is_amlogic = any(x in board_low for x in ("amlogic", "gxl", "g12", "meson", "s905", "b860", "hg680", "akari"))
+    if not use_light:
+        if kv.get("MODEL"):
+            st.model = kv["MODEL"]
+        st.board = kv.get("BOARD", "")
+        board_low = (st.board + " " + st.model).lower()
+        st.is_amlogic = any(x in board_low for x in ("amlogic", "gxl", "g12", "meson", "s905", "b860", "hg680", "akari"))
 
-    if kv.get("AVER"):
-        st.android_ver = f"Android {kv['AVER']}"
-    try:
-        st.sdk_int = int(kv.get("SDK", "0") or 0)
-    except ValueError:
-        st.sdk_int = 0
-    st.abi = kv.get("ABI", "")
-    st.is_rooted = kv.get("ROOT") == "1"
+        if kv.get("AVER"):
+            st.android_ver = f"Android {kv['AVER']}"
+        try:
+            st.sdk_int = int(kv.get("SDK", "0") or 0)
+        except ValueError:
+            st.sdk_int = 0
+        st.abi = kv.get("ABI", "")
+        st.is_rooted = kv.get("ROOT") == "1"
 
     # Temperature
     raw_t = kv.get("TEMP", "")
@@ -524,13 +603,19 @@ def probe_device(device: StbDevice) -> StbStatus:
         if pct.isdigit():
             st.storage_percent = min(1.0, int(pct) / 100.0)
 
-    # Uptime
-    up_raw = kv.get("UP", "")
-    m_up = re.search(r"up\s+(.+?),\s+\d+\s+user", up_raw)
-    if m_up:
-        st.uptime_str = m_up.group(1).strip()
-    elif up_raw:
-        st.uptime_str = up_raw.split(",")[0].replace("up", "").strip()
+    # Exact Uptime from /proc/uptime (clean & unambiguous Indonesian format)
+    upsec_raw = kv.get("UPSEC", "")
+    try:
+        up_sec = int(float(upsec_raw))
+        st.uptime_seconds = up_sec
+        st.uptime_str, st.boot_since_str = format_uptime_id(up_sec)
+    except (ValueError, TypeError):
+        up_raw = kv.get("UP", "")
+        m_up = re.search(r"up\s+(.+?),\s+\d+\s+user", up_raw)
+        if m_up:
+            st.uptime_str = m_up.group(1).strip()
+        elif up_raw:
+            st.uptime_str = up_raw.split(",")[0].replace("up", "").strip()
 
     # Screen / Sleep / Lockscreen detection
     pwr_raw = kv.get("PWR", "")
@@ -1279,34 +1364,96 @@ def take_screenshot(serial: str, device_slug: str = "stb") -> tuple[bool, str, b
         return False, str(exc), False
 
 
+def _human_bytes(n: int) -> str:
+    if n < 0:
+        return "—"
+    if n < 1024:
+        return f"{n} B"
+    if n < 1024 * 1024:
+        return f"{n / 1024:.1f} KB"
+    if n < 1024 * 1024 * 1024:
+        return f"{n / (1024 * 1024):.1f} MB"
+    return f"{n / (1024 * 1024 * 1024):.2f} GB"
+
+
+def _classify_file_kind(name: str, is_dir: bool) -> str:
+    if is_dir:
+        return "dir"
+    low = name.lower()
+    if low.endswith(".apk"):
+        return "apk"
+    if low.endswith((".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp")):
+        return "image"
+    if low.endswith((".mp4", ".mkv", ".avi", ".mov", ".ts", ".m3u8", ".webm")):
+        return "video"
+    if low.endswith((".mp3", ".aac", ".flac", ".wav", ".ogg", ".m4a")):
+        return "audio"
+    if low.endswith((".txt", ".log", ".json", ".xml", ".conf", ".sh", ".m3u", ".ini", ".html")):
+        return "text"
+    return "file"
+
+
 def list_remote_dir(serial: str, directory: str) -> list[RemoteFileEntry]:
+    """Fast remote directory listing: avoids `su -c` overhead on /sdcard & /storage, uses `su -c` only when needed."""
     adb = get_adb_bin()
     if not adb:
         return []
-    q = shlex.quote(directory)
-    rc, out, _ = _run(
-        [adb, "-s", serial, "shell", f"su -c 'ls -la {q}' 2>/dev/null || ls -la {q}"],
-        timeout=10.0,
-    )
-    if rc != 0:
+    clean_dir = (directory or "/sdcard").strip() or "/sdcard"
+    ls_target = clean_dir.rstrip("/") + "/"
+    q = shlex.quote(ls_target)
+    needs_root = clean_dir.startswith(("/data/adb", "/data/data", "/data/misc", "/cache", "/root"))
+    if needs_root:
+        cmd = f"su -c 'ls -la {q}' 2>/dev/null || ls -la {q}"
+    else:
+        cmd = f"ls -la {q} 2>/dev/null || su -c 'ls -la {q}' 2>/dev/null"
+    rc, out, _ = _run([adb, "-s", serial, "shell", cmd], timeout=10.0)
+    if rc != 0 and not out:
         return []
     entries: list[RemoteFileEntry] = []
     for line in out.splitlines():
         parts = line.split()
-        if len(parts) < 8 or line.startswith("total"):
+        if len(parts) < 7 or line.startswith("total"):
             continue
         perms = parts[0]
         if perms[0] not in ("d", "-", "l"):
             continue
-        name = " ".join(parts[7:])
+        # Handle both toybox/busybox `ls -la` formats (with or without link count / date format variations)
+        # Standard Android toybox: drwxrwx--x 2 root sdcard_rw 4096 2026-12-28 14:00 Download
+        date_idx = -1
+        for idx in range(3, min(len(parts) - 1, 8)):
+            if re.match(r"^\d{4}-\d{2}-\d{2}$", parts[idx]):
+                date_idx = idx
+                break
+        if date_idx >= 4 and date_idx + 2 < len(parts):
+            raw_size = parts[date_idx - 1]
+            mod_str = f"{parts[date_idx]} {parts[date_idx + 1]}"
+            name = " ".join(parts[date_idx + 2 :])
+        elif len(parts) >= 8:
+            raw_size = parts[4]
+            mod_str = f"{parts[5]} {parts[6]}"
+            name = " ".join(parts[7:])
+        else:
+            continue
         if " -> " in name:
             name = name.split(" -> ", 1)[0]
-        if name in (".", ".."):
+        if name in (".", "..") or not name:
             continue
         is_dir = perms[0] == "d"
-        size = "Folder" if is_dir else parts[4]
-        full = f"{directory.rstrip('/')}/{name}"
-        entries.append(RemoteFileEntry(name=name, full_path=full, is_dir=is_dir, size=size))
+        sz_bytes = int(raw_size) if raw_size.isdigit() else 0
+        size_lbl = "Folder" if is_dir else (_human_bytes(sz_bytes) if raw_size.isdigit() else raw_size)
+        base = clean_dir.rstrip("/")
+        full = f"{base}/{name}" if base else f"/{name}"
+        entries.append(
+            RemoteFileEntry(
+                name=name,
+                full_path=full,
+                is_dir=is_dir,
+                size=size_lbl,
+                size_bytes=sz_bytes,
+                modified=mod_str,
+                kind=_classify_file_kind(name, is_dir),
+            )
+        )
     entries.sort(key=lambda e: (not e.is_dir, e.name.lower()))
     return entries
 
@@ -1317,19 +1464,90 @@ def push_file(serial: str, local_path: str, remote_dir: str = "/sdcard/Download"
         return False, "ADB tidak ditemukan."
     p = Path(local_path)
     dest = f"{remote_dir.rstrip('/')}/{p.name}"
-    rc, out, err = _run([adb, "-s", serial, "push", str(p), dest], timeout=120.0)
-    return (rc == 0, f"Terkirim ke {dest}" if rc == 0 else (err or out or "Gagal mengirim file"))
+    rc, out, err = _run([adb, "-s", serial, "push", str(p), dest], timeout=180.0)
+    if rc == 0:
+        return True, f"Terkirim ke {dest}"
+    # Fallback for root-owned folders (e.g. /data/adb/*)
+    if "permission denied" in (err + out).lower():
+        tmp_r = f"/data/local/tmp/_rif_push_{int(time.time())}"
+        _run([adb, "-s", serial, "shell", f"su -c 'rm -f {tmp_r}' 2>/dev/null || rm -f {tmp_r}"], timeout=6.0)
+        rc1, _, err1 = _run([adb, "-s", serial, "push", str(p), tmp_r], timeout=180.0)
+        if rc1 == 0:
+            q_dst = shlex.quote(dest)
+            rc2, _, err2 = _run([adb, "-s", serial, "shell", f"su -c 'mv {tmp_r} {q_dst} && chmod 644 {q_dst}'"], timeout=12.0)
+            if rc2 == 0:
+                return True, f"Terkirim ke {dest} (via root)"
+            return False, err2 or "Gagal memindahkan file ke folder root."
+        return False, err1 or "Gagal mengirim file."
+    return False, err or out or "Gagal mengirim file"
 
 
-def pull_file(serial: str, remote_path: str) -> tuple[bool, str]:
+def pull_file(serial: str, remote_path: str, local_dest: str = "") -> tuple[bool, str]:
+    """Downloads a file from STB to PC (supports custom Save As path and automatic root staging for /data/*)."""
     adb = get_adb_bin()
     if not adb:
         return False, "ADB tidak ditemukan."
-    dl_dir = Path.home() / "Downloads" / "RIF-STB-Control"
-    dl_dir.mkdir(parents=True, exist_ok=True)
-    dest = dl_dir / Path(remote_path).name
-    rc, out, err = _run([adb, "-s", serial, "pull", remote_path, str(dest)], timeout=120.0)
-    return (rc == 0, f"Diunduh ke {dest}" if rc == 0 else (err or out or "Gagal mengunduh file"))
+    if local_dest:
+        dest = Path(local_dest)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+    else:
+        dl_dir = Path.home() / "Downloads" / "RIF-STB-Control"
+        dl_dir.mkdir(parents=True, exist_ok=True)
+        dest = dl_dir / Path(remote_path).name
+
+    rc, out, err = _run([adb, "-s", serial, "pull", remote_path, str(dest)], timeout=180.0)
+    if rc == 0 and dest.exists():
+        return True, f"Diunduh ke {dest}"
+
+    # Automatic root staging fallback when pulling from /data/adb/* or restricted paths
+    tmp_r = f"/data/local/tmp/_rif_pull_{int(time.time())}"
+    q_src = shlex.quote(remote_path)
+    rc_cp, _, _ = _run(
+        [adb, "-s", serial, "shell", f"su -c 'cp -f {q_src} {tmp_r} && chmod 644 {tmp_r}'"],
+        timeout=15.0,
+    )
+    if rc_cp == 0:
+        try:
+            rc2, out2, err2 = _run([adb, "-s", serial, "pull", tmp_r, str(dest)], timeout=180.0)
+            if rc2 == 0 and dest.exists():
+                return True, f"Diunduh ke {dest}"
+            return False, err2 or out2 or "Gagal mengunduh file."
+        finally:
+            _run([adb, "-s", serial, "shell", f"su -c 'rm -f {tmp_r}' 2>/dev/null || rm -f {tmp_r}"], timeout=6.0)
+
+    return False, err or out or "Gagal mengunduh file"
+
+
+def mkdir_remote(serial: str, dir_path: str) -> tuple[bool, str]:
+    adb = get_adb_bin()
+    if not adb:
+        return False, "ADB tidak ditemukan."
+    q = shlex.quote(dir_path)
+    rc, _, err = _run([adb, "-s", serial, "shell", f"mkdir -p {q} 2>/dev/null || su -c 'mkdir -p {q}'"], timeout=10.0)
+    return (rc == 0, f"Folder dibuat: {dir_path}" if rc == 0 else (err or "Gagal membuat folder"))
+
+
+def rename_remote(serial: str, old_path: str, new_path: str) -> tuple[bool, str]:
+    adb = get_adb_bin()
+    if not adb:
+        return False, "ADB tidak ditemukan."
+    q1, q2 = shlex.quote(old_path), shlex.quote(new_path)
+    rc, _, err = _run([adb, "-s", serial, "shell", f"mv {q1} {q2} 2>/dev/null || su -c 'mv {q1} {q2}'"], timeout=10.0)
+    return (rc == 0, f"Nama diubah ke {Path(new_path).name}" if rc == 0 else (err or "Gagal mengubah nama"))
+
+
+def install_remote_apk(serial: str, remote_apk_path: str) -> tuple[bool, str]:
+    """Installs an APK already stored on the STB (silent via root pm install, or standard fallback)."""
+    adb = get_adb_bin()
+    if not adb:
+        return False, "ADB tidak ditemukan."
+    q = shlex.quote(remote_apk_path)
+    rc, out, err = _run(
+        [adb, "-s", serial, "shell", f"su -c 'pm install -r -d -g {q}' 2>/dev/null || pm install -r {q}"],
+        timeout=120.0,
+    )
+    ok = rc == 0 and ("success" in (out + err).lower())
+    return (ok, f"Berhasil memasang {Path(remote_apk_path).name}" if ok else (err or out or "Gagal memasang APK"))
 
 
 def delete_remote_file(serial: str, remote_path: str) -> tuple[bool, str]:

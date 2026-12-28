@@ -439,6 +439,7 @@ def batch_billing_lock(
             amount_text=format_rupiah(dev.rental_price),
             admin_name=cfg.billing_admin_name,
             admin_contact=cfg.billing_admin_contact,
+            image_path=cfg.billing_banner_image,
             excluded_packages=dev.lock_excluded_pkgs,
         )
         on_device_update(dev, ok, msg)
@@ -466,8 +467,11 @@ def batch_send_tv_banner(
     message: str,
     cfg: AppConfig,
     on_device_update: Callable[[StbDevice, bool, str], None],
+    *,
+    image_path: str = "",
+    duration_seconds: int = 0,
 ) -> tuple[int, int]:
-    """Sends a TV announcement/reminder banner to multiple STBs in parallel."""
+    """Sends a TV announcement/reminder banner (with optional image & auto-dismiss timer) to multiple STBs in parallel."""
     ok_cnt = 0
     fail_cnt = 0
 
@@ -487,6 +491,8 @@ def batch_send_tv_banner(
             amount_text=format_rupiah(dev.rental_price) if dev.rental_price else "",
             admin_name=cfg.billing_admin_name,
             admin_contact=cfg.billing_admin_contact,
+            image_path=image_path,
+            duration_seconds=duration_seconds,
         )
         on_device_update(dev, ok, msg)
         return ok

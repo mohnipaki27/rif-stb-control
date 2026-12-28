@@ -806,4 +806,50 @@ QLabel[role="releaseDesc"] {
     font-size: 12px;
     color: #94a3b8;
 }
+QLabel[chip="uptime"] {
+    font-family: "Cascadia Mono", "Consolas", monospace;
+    font-size: 11px;
+    font-weight: 700;
+    color: #6ee7b7;
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 rgba(16, 185, 129, 0.24), stop:1 rgba(14, 165, 233, 0.18));
+    border: 1px solid rgba(52, 211, 153, 0.50);
+    border-radius: 10px;
+    padding: 3px 10px;
+}
+QLabel[apkCmp="update"] {
+    background-color: rgba(16, 185, 129, 0.20);
+    border: 1px solid rgba(52, 211, 153, 0.52);
+    color: #34d399;
+    border-radius: 9px;
+    padding: 2px 8px;
+    font-size: 11px;
+    font-weight: 700;
+}
+QLabel[apkCmp="same"] {
+    background-color: rgba(56, 189, 248, 0.18);
+    border: 1px solid rgba(56, 189, 248, 0.48);
+    color: #7dd3fc;
+    border-radius: 9px;
+    padding: 2px 8px;
+    font-size: 11px;
+    font-weight: 700;
+}
+QLabel[apkCmp="warn"] {
+    background-color: rgba(244, 63, 94, 0.20);
+    border: 1px solid rgba(251, 113, 133, 0.54);
+    color: #fda4af;
+    border-radius: 9px;
+    padding: 2px 8px;
+    font-size: 11px;
+    font-weight: 700;
+}
+QLabel[apkCmp="new"] {
+    background-color: rgba(168, 85, 247, 0.20);
+    border: 1px solid rgba(192, 132, 252, 0.50);
+    color: #d8b4fe;
+    border-radius: 9px;
+    padding: 2px 8px;
+    font-size: 11px;
+    font-weight: 700;
+}
 """

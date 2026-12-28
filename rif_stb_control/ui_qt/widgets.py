@@ -709,3 +709,112 @@ class ScheduleTimelineBarWidget(QWidget):
                 rect = QRectF(tx - 22, bar_y + bar_h + 3, 44, 16)
                 align = Qt.AlignmentFlag.AlignCenter
             p.drawText(rect, align, lbl)
+
+
+class AnimatedAppIconWidget(QWidget):
+    """Modern animated app icon with smooth glowing halo (real PNG icon or colored monogram)."""
+
+    def __init__(self, size: int = 52, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._size = size
+        self._phase = 0.0
+        self._mode = "offline"  # ui | video | sleep | offline
+        self._monogram = "TV"
+        self._bg_color = QColor("#2563eb")
+        self._icon_path = ""
+        self._pixmap: QPixmap | None = None
+        self.setFixedSize(size, size)
+        self._timer = QTimer(self)
+        self._timer.setInterval(36)
+        self._timer.timeout.connect(self._tick)
+
+    def showEvent(self, ev) -> None:
+        super().showEvent(ev)
+        self._timer.start()
+
+    def hideEvent(self, ev) -> None:
+        super().hideEvent(ev)
+        self._timer.stop()
+
+    def set_mode(self, mode: str) -> None:
+        self._mode = mode
+        self.update()
+
+    def set_app(self, monogram: str, bg_hex: str, icon_path: str = "") -> None:
+        self._monogram = (monogram or "TV")[:2].upper()
+        self._bg_color = QColor(bg_hex or "#2563eb")
+        if icon_path != self._icon_path:
+            self._icon_path = icon_path or ""
+            self._pixmap = None
+            if self._icon_path:
+                pm = QPixmap(self._icon_path)
+                if not pm.isNull():
+                    inner = max(24, self._size - 12)
+                    self._pixmap = pm.scaled(
+                        inner, inner, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation
+                    )
+        self.update()
+
+    def _tick(self) -> None:
+        win = self.window()
+        if win is not None and not win.isActiveWindow():
+            return
+        if self._mode in ("ui", "video"):
+            self._phase = (self._phase + (0.11 if self._mode == "video" else 0.065)) % math.tau
+            self.update()
+
+    def paintEvent(self, _ev) -> None:
+        w, h = self.width(), self.height()
+        if w <= 8 or h <= 8:
+            return
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+
+        cx, cy = w / 2.0, h / 2.0
+        pulse = 0.5 + 0.5 * math.sin(self._phase)
+        if self._mode == "video":
+            glow = QColor(250, 166, 38)
+        elif self._mode == "ui":
+            glow = QColor(41, 204, 143)
+        elif self._mode == "sleep":
+            glow = QColor(245, 158, 11)
+        else:
+            glow = QColor(115, 133, 163)
+
+        if self._mode in ("ui", "video"):
+            rg = QRadialGradient(QPointF(cx, cy), w * 0.52)
+            c0 = QColor(glow)
+            c0.setAlpha(int((0.24 + 0.18 * pulse) * 255))
+            c1 = QColor(glow)
+            c1.setAlpha(0)
+            rg.setColorAt(0.0, c0)
+            rg.setColorAt(1.0, c1)
+            p.fillRect(0, 0, w, h, rg)
+
+        pad = 5.0
+        rect = QRectF(pad, pad, w - pad * 2, h - pad * 2)
+        clip = QPainterPath()
+        clip.addRoundedRect(rect, 11.0, 11.0)
+        p.save()
+        p.setClipPath(clip)
+        if self._pixmap is not None:
+            p.fillRect(rect, QColor(20, 28, 46, 235))
+            px = (w - self._pixmap.width()) / 2.0
+            py = (h - self._pixmap.height()) / 2.0
+            p.drawPixmap(int(px), int(py), self._pixmap)
+        else:
+            g = QLinearGradient(rect.topLeft(), rect.bottomRight())
+            g.setColorAt(0.0, self._bg_color.lighter(115))
+            g.setColorAt(1.0, self._bg_color.darker(115))
+            p.fillRect(rect, g)
+            p.setPen(QColor(255, 255, 255, 245))
+            p.setFont(QFont("Segoe UI", max(10, int(rect.height() * 0.34)), QFont.Weight.Bold))
+            p.drawText(rect, Qt.AlignmentFlag.AlignCenter, self._monogram)
+        p.restore()
+
+        ring = QColor(glow)
+        ring.setAlpha(int(((0.45 + 0.45 * pulse) if self._mode in ("ui", "video") else 0.30) * 255))
+        p.setPen(QPen(ring, 1.8 if self._mode in ("ui", "video") else 1.1))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawRoundedRect(rect.adjusted(-0.5, -0.5, 0.5, 0.5), 11.5, 11.5)

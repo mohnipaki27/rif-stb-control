@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import subprocess
 import threading
 import time
@@ -33,11 +34,13 @@ from ..core.adb_engine import (
     get_magisk_log,
     get_tailscale_log,
     install_apk_silent_streaming,
+    install_remote_apk,
     launch_app,
     launch_tailscale_installer,
     launch_terminal_shell,
     list_installed_apps,
     list_remote_dir,
+    mkdir_remote,
     open_android_settings,
     open_url_on_tv,
     probe_device,
@@ -45,6 +48,7 @@ from ..core.adb_engine import (
     push_file,
     reboot_stb,
     reconnect_adb_serial,
+    rename_remote,
     resolve_scrcpy_plan,
     resolve_scrcpy_profile,
     restart_tailscale_on_stb,
@@ -54,6 +58,7 @@ from ..core.adb_engine import (
     trim_all_caches,
     uninstall_app,
 )
+from ..core.apk_inspector import ApkComparison, ApkMetadata, compare_apk_with_installed, inspect_apk_file
 from ..core.app_icons import app_monogram_info, fetch_app_icon, get_cached_app_icon
 from ..core.billing import (
     evaluate_billing,
@@ -121,6 +126,7 @@ from .dialogs import (
 )
 from .style import APP_CSS
 from .widgets import (
+    AnimatedAppIcon,
     HeroWaveCanvas,
     LiveActivityBars,
     ModernLoadingBanner,
@@ -171,6 +177,11 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         self._lock_state_cache: LockState = LockState()
         self._lock_selected_pkgs: set[str] = set()
         self._lock_use_selective: bool = False
+        self._lock_image_path: str = ""
+        self._ts_account_info: Optional[TailscaleAccountInfo] = None
+        self._dir_entries_cache: list[RemoteFileEntry] = []
+        self._apk_queue_paths: list[str] = []
+        self._quick_msg_image: str = ""
         self._current_page_key: str = "dashboard"
         self._latest_update_url: str = ""
         self._latest_update_result: Optional[UpdateCheckResult] = None
@@ -197,9 +208,14 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         self._render_fleet_list()
         self._render_billing_page()
 
+        mode_desc = (
+            f"Live {self.cfg.refresh_interval} dtk (Hemat: jeda saat tak fokus & 60 dtk saat Sleep)"
+            if self.cfg.auto_refresh
+            else "Mode On-Demand • 0% Loop"
+        )
         self._log(
             f"{__app_name__} v{__version__} ({__developer__}) siap — "
-            f"Mode On-Demand • 0% Loop ({len(self.fleet.devices)} perangkat terdaftar)."
+            f"{mode_desc} ({len(self.fleet.devices)} perangkat terdaftar)."
         )
 
         if self.fleet.devices:
@@ -529,6 +545,7 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         threading.Thread(target=worker, daemon=True).start()
 
     def _on_tailscale_account_loaded(self, info: TailscaleAccountInfo, manual: bool) -> None:
+        self._ts_account_info = info
         for cls in ("sidebar-ts-card-warn", "sidebar-ts-card-off"):
             self.ts_card.remove_css_class(cls)
         for cls in ("nav-pill-ready", "nav-pill-offline", "nav-pill-checking"):
@@ -546,8 +563,7 @@ class RifStbControlWindow(Adw.ApplicationWindow):
             self.ts_ip_val.set_label(info.self_ip or "—")
             self.ts_host_val.set_label(info.hostname or "—")
             self.ts_peers_val.set_label(f"{info.peers_online}/{info.peers_total} Online")
-            rv = f"{info.relay or '-'} • v{info.version}" if info.version else (info.relay or "—")
-            self.ts_relay_val.set_label(rv)
+            self._sync_tailscale_relay_label()
             self.ts_hint_lbl.set_visible(False)
             self.ts_install_btn.set_visible(False)
             if manual:
@@ -1592,12 +1608,13 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         seg = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
         seg.add_css_class("seg-bar")
         for key, lbl in [
-            ("all", "Semua"),
+            ("all", "Semua Sewa"),
             ("overdue", "Telat Bayar"),
             ("due_soon", "Segera (H-3)"),
             ("active", "Lunas"),
             ("locked", "Terkunci"),
             ("unconfigured", "Belum Diatur"),
+            ("private", "STB Pribadi"),
         ]:
             b = Gtk.Button(label=lbl)
             b.add_css_class("seg-btn")
@@ -1674,12 +1691,14 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         self.kpi_locked_num.set_label(f"{summary.locked_total_count} STB")
         self.kpi_locked_sub.set_label(f"{summary.locked_banner_count} mode Banner TV aktif")
 
-        self._billing_filter_btns["all"].set_label(f"Semua ({len(self.fleet.devices)})")
+        rental_devs = [d for d in self.fleet.devices if not getattr(d, "exclude_from_billing", False)]
+        self._billing_filter_btns["all"].set_label(f"Semua Sewa ({len(rental_devs)})")
         self._billing_filter_btns["overdue"].set_label(f"Telat ({summary.overdue_count})")
         self._billing_filter_btns["due_soon"].set_label(f"H-3 ({summary.due_soon_count})")
         self._billing_filter_btns["active"].set_label(f"Lunas ({summary.active_count})")
         self._billing_filter_btns["locked"].set_label(f"Terkunci ({summary.locked_total_count})")
         self._billing_filter_btns["unconfigured"].set_label(f"Belum Diatur ({summary.unconfigured_count})")
+        self._billing_filter_btns["private"].set_label(f"STB Pribadi ({summary.private_count})")
 
         ch = self.billing_listbox.get_first_child()
         while ch is not None:
@@ -1691,11 +1710,18 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         prio = {"overdue": 0, "due_soon": 1, "active": 2, "unconfigured": 3}
         rows_data = []
         for dev in self.fleet.devices:
+            is_priv = bool(getattr(dev, "exclude_from_billing", False))
+            if self._billing_filter == "private":
+                if not is_priv:
+                    continue
+            else:
+                if is_priv:
+                    continue
             ev = evaluate_billing(dev)
             if self._billing_filter == "locked":
                 if not dev.is_locked:
                     continue
-            elif self._billing_filter != "all" and ev.status != self._billing_filter:
+            elif self._billing_filter not in ("all", "private") and ev.status != self._billing_filter:
                 continue
             hay = f"{dev.name} {dev.group} {dev.customer_phone} {dev.tailscale_ip} {dev.lan_ip} {dev.notes}".lower()
             if q and q not in hay:
@@ -1784,8 +1810,28 @@ class RifStbControlWindow(Adw.ApplicationWindow):
             b_ed.connect("clicked", lambda _, d=dev: self._open_device_editor(d))
             acts.append(b_ed)
 
+            is_priv_dev = bool(getattr(dev, "exclude_from_billing", False))
+            b_priv = Gtk.Button(label="Masuk Sewa" if is_priv_dev else "Pribadi")
+            b_priv.add_css_class("btn-secondary")
+            b_priv.set_tooltip_text(
+                "Masukkan kembali STB ini ke daftar monitoring sewa"
+                if is_priv_dev
+                else "Tandai sebagai STB Pribadi (keluarkan dari daftar tagihan sewa)"
+            )
+            b_priv.connect("clicked", lambda _, d=dev: self._toggle_device_billing_exclude(d))
+            acts.append(b_priv)
+
             row.append(acts)
             self.billing_listbox.append(row)
+
+    def _toggle_device_billing_exclude(self, dev: StbDevice) -> None:
+        dev.exclude_from_billing = not bool(getattr(dev, "exclude_from_billing", False))
+        self.fleet.save()
+        self._render_billing_page()
+        if dev.exclude_from_billing:
+            self._toast(f"{dev.name} dipindahkan ke 'STB Pribadi' (dikeluarkan dari daftar sewa).")
+        else:
+            self._toast(f"{dev.name} dimasukkan kembali ke daftar Tagihan & Sewa.")
 
     def _on_billing_mark_paid(self, dev: StbDevice) -> None:
         cycle = dev.rental_cycle_days or 30
@@ -1843,6 +1889,7 @@ class RifStbControlWindow(Adw.ApplicationWindow):
                         amount_text=format_rupiah(dev.rental_price),
                         admin_name=self.cfg.billing_admin_name,
                         admin_contact=self.cfg.billing_admin_contact,
+                        image_path=self.cfg.billing_banner_image,
                         excluded_packages=dev.lock_excluded_pkgs,
                     )
                     if ok:
@@ -1914,7 +1961,10 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         threading.Thread(target=worker, daemon=True).start()
 
     def _on_billing_lock_all_overdue(self, *_) -> None:
-        targets = [d for d in self.fleet.devices if evaluate_billing(d).is_overdue and not d.is_locked]
+        targets = [
+            d for d in self.fleet.devices
+            if not getattr(d, "exclude_from_billing", False) and evaluate_billing(d).is_overdue and not d.is_locked
+        ]
         if not targets:
             self._toast("Tidak ada STB telat bayar yang belum dikunci.")
             return
@@ -1956,7 +2006,10 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         dlg.choose(self, None, on_resp)
 
     def _on_billing_remind_due_soon(self, *_) -> None:
-        targets = [d for d in self.fleet.devices if evaluate_billing(d).is_due_soon]
+        targets = [
+            d for d in self.fleet.devices
+            if not getattr(d, "exclude_from_billing", False) and evaluate_billing(d).is_due_soon
+        ]
         if not targets:
             self._toast("Tidak ada STB yang jatuh tempo dalam 3 hari ke depan (H-3).")
             return
@@ -1977,8 +2030,8 @@ class RifStbControlWindow(Adw.ApplicationWindow):
 
     def _open_billing_template_dialog(self, *_) -> None:
         dlg = Adw.AlertDialog(
-            heading="Template Banner Jatuh Tempo & Kontak Admin",
-            body="Teks ini otomatis ditampilkan di layar TV saat Anda mengunci STB dengan Mode Banner Jatuh Tempo.",
+            heading="Template Banner Jatuh Tempo & Foto QRIS",
+            body="Teks & foto QRIS/rekening ini otomatis ditampilkan di layar TV saat Anda mengunci STB dengan Mode Banner Jatuh Tempo.",
         )
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         e_admin = Gtk.Entry(text=self.cfg.billing_admin_name)
@@ -1999,6 +2052,58 @@ class RifStbControlWindow(Adw.ApplicationWindow):
             kl.add_css_class("kv-key")
             box.append(kl)
             box.append(w)
+
+        img_state = {"path": self.cfg.billing_banner_image or ""}
+        kl_img = Gtk.Label(label="Foto QRIS / Info Rekening di TV (Opsional — PNG/JPG):", xalign=0)
+        kl_img.add_css_class("kv-key")
+        box.append(kl_img)
+        img_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        img_lbl = Gtk.Label(
+            label=(Path(img_state["path"]).name if img_state["path"] and Path(img_state["path"]).exists() else "Belum ada foto QRIS"),
+            xalign=0,
+        )
+        img_lbl.add_css_class("card-muted")
+        img_lbl.set_hexpand(True)
+        img_lbl.set_ellipsize(3)
+        b_pick_img = self._make_btn("Upload Foto QRIS", "insert-image-symbolic", primary=True)
+        b_clr_img = Gtk.Button(label="Hapus")
+        b_clr_img.add_css_class("btn-secondary")
+        b_clr_img.set_visible(bool(img_state["path"]))
+
+        def pick_qris(*_) -> None:
+            fd = Gtk.FileDialog(title="Pilih Foto QRIS / Info Pembayaran (PNG / JPG)")
+            flt = Gtk.FileFilter()
+            flt.set_name("Gambar (*.png, *.jpg, *.jpeg, *.webp)")
+            for pat in ("*.png", "*.jpg", "*.jpeg", "*.webp"):
+                flt.add_pattern(pat)
+            fl = Gio.ListStore.new(Gtk.FileFilter)
+            fl.append(flt)
+            fd.set_filters(fl)
+
+            def on_f(d_f: Gtk.FileDialog, r_f: Gio.AsyncResult) -> None:
+                try:
+                    f = d_f.open_finish(r_f)
+                except Exception:
+                    return
+                if f and f.get_path():
+                    img_state["path"] = f.get_path()
+                    img_lbl.set_label(Path(img_state["path"]).name)
+                    b_clr_img.set_visible(True)
+
+            fd.open(self, None, on_f)
+
+        def clr_qris(*_) -> None:
+            img_state["path"] = ""
+            img_lbl.set_label("Belum ada foto QRIS")
+            b_clr_img.set_visible(False)
+
+        b_pick_img.connect("clicked", pick_qris)
+        b_clr_img.connect("clicked", clr_qris)
+        img_row.append(img_lbl)
+        img_row.append(b_pick_img)
+        img_row.append(b_clr_img)
+        box.append(img_row)
+
         dlg.set_extra_child(box)
         dlg.add_response("cancel", "Batal")
         dlg.add_response("save", "Simpan Template")
@@ -2011,9 +2116,10 @@ class RifStbControlWindow(Adw.ApplicationWindow):
             self.cfg.billing_admin_contact = e_contact.get_text().strip()
             self.cfg.billing_banner_title = e_title.get_text().strip() or "LAYANAN STB DITANGGUHKAN"
             self.cfg.billing_banner_message = e_msg.get_text().strip() or self.cfg.billing_banner_message
+            self.cfg.billing_banner_image = img_state["path"]
             self.cfg.save()
             self._apply_config_to_widgets()
-            self._toast("Template Banner Tagihan & kontak admin tersimpan.")
+            self._toast("Template Banner Tagihan & Foto QRIS tersimpan.")
 
         dlg.choose(self, None, on_resp)
 
@@ -2506,7 +2612,7 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         self.chip_ping = Gtk.Label(label="Ping: —")
         self.chip_ping.add_css_class("mono-chip")
         self.chip_uptime = Gtk.Label(label="Uptime: —")
-        self.chip_uptime.add_css_class("mono-chip")
+        self.chip_uptime.add_css_class("chip-uptime")
         for c in (self.chip_ip, self.chip_route, self.chip_ping, self.chip_uptime):
             chips.append(c)
         left_info.append(chips)
@@ -2599,15 +2705,20 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         self.now_showcase.add_css_class("now-showcase")
 
         now_title_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
-        self.live_bars = LiveActivityBars()
-        now_title_row.append(self.live_bars)
+        self.now_app_icon = AnimatedAppIcon(size=54)
+        now_title_row.append(self.now_app_icon)
 
         now_name_col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         now_name_col.set_hexpand(True)
+        name_bar_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         self.now_app_lbl = Gtk.Label(label="—", xalign=0)
         self.now_app_lbl.add_css_class("now-app-title")
         self.now_app_lbl.set_ellipsize(3)
-        now_name_col.append(self.now_app_lbl)
+        self.now_app_lbl.set_hexpand(True)
+        name_bar_row.append(self.now_app_lbl)
+        self.live_bars = LiveActivityBars()
+        name_bar_row.append(self.live_bars)
+        now_name_col.append(name_bar_row)
 
         pkg_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         self.now_pkg_lbl = Gtk.Label(label="—", xalign=0)
@@ -2751,7 +2862,7 @@ class RifStbControlWindow(Adw.ApplicationWindow):
             ("Reboot STB", "Restart perangkat", "system-reboot-symbolic", "ico-coral", self._on_reboot_stb, True),
             ("Matikan STB", "Power Off total", "system-shutdown-symbolic", "ico-coral", self._on_shutdown_stb, True),
             ("Kunci STB", "Banner tagihan / sleep", "changes-prevent-symbolic", "ico-coral", lambda *_: self._switch_page("lock"), False),
-            ("Pesan ke TV", "Tampil banner di layar", "mail-send-symbolic", "ico-emerald", lambda *_: self._switch_page("remote"), False),
+            ("Kirim Pesan", "Pesan, timer & foto TV", "mail-send-symbolic", "ico-emerald", self._open_quick_message_dialog, False),
             ("Cek Pembaruan", "Update otomatis 1-klik", "software-update-available-symbolic", "ico-sky", lambda *_: (self._switch_page("updates"), self._check_for_updates(manual=True)), False),
         ]:
             btn = self._make_tile_btn(title, sub, icon, badge_cls, danger=danger)
@@ -3127,6 +3238,13 @@ class RifStbControlWindow(Adw.ApplicationWindow):
             act.append(cb)
 
             if not app.is_system:
+                b_upd_apk = self._make_btn("Update APK", "document-send-symbolic", emerald=True)
+                b_upd_apk.set_tooltip_text(
+                    f"Upload file .apk untuk mencocokkan Package ID ({app.package}) & versi sebelum update"
+                )
+                b_upd_apk.connect("clicked", lambda _, a=app: self._on_upload_apk_for_row(serial, a))
+                act.append(b_upd_apk)
+
                 b_boot = Gtk.Button(icon_name="media-playback-start-symbolic")
                 b_boot.add_css_class("btn-secondary")
                 b_boot.set_tooltip_text(f"Jadikan {app.name} otomatis terbuka saat STB boot (Auto-Start)")
@@ -3256,6 +3374,32 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         self.apk_pick_btn.connect("clicked", self._on_install_apk)
         card.append(self.apk_pick_btn)
         root.append(card)
+
+        # Smart APK Inspector Queue Card (auto-checks Package ID & Version against STB!)
+        self.apk_queue_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        self.apk_queue_card.add_css_class("surface-card")
+        self.apk_queue_card.set_visible(False)
+
+        q_hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        q_hdr.append(self._make_icon_badge("emblem-ok-symbolic", "ico-sky", small=True))
+        qk = Gtk.Label(label="HASIL PEMERIKSAAN APK (COCOKKAN ID & VERSI)", xalign=0)
+        qk.add_css_class("card-kicker")
+        qk.set_hexpand(True)
+        q_hdr.append(qk)
+        b_q_clr = Gtk.Button(label="Batal")
+        b_q_clr.add_css_class("btn-secondary")
+        b_q_clr.connect("clicked", self._clear_apk_queue)
+        q_hdr.append(b_q_clr)
+        self.apk_go_btn = self._make_btn("Pasang Semua APK Sekarang", "emblem-ok-symbolic", emerald=True)
+        self.apk_go_btn.connect("clicked", self._confirm_run_apk_queue)
+        q_hdr.append(self.apk_go_btn)
+        self.apk_queue_card.append(q_hdr)
+
+        self.apk_queue_list = Gtk.ListBox()
+        self.apk_queue_list.set_selection_mode(Gtk.SelectionMode.NONE)
+        self.apk_queue_list.add_css_class("boxed-list")
+        self.apk_queue_card.append(self.apk_queue_list)
+        root.append(self.apk_queue_card)
 
         self.apk_prog_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         self.apk_prog_card.add_css_class("surface-card")
@@ -3637,12 +3781,37 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         self.lock_reason_entry.set_placeholder_text("Alasan kunci / catatan di banner TV (mis. Masa sewa belum diperpanjang)")
         self.lock_reason_entry.set_hexpand(True)
         reason_row.append(self.lock_reason_entry)
-        for preset_r in ("Sewa Jatuh Tempo", "Waktunya Tidur", "Maintenance"):
+        for preset_r in ("Sewa Jatuh Tempo", "Waktunya Tidur", "STB Dalam Perbaikan"):
             rb = Gtk.Button(label=preset_r)
             rb.add_css_class("recent-chip")
             rb.connect("clicked", lambda _, txt=preset_r: self.lock_reason_entry.set_text(txt))
             reason_row.append(rb)
         cfg_panel.append(reason_row)
+
+        # Optional Banner Image / Photo Row (e.g. QRIS or "STB Dalam Perbaikan")
+        img_lock_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        ilk = Gtk.Label(label="GAMBAR BANNER TV (OPSIONAL):", xalign=0)
+        ilk.add_css_class("card-kicker")
+        ilk.set_valign(Gtk.Align.CENTER)
+        img_lock_row.append(ilk)
+
+        self.lock_img_lbl = Gtk.Label(label="Mengikuti foto QRIS template (atau tanpa gambar)", xalign=0)
+        self.lock_img_lbl.add_css_class("card-muted")
+        self.lock_img_lbl.set_hexpand(True)
+        self.lock_img_lbl.set_ellipsize(3)
+        img_lock_row.append(self.lock_img_lbl)
+
+        b_lock_img = self._make_btn("Pilih Gambar / Foto", "insert-image-symbolic", primary=True)
+        b_lock_img.set_tooltip_text("Upload gambar QRIS, info perbaikan, atau pengumuman untuk ditampilkan penuh di layar TV saat dikunci")
+        b_lock_img.connect("clicked", self._on_pick_lock_image)
+        img_lock_row.append(b_lock_img)
+
+        self.lock_img_clr_btn = Gtk.Button(label="Hapus")
+        self.lock_img_clr_btn.add_css_class("btn-secondary")
+        self.lock_img_clr_btn.set_visible(False)
+        self.lock_img_clr_btn.connect("clicked", self._on_clear_lock_image)
+        img_lock_row.append(self.lock_img_clr_btn)
+        cfg_panel.append(img_lock_row)
         self.lock_hero_card.append(cfg_panel)
         root.append(self.lock_hero_card)
 
@@ -4063,6 +4232,7 @@ class RifStbControlWindow(Adw.ApplicationWindow):
                 return
             sel_pkgs = list(self._lock_selected_pkgs) if (self._lock_use_selective and self._lock_selected_pkgs) else None
             excl_pkgs = dev.lock_excluded_pkgs if dev else None
+            eff_img = self._lock_image_path or self.cfg.billing_banner_image
             self._run_bg(
                 lambda: lock_stb(
                     serial,
@@ -4071,12 +4241,13 @@ class RifStbControlWindow(Adw.ApplicationWindow):
                     shutdown_after=shutdown_after,
                     billing_banner=billing_banner,
                     banner_title=self.cfg.billing_banner_title,
-                    banner_message=self.cfg.billing_banner_message,
+                    banner_message=reason if (self._lock_image_path and reason) else self.cfg.billing_banner_message,
                     customer_name=dev_name,
                     due_date_text=ev.due_date_str if ev else "",
                     amount_text=format_rupiah(dev.rental_price) if dev else "",
                     admin_name=self.cfg.billing_admin_name,
                     admin_contact=self.cfg.billing_admin_contact,
+                    image_path=eff_img,
                     selected_packages=sel_pkgs,
                     excluded_packages=excl_pkgs,
                 ),
@@ -4172,11 +4343,21 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         fk.set_hexpand(True)
         f_top.append(fk)
 
-        for label, d in [("Download", "/sdcard/Download"), ("Internal", "/sdcard"), ("Tailscale", "/data/adb/tailscale")]:
+        for label, d in [
+            ("Download", "/sdcard/Download"),
+            ("Internal", "/sdcard"),
+            ("DCIM", "/sdcard/DCIM"),
+            ("Tmp", "/data/local/tmp"),
+            ("Tailscale", "/data/adb/tailscale"),
+        ]:
             b = Gtk.Button(label=label)
             b.add_css_class("btn-secondary")
             b.connect("clicked", lambda _, target=d: self._load_remote_dir(target))
             f_top.append(b)
+
+        b_mkdir = self._make_btn("Folder Baru", "folder-new-symbolic")
+        b_mkdir.connect("clicked", self._on_mkdir_remote)
+        f_top.append(b_mkdir)
 
         up_here = self._make_btn("Upload", "document-send-symbolic", primary=True)
         up_here.connect("clicked", lambda *_: self._on_push_file(target_dir=self._current_remote_dir))
@@ -4192,6 +4373,7 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         path_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         go_up = Gtk.Button(icon_name="go-up-symbolic")
         go_up.add_css_class("btn-secondary")
+        go_up.set_tooltip_text("Naik ke folder induk")
         go_up.connect("clicked", self._on_file_go_up)
         path_row.append(go_up)
 
@@ -4200,15 +4382,22 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         self.path_lbl.set_hexpand(True)
         path_row.append(self.path_lbl)
 
+        self.files_search_entry = Gtk.SearchEntry()
+        self.files_search_entry.set_placeholder_text("Cari file/folder...")
+        self.files_search_entry.set_size_request(200, -1)
+        self.files_search_entry.connect("search-changed", lambda *_: self._filter_remote_dir_ui())
+        path_row.append(self.files_search_entry)
+
         ref_dir = Gtk.Button(icon_name="view-refresh-symbolic")
         ref_dir.add_css_class("btn-secondary")
+        ref_dir.set_tooltip_text("Muat ulang folder")
         ref_dir.connect("clicked", lambda *_: self._load_remote_dir(self._current_remote_dir))
         path_row.append(ref_dir)
         file_card.append(path_row)
 
         f_scroll = Gtk.ScrolledWindow()
-        f_scroll.set_min_content_height(200)
-        f_scroll.set_max_content_height(250)
+        f_scroll.set_min_content_height(260)
+        f_scroll.set_max_content_height(340)
         self.files_listbox = Gtk.ListBox()
         self.files_listbox.set_selection_mode(Gtk.SelectionMode.NONE)
         self.files_listbox.add_css_class("boxed-list")
@@ -5160,8 +5349,11 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         if manual or not self.status.connected:
             self._set_status_state("checking", "Memeriksa...")
 
+        prev_st = self.status
+        is_light = not manual and prev_st.connected and prev_st.device_id == dev.id
+
         def worker() -> None:
-            st = probe_device(dev)
+            st = probe_device(dev, prev_status=prev_st if is_light else None, lightweight=is_light)
             GLib.idle_add(self._on_status_updated, dev, st, manual)
 
         threading.Thread(target=worker, daemon=True).start()
@@ -5199,10 +5391,36 @@ class RifStbControlWindow(Adw.ApplicationWindow):
             self.chip_route.set_label(st.via_label)
             ping_str = f"{st.latency_ms:.0f} ms" if st.latency_ms is not None else "—"
             self.chip_ping.set_label(f"Ping {ping_str}")
-            self.chip_uptime.set_label(f"Uptime {st.uptime_str}")
+            up_lbl = f"⏱ Uptime {st.uptime_str}"
+            if st.boot_since_str:
+                up_lbl += f"  •  {st.boot_since_str}"
+            self.chip_uptime.set_label(up_lbl)
+            self.chip_uptime.set_tooltip_text(
+                f"STB telah aktif selama {st.uptime_str} ({st.boot_since_str or 'sejak boot terakhir'})"
+            )
+            self._sync_tailscale_relay_label()
 
             self.side_ip_lbl.set_label(f"{dev.name} • {st.active_ip}")
             self.side_meta_lbl.set_label(f"{scr_tag} • Ping {ping_str}")
+
+            # Update Animated Active App Icon (real cached icon or monogram + lazy background fetch)
+            fg_pkg = st.foreground_pkg or ""
+            fg_name = st.foreground_name or "Home / Launcher"
+            mono_fg, tone_fg = app_monogram_info(fg_name, is_system="launcher" in fg_pkg.lower())
+            tone_hex = {
+                "sky": "#0284c7", "emerald": "#059669", "amber": "#d97706",
+                "coral": "#e11d48", "teal": "#0d9488", "blue": "#2563eb",
+            }.get(tone_fg, "#2563eb")
+            cached_fg = get_cached_app_icon(fg_pkg) if fg_pkg else None
+            self.now_app_icon.set_app(mono_fg, tone_hex, str(cached_fg) if cached_fg else "")
+            if is_asleep or is_lockscr:
+                self.now_app_icon.set_mode("sleep")
+            elif st.foreground_is_video:
+                self.now_app_icon.set_mode("video")
+            else:
+                self.now_app_icon.set_mode("ui")
+            if fg_pkg and not cached_fg:
+                self._lazy_fetch_dashboard_icon(st.serial, fg_pkg, is_active=True)
 
             # Update Home / Wake button label dynamically
             hb_home = self.btn_home_now.get_child()
@@ -5277,13 +5495,22 @@ class RifStbControlWindow(Adw.ApplicationWindow):
                 self.recent_apps_flow.remove(ch)
                 ch = nxt
             if st.recent_apps:
+                self._recent_icon_slots: dict[str, Gtk.Box] = {}
                 for pkg in st.recent_apps:
                     fname, _ = friendly_app_info(pkg)
-                    chip = Gtk.Button(label=fname)
+                    chip = Gtk.Button()
                     chip.add_css_class("recent-chip")
-                    chip.set_tooltip_text(f"Buka {pkg}")
+                    chip.set_tooltip_text(f"Buka {fname} ({pkg})")
+                    cbox = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+                    islot = self._make_mini_app_icon(pkg, fname)
+                    self._recent_icon_slots[pkg] = islot
+                    cbox.append(islot)
+                    cbox.append(Gtk.Label(label=fname))
+                    chip.set_child(cbox)
                     chip.connect("clicked", lambda _, p=pkg: self._run_bg(lambda: launch_app(st.serial, p)))
                     self.recent_apps_flow.append(chip)
+                    if not get_cached_app_icon(pkg):
+                        self._lazy_fetch_dashboard_icon(st.serial, pkg, is_active=False)
                 self.recent_apps_wrap.set_visible(True)
             else:
                 self.recent_apps_wrap.set_visible(False)
@@ -5324,6 +5551,9 @@ class RifStbControlWindow(Adw.ApplicationWindow):
                 f"{st.error or 'STB tidak merespons.'} Semua tombol kontrol di Dashboard dinonaktifkan sementara."
             )
             self.live_bars.set_mode("offline")
+            if hasattr(self, "now_app_icon"):
+                self.now_app_icon.set_mode("offline")
+                self.now_app_icon.set_app("TV", "#475569", "")
             for sc_cls in ("now-showcase-ui", "now-showcase-video", "now-showcase-offline"):
                 self.now_showcase.remove_css_class(sc_cls)
             self.now_showcase.add_css_class("now-showcase-offline")
@@ -5443,9 +5673,380 @@ class RifStbControlWindow(Adw.ApplicationWindow):
                 return
             paths = [files.get_item(i).get_path() for i in range(files.get_n_items()) if files and files.get_item(i) and files.get_item(i).get_path()]
             if paths:
-                self._start_apk_batch(serial, paths)
+                self._inspect_and_queue_apks(serial, paths)
 
         dialog.open_multiple(self, None, on_sel)
+
+    def _inspect_and_queue_apks(self, serial: str, paths: list[str]) -> None:
+        self._switch_page("apk")
+        self._apk_queue_paths = list(paths)
+
+        def worker() -> None:
+            apps = self._installed_apps or list_installed_apps(serial)
+            if apps and not self._installed_apps:
+                self._installed_apps = apps
+            cmps = [compare_apk_with_installed(inspect_apk_file(p), apps) for p in paths]
+            GLib.idle_add(self._render_apk_queue, cmps)
+
+        self._toast(f"Menganalisis Package ID & versi {len(paths)} APK...")
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _render_apk_queue(self, cmps: list[ApkComparison]) -> None:
+        ch = self.apk_queue_list.get_first_child()
+        while ch is not None:
+            nxt = ch.get_next_sibling()
+            self.apk_queue_list.remove(ch)
+            ch = nxt
+        for c in cmps:
+            row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+            row.add_css_class("list-row-pad")
+            badge = Gtk.Label(label=c.badge_text)
+            b_cls = (
+                "apk-cmp-update" if c.kind == "update"
+                else ("apk-cmp-same" if c.kind == "same"
+                else ("apk-cmp-new" if c.kind == "new" else "apk-cmp-warn"))
+            )
+            badge.add_css_class(b_cls)
+            badge.set_valign(Gtk.Align.CENTER)
+            col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            col.set_hexpand(True)
+            t1 = Gtk.Label(label=f"{c.apk.filename}  ({c.apk.size_text})", xalign=0)
+            t1.add_css_class("card-title")
+            t1.set_ellipsize(3)
+            t2 = Gtk.Label(label=c.detail_text, xalign=0, wrap=True)
+            t2.add_css_class("card-muted")
+            col.append(t1)
+            col.append(t2)
+            row.append(col)
+            row.append(badge)
+            self.apk_queue_list.append(row)
+        self.apk_queue_card.set_visible(bool(cmps))
+        self.apk_go_btn.set_label(f"Pasang {len(cmps)} APK Sekarang")
+
+    def _clear_apk_queue(self, *_) -> None:
+        self._apk_queue_paths = []
+        self.apk_queue_card.set_visible(False)
+
+    def _confirm_run_apk_queue(self, *_) -> None:
+        serial = self._require_connected()
+        if not serial or not self._apk_queue_paths:
+            return
+        paths = list(self._apk_queue_paths)
+        self._apk_queue_paths = []
+        self.apk_queue_card.set_visible(False)
+        self._start_apk_batch(serial, paths)
+
+    def _on_upload_apk_for_row(self, serial: str, app: InstalledApp) -> None:
+        dialog = Gtk.FileDialog(title=f"Pilih File APK untuk Update {app.name} ({app.package})")
+        filt = Gtk.FileFilter()
+        filt.set_name("Android Package (*.apk)")
+        filt.add_pattern("*.apk")
+        fl = Gio.ListStore.new(Gtk.FileFilter)
+        fl.append(filt)
+        dialog.set_filters(fl)
+
+        def on_sel(dlg: Gtk.FileDialog, res: Gio.AsyncResult) -> None:
+            try:
+                f = dlg.open_finish(res)
+            except Exception:
+                return
+            if not f or not f.get_path():
+                return
+            apk_path = f.get_path()
+            meta = inspect_apk_file(apk_path)
+            cmp = compare_apk_with_installed(meta, self._installed_apps, expected_pkg=app.package)
+            heading = (
+                f"PERINGATAN: Package ID Berbeda!"
+                if cmp.kind == "mismatch"
+                else f"Verifikasi APK — {app.name}"
+            )
+            body = (
+                f"Status      : {cmp.badge_text}\n"
+                f"File APK    : {meta.filename} ({meta.size_text})\n"
+                f"Package APK : {meta.package_id or 'Tidak terbaca'}\n"
+                f"Versi APK   : v{meta.version_name or '?'} (code {meta.version_code or '?'})\n"
+                f"Terpasang   : {app.package} (v{app.version or '?'})\n\n"
+                f"{cmp.detail_text}"
+            )
+            ad = Adw.AlertDialog(heading=heading, body=body)
+            ad.add_response("cancel", "Batal")
+            act_lbl = "Tetap Install (App Terpisah)" if cmp.kind == "mismatch" else "Install / Update Sekarang"
+            ad.add_response("go", act_lbl)
+            ad.set_response_appearance(
+                "go", Adw.ResponseAppearance.DESTRUCTIVE if cmp.is_warning else Adw.ResponseAppearance.SUGGESTED
+            )
+
+            def on_c(d: Adw.AlertDialog, r: Gio.AsyncResult) -> None:
+                if d.choose_finish(r) == "go":
+                    self._start_apk_batch(serial, [apk_path])
+
+            ad.choose(self, None, on_c)
+
+        dialog.open(self, None, on_sel)
+
+    def _sync_tailscale_relay_label(self) -> None:
+        """Keeps sidebar Tailscale relay indicator 100% synced with active STB route & PC DERP."""
+        info = self._ts_account_info
+        if not info or not info.connected:
+            return
+        ver_s = f" • v{info.version}" if info.version else ""
+        via = (self.status.via_label or "") if self.status.connected else ""
+        m_rel = re.search(r"Relay\s*\(([^)]+)\)", via, re.I)
+        if m_rel:
+            stb_rel = m_rel.group(1).strip().upper()
+            self.ts_relay_val.set_label(f"{stb_rel}{ver_s}")
+            self.ts_relay_val.set_tooltip_text(
+                f"Jalur aktif ke STB: Relay {stb_rel}\nServer wilayah PC ini: {info.relay or '-'}"
+            )
+        elif "direct" in via.lower():
+            self.ts_relay_val.set_label(f"Direct{ver_s}")
+            self.ts_relay_val.set_tooltip_text(
+                f"Jalur aktif ke STB: Direct P2P ({via})\nServer wilayah PC ini: {info.relay or '-'}"
+            )
+        else:
+            self.ts_relay_val.set_label(f"{info.relay or '-'}{ver_s}")
+            self.ts_relay_val.set_tooltip_text(f"Server wilayah PC ini: {info.relay or '-'}")
+
+    def _make_mini_app_icon(self, pkg: str, label: str) -> Gtk.Box:
+        slot = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
+        slot.set_size_request(20, 20)
+        slot.set_valign(Gtk.Align.CENTER)
+        slot.set_overflow(Gtk.Overflow.HIDDEN)
+        cached = get_cached_app_icon(pkg)
+        if cached:
+            try:
+                pic = Gtk.Picture.new_for_filename(str(cached))
+                pic.set_content_fit(Gtk.ContentFit.COVER)
+                pic.set_size_request(20, 20)
+                slot.append(pic)
+                return slot
+            except Exception:
+                pass
+        mono, tone = app_monogram_info(label, is_system=False)
+        slot.add_css_class("icon-badge-sm")
+        slot.add_css_class(f"ico-{tone}")
+        ml = Gtk.Label(label=mono[:1])
+        ml.set_halign(Gtk.Align.CENTER)
+        ml.set_valign(Gtk.Align.CENTER)
+        ml.set_hexpand(True)
+        slot.append(ml)
+        return slot
+
+    def _lazy_fetch_dashboard_icon(self, serial: str, pkg: str, is_active: bool = False) -> None:
+        if not serial or not pkg:
+            return
+        if not hasattr(self, "_dash_icon_fetching"):
+            self._dash_icon_fetching: set[str] = set()
+        if pkg in self._dash_icon_fetching:
+            return
+        self._dash_icon_fetching.add(pkg)
+
+        def worker() -> None:
+            try:
+                p = fetch_app_icon(serial, pkg)
+                if p:
+                    GLib.idle_add(self._on_dashboard_icon_ready, pkg, str(p), is_active)
+            finally:
+                self._dash_icon_fetching.discard(pkg)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_dashboard_icon_ready(self, pkg: str, img_path: str, is_active: bool) -> None:
+        if is_active and self.status.foreground_pkg == pkg and hasattr(self, "now_app_icon"):
+            mono, tone = app_monogram_info(self.status.foreground_name or pkg, False)
+            self.now_app_icon.set_app(mono, "#2563eb", img_path)
+        slot = getattr(self, "_recent_icon_slots", {}).get(pkg)
+        if slot is not None:
+            try:
+                ch = slot.get_first_child()
+                while ch is not None:
+                    nxt = ch.get_next_sibling()
+                    slot.remove(ch)
+                    ch = nxt
+                for cls in ("icon-badge-sm", "ico-sky", "ico-emerald", "ico-amber", "ico-coral", "ico-teal", "ico-blue"):
+                    slot.remove_css_class(cls)
+                pic = Gtk.Picture.new_for_filename(img_path)
+                pic.set_content_fit(Gtk.ContentFit.COVER)
+                pic.set_size_request(20, 20)
+                slot.append(pic)
+            except Exception:
+                pass
+
+    def _on_pick_lock_image(self, *_) -> None:
+        fd = Gtk.FileDialog(title="Pilih Gambar / Foto untuk Banner Kunci STB")
+        flt = Gtk.FileFilter()
+        flt.set_name("Gambar (*.png, *.jpg, *.jpeg, *.webp)")
+        for pat in ("*.png", "*.jpg", "*.jpeg", "*.webp"):
+            flt.add_pattern(pat)
+        fl = Gio.ListStore.new(Gtk.FileFilter)
+        fl.append(flt)
+        fd.set_filters(fl)
+
+        def on_f(d: Gtk.FileDialog, r: Gio.AsyncResult) -> None:
+            try:
+                f = d.open_finish(r)
+            except Exception:
+                return
+            if f and f.get_path():
+                self._lock_image_path = f.get_path()
+                self.lock_img_lbl.set_label(f"Terpilih: {Path(self._lock_image_path).name}")
+                self.lock_img_clr_btn.set_visible(True)
+
+        fd.open(self, None, on_f)
+
+    def _on_clear_lock_image(self, *_) -> None:
+        self._lock_image_path = ""
+        self.lock_img_lbl.set_label("Mengikuti foto QRIS template (atau tanpa gambar)")
+        self.lock_img_clr_btn.set_visible(False)
+
+    def _open_quick_message_dialog(self, *_) -> None:
+        serial = self._require_connected()
+        if not serial:
+            return
+        dev = self._active_device()
+        dev_name = dev.name if dev else serial
+        win = Adw.Window(
+            transient_for=self,
+            modal=True,
+            title=f"Kirim Pesan ke Layar TV — {dev_name}",
+            default_width=560,
+            default_height=470,
+        )
+        tv = Adw.ToolbarView()
+        hb = Adw.HeaderBar()
+        b_cancel = Gtk.Button(label="Batal")
+        b_cancel.connect("clicked", lambda *_: win.close())
+        hb.pack_start(b_cancel)
+        b_send = self._make_btn("Kirim ke TV", "mail-send-symbolic", emerald=True)
+        hb.pack_end(b_send)
+        tv.add_top_bar(hb)
+
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        box.set_margin_top(16)
+        box.set_margin_bottom(16)
+        box.set_margin_start(18)
+        box.set_margin_end(18)
+
+        k1 = Gtk.Label(label="PRESET CEPAT", xalign=0)
+        k1.add_css_class("kv-key")
+        box.append(k1)
+
+        e_title = Gtk.Entry(text="PEMBERITAHUAN ADMIN STB")
+        e_msg = Gtk.Entry(text="Maaf, izin kontrol STB-nya sebentar untuk pengecekan / pembaruan.")
+
+        p_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        for lbl_p, t_p, m_p in [
+            ("Izin Kontrol", "IZIN KONTROL STB", "Maaf, izin kontrol STB-nya sebentar untuk pengecekan / perawatan."),
+            ("Update App", "PEMBARUAN APLIKASI", "Mohon tunggu sebentar, aplikasi sedang diperbarui otomatis oleh admin."),
+            ("Info Tagihan", "PENGINGAT TAGIHAN", "Masa sewa STB akan segera berakhir. Mohon konfirmasi ke admin."),
+        ]:
+            pb = Gtk.Button(label=lbl_p)
+            pb.add_css_class("recent-chip")
+            pb.connect("clicked", lambda _, tp=t_p, mp=m_p: (e_title.set_text(tp), e_msg.set_text(mp)))
+            p_row.append(pb)
+        box.append(p_row)
+
+        kt = Gtk.Label(label="Judul Pesan di TV:", xalign=0)
+        kt.add_css_class("kv-key")
+        box.append(kt)
+        box.append(e_title)
+
+        km = Gtk.Label(label="Isi Pesan di Layar TV:", xalign=0)
+        km.add_css_class("kv-key")
+        box.append(km)
+        box.append(e_msg)
+
+        kd = Gtk.Label(label="Durasi Tampil (otomatis hilang sendiri setelah waktu habis):", xalign=0)
+        kd.add_css_class("kv-key")
+        box.append(kd)
+
+        dur_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        dur_spin = Gtk.SpinButton.new_with_range(0, 120, 5)
+        dur_spin.set_value(30)
+        unit_dd = Gtk.DropDown.new_from_strings(["Detik", "Menit", "Tetap (tutup manual)"])
+        unit_dd.set_selected(0)
+        dur_row.append(dur_spin)
+        dur_row.append(unit_dd)
+        for lbl_d, v_d, u_d in [("15 dtk", 15, 0), ("30 dtk", 30, 0), ("1 mnt", 1, 1), ("3 mnt", 3, 1)]:
+            db = Gtk.Button(label=lbl_d)
+            db.add_css_class("recent-chip")
+            db.connect("clicked", lambda _, vd=v_d, ud=u_d: (dur_spin.set_value(vd), unit_dd.set_selected(ud)))
+            dur_row.append(db)
+        box.append(dur_row)
+
+        img_state = {"path": ""}
+        ki = Gtk.Label(label="Upload Foto / Gambar (Opsional — tampil besar di TV):", xalign=0)
+        ki.add_css_class("kv-key")
+        box.append(ki)
+        i_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        i_lbl = Gtk.Label(label="Tanpa foto lampiran", xalign=0)
+        i_lbl.add_css_class("card-muted")
+        i_lbl.set_hexpand(True)
+        i_lbl.set_ellipsize(3)
+        b_pi = self._make_btn("Upload Foto", "insert-image-symbolic", primary=True)
+        b_ci = Gtk.Button(label="Hapus")
+        b_ci.add_css_class("btn-secondary")
+        b_ci.set_visible(False)
+
+        def pick_img(*_) -> None:
+            fd = Gtk.FileDialog(title="Pilih Foto untuk Ditampilkan di Layar TV")
+            flt = Gtk.FileFilter()
+            flt.set_name("Gambar (*.png, *.jpg, *.jpeg, *.webp)")
+            for pat in ("*.png", "*.jpg", "*.jpeg", "*.webp"):
+                flt.add_pattern(pat)
+            fl = Gio.ListStore.new(Gtk.FileFilter)
+            fl.append(flt)
+            fd.set_filters(fl)
+
+            def on_f(d: Gtk.FileDialog, r: Gio.AsyncResult) -> None:
+                try:
+                    f = d.open_finish(r)
+                except Exception:
+                    return
+                if f and f.get_path():
+                    img_state["path"] = f.get_path()
+                    i_lbl.set_label(Path(img_state["path"]).name)
+                    b_ci.set_visible(True)
+
+            fd.open(win, None, on_f)
+
+        b_pi.connect("clicked", pick_img)
+        b_ci.connect("clicked", lambda *_: (img_state.__setitem__("path", ""), i_lbl.set_label("Tanpa foto lampiran"), b_ci.set_visible(False)))
+        i_row.append(i_lbl)
+        i_row.append(b_pi)
+        i_row.append(b_ci)
+        box.append(i_row)
+
+        def do_send(*_) -> None:
+            t_txt = e_title.get_text().strip() or "PEMBERITAHUAN ADMIN"
+            m_txt = e_msg.get_text().strip()
+            if not m_txt:
+                self._toast("Isi pesan terlebih dahulu.")
+                return
+            u_idx = unit_dd.get_selected()
+            val = int(dur_spin.get_value())
+            dur_sec = 0 if u_idx == 2 else (val * 60 if u_idx == 1 else val)
+            img_p = img_state["path"]
+            win.close()
+            self._run_bg(
+                lambda: show_tv_banner(
+                    serial,
+                    title=t_txt,
+                    message=m_txt,
+                    theme="announcement",
+                    customer_name=dev_name,
+                    admin_name=self.cfg.billing_admin_name,
+                    admin_contact=self.cfg.billing_admin_contact,
+                    image_path=img_p,
+                    duration_seconds=dur_sec,
+                ),
+                f"Mengirim pesan ke layar TV {dev_name}...",
+            )
+
+        b_send.connect("clicked", do_send)
+        tv.set_content(box)
+        win.set_content(tv)
+        win.present()
 
     def _start_apk_batch(self, serial: str, apk_paths: list[str]) -> None:
         self._installing_apk = True
@@ -5930,44 +6531,149 @@ class RifStbControlWindow(Adw.ApplicationWindow):
 
     def _render_remote_dir(self, serial: str, items: list[RemoteFileEntry]) -> None:
         self.files_loading.set_loading(False)
+        self._dir_entries_cache = items
+        self._dir_serial_cache = serial
+        self._filter_remote_dir_ui()
+
+    def _filter_remote_dir_ui(self) -> None:
+        serial = getattr(self, "_dir_serial_cache", "") or self._active_serial()
+        items = getattr(self, "_dir_entries_cache", [])
+        q = self.files_search_entry.get_text().strip().lower() if hasattr(self, "files_search_entry") else ""
+        filtered = [e for e in items if not q or q in e.name.lower()]
+
         child = self.files_listbox.get_first_child()
         while child is not None:
             nxt = child.get_next_sibling()
             self.files_listbox.remove(child)
             child = nxt
-        if not items:
-            lbl = Gtk.Label(label="Folder kosong atau tidak dapat diakses.")
+        if not filtered:
+            lbl = Gtk.Label(label="Folder kosong atau tidak ada berkas yang cocok.")
             lbl.add_css_class("card-muted")
             lbl.set_margin_top(20)
             lbl.set_margin_bottom(20)
             self.files_listbox.append(lbl)
             return
-        for entry in items:
+        ico_map = {
+            "dir": "folder-symbolic",
+            "apk": "package-x-generic-symbolic",
+            "image": "image-x-generic-symbolic",
+            "video": "video-x-generic-symbolic",
+            "audio": "audio-x-generic-symbolic",
+            "text": "text-x-generic-symbolic",
+        }
+        for entry in filtered:
             row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
             row.add_css_class("list-row-pad")
-            row.append(Gtk.Image.new_from_icon_name("folder-symbolic" if entry.is_dir else "text-x-generic-symbolic"))
+            row.append(Gtk.Image.new_from_icon_name(ico_map.get(entry.kind, "text-x-generic-symbolic")))
+            col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
+            col.set_hexpand(True)
             nl = Gtk.Label(label=entry.name, xalign=0)
-            nl.set_hexpand(True)
             nl.set_ellipsize(3)
-            row.append(nl)
-            sl = Gtk.Label(label=entry.size)
-            sl.add_css_class("card-muted")
-            row.append(sl)
+            col.append(nl)
+            if entry.modified:
+                ml = Gtk.Label(label=f"{entry.size}  •  {entry.modified}", xalign=0)
+                ml.add_css_class("card-muted")
+                col.append(ml)
+            row.append(col)
+            if not entry.modified:
+                sl = Gtk.Label(label=entry.size)
+                sl.add_css_class("card-muted")
+                row.append(sl)
             if entry.is_dir:
-                b = Gtk.Button(label="Buka")
-                b.add_css_class("btn-secondary")
+                b = self._make_btn("Buka", "folder-open-symbolic")
                 b.connect("clicked", lambda _, p=entry.full_path: self._load_remote_dir(p))
                 row.append(b)
             else:
-                b = Gtk.Button(label="Unduh")
-                b.add_css_class("btn-secondary")
-                b.connect("clicked", lambda _, p=entry.full_path: self._run_bg(lambda: pull_file(serial, p), f"Mengunduh {Path(p).name}..."))
+                b = self._make_btn("Download", "document-save-symbolic", primary=True)
+                b.set_tooltip_text(f"Download {entry.name} dari STB ke komputer ini")
+                b.connect("clicked", lambda _, e=entry: self._on_download_remote_file(serial, e))
                 row.append(b)
+                if entry.kind == "apk":
+                    bi = self._make_btn("Install", "emblem-ok-symbolic", emerald=True)
+                    bi.set_tooltip_text(f"Install {entry.name} langsung di STB")
+                    bi.connect(
+                        "clicked",
+                        lambda _, p=entry.full_path, n=entry.name: self._run_bg(
+                            lambda: install_remote_apk(serial, p),
+                            f"Memasang {n} di STB...",
+                        ),
+                    )
+                    row.append(bi)
+            brn = Gtk.Button(icon_name="document-edit-symbolic")
+            brn.add_css_class("flat")
+            brn.set_tooltip_text("Ubah nama (Rename)")
+            brn.connect("clicked", lambda _, e=entry: self._on_rename_remote_file(serial, e))
+            row.append(brn)
             rm = Gtk.Button(icon_name="user-trash-symbolic")
             rm.add_css_class("flat")
+            rm.set_tooltip_text("Hapus dari STB")
             rm.connect("clicked", lambda _, e=entry: self._confirm_delete_file(serial, e))
             row.append(rm)
             self.files_listbox.append(row)
+
+    def _on_download_remote_file(self, serial: str, entry: RemoteFileEntry) -> None:
+        dialog = Gtk.FileDialog(title=f"Simpan {entry.name} ke Komputer", initial_name=entry.name)
+
+        def on_save(dlg: Gtk.FileDialog, res: Gio.AsyncResult) -> None:
+            try:
+                f = dlg.save_finish(res)
+            except Exception:
+                return
+            if f and f.get_path():
+                dest = f.get_path()
+                self._run_bg(lambda: pull_file(serial, entry.full_path, local_dest=dest), f"Mengunduh {entry.name} ke PC...")
+
+        dialog.save(self, None, on_save)
+
+    def _on_mkdir_remote(self, *_) -> None:
+        serial = self._require_connected()
+        if not serial:
+            return
+        dlg = Adw.AlertDialog(heading="Buat Folder Baru di STB", body=f"Lokasi: {self._current_remote_dir}")
+        ent = Gtk.Entry()
+        ent.set_placeholder_text("Nama folder baru...")
+        dlg.set_extra_child(ent)
+        dlg.add_response("cancel", "Batal")
+        dlg.add_response("ok", "Buat Folder")
+        dlg.set_response_appearance("ok", Adw.ResponseAppearance.SUGGESTED)
+
+        def on_r(d: Adw.AlertDialog, res: Gio.AsyncResult) -> None:
+            if d.choose_finish(res) != "ok":
+                return
+            nm = ent.get_text().strip().replace("/", "")
+            if not nm:
+                return
+            target = f"{self._current_remote_dir.rstrip('/')}/{nm}"
+            self._run_bg(
+                lambda: mkdir_remote(serial, target),
+                f"Membuat folder {nm}...",
+                on_done=lambda ok, _: self._load_remote_dir(self._current_remote_dir) if ok else None,
+            )
+
+        dlg.choose(self, None, on_r)
+
+    def _on_rename_remote_file(self, serial: str, entry: RemoteFileEntry) -> None:
+        dlg = Adw.AlertDialog(heading="Ubah Nama File / Folder", body=f"Path: {entry.full_path}")
+        ent = Gtk.Entry(text=entry.name)
+        dlg.set_extra_child(ent)
+        dlg.add_response("cancel", "Batal")
+        dlg.add_response("ok", "Simpan Nama")
+        dlg.set_response_appearance("ok", Adw.ResponseAppearance.SUGGESTED)
+
+        def on_r(d: Adw.AlertDialog, res: Gio.AsyncResult) -> None:
+            if d.choose_finish(res) != "ok":
+                return
+            nm = ent.get_text().strip().replace("/", "")
+            if not nm or nm == entry.name:
+                return
+            new_p = f"{str(Path(entry.full_path).parent).rstrip('/')}/{nm}"
+            self._run_bg(
+                lambda: rename_remote(serial, entry.full_path, new_p),
+                f"Mengubah nama ke {nm}...",
+                on_done=lambda ok, _: self._load_remote_dir(self._current_remote_dir) if ok else None,
+            )
+
+        dlg.choose(self, None, on_r)
 
     def _confirm_delete_file(self, serial: str, entry: RemoteFileEntry) -> None:
         dlg = Adw.AlertDialog(heading="Hapus File di STB?", body=f"Hapus permanen '{entry.full_path}'?")

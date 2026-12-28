@@ -1102,4 +1102,56 @@ button:disabled {
     font-size: 12px;
     color: #94a3b8;
 }
+
+/* v8.0 Highlighted Uptime Pill & APK Inspector Badges */
+.chip-uptime {
+    font-family: "JetBrains Mono", "Fira Code", monospace;
+    font-size: 11.5px;
+    font-weight: 700;
+    color: #6ee7b7;
+    background: linear-gradient(135deg, rgba(16, 185, 129, 0.22) 0%, rgba(14, 165, 233, 0.16) 100%);
+    border: 1px solid rgba(52, 211, 153, 0.48);
+    border-radius: 999px;
+    padding: 3px 11px;
+}
+
+.apk-cmp-update {
+    background-color: rgba(16, 185, 129, 0.18);
+    border: 1px solid rgba(52, 211, 153, 0.50);
+    color: #34d399;
+    border-radius: 999px;
+    padding: 2px 9px;
+    font-size: 11px;
+    font-weight: 700;
+}
+
+.apk-cmp-same {
+    background-color: rgba(56, 189, 248, 0.16);
+    border: 1px solid rgba(56, 189, 248, 0.45);
+    color: #7dd3fc;
+    border-radius: 999px;
+    padding: 2px 9px;
+    font-size: 11px;
+    font-weight: 700;
+}
+
+.apk-cmp-warn {
+    background-color: rgba(244, 63, 94, 0.18);
+    border: 1px solid rgba(251, 113, 133, 0.52);
+    color: #fda4af;
+    border-radius: 999px;
+    padding: 2px 9px;
+    font-size: 11px;
+    font-weight: 700;
+}
+
+.apk-cmp-new {
+    background-color: rgba(168, 85, 247, 0.18);
+    border: 1px solid rgba(192, 132, 252, 0.48);
+    color: #d8b4fe;
+    border-radius: 999px;
+    padding: 2px 9px;
+    font-size: 11px;
+    font-weight: 700;
+}
 """

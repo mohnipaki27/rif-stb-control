@@ -567,3 +567,136 @@ class ScheduleTimelineBar(Gtk.DrawingArea):
             draw_x = max(pad_x, min(w - pad_x - ext.width, tx - ext.width / 2.0))
             cr.move_to(draw_x, bar_y + bar_h + 15.0)
             cr.show_text(lbl)
+
+
+class AnimatedAppIcon(Gtk.DrawingArea):
+    """Modern animated app icon with smooth glowing orbital halo (displays real PNG icon or colored monogram)."""
+
+    def __init__(self, size: int = 52) -> None:
+        super().__init__()
+        self._size = size
+        self._phase = 0.0
+        self._mode = "offline"  # ui | video | sleep | offline
+        self._monogram = "TV"
+        self._bg_rgb = (0.14, 0.39, 0.92)
+        self._icon_path = ""
+        self._pixbuf = None
+        self._anim_id: Optional[int] = None
+        self.set_content_width(size)
+        self.set_content_height(size)
+        self.set_valign(Gtk.Align.CENTER)
+        self.set_draw_func(self._on_draw)
+        self.connect("map", self._start)
+        self.connect("unmap", self._stop)
+
+    def set_mode(self, mode: str) -> None:
+        self._mode = mode
+        self.queue_draw()
+
+    def set_app(self, monogram: str, bg_hex: str, icon_path: str = "") -> None:
+        self._monogram = (monogram or "TV")[:2].upper()
+        hx = (bg_hex or "#2563eb").lstrip("#")
+        if len(hx) == 6:
+            try:
+                self._bg_rgb = (int(hx[0:2], 16) / 255.0, int(hx[2:4], 16) / 255.0, int(hx[4:6], 16) / 255.0)
+            except ValueError:
+                pass
+        if icon_path != self._icon_path:
+            self._icon_path = icon_path or ""
+            self._pixbuf = None
+            if self._icon_path:
+                try:
+                    from gi.repository import GdkPixbuf
+                    inner = max(24, self._size - 12)
+                    self._pixbuf = GdkPixbuf.Pixbuf.new_from_file_at_scale(self._icon_path, inner, inner, True)
+                except Exception:
+                    self._pixbuf = None
+        self.queue_draw()
+
+    def _start(self, *_) -> None:
+        if self._anim_id is None:
+            self._anim_id = GLib.timeout_add(36, self._tick)
+
+    def _stop(self, *_) -> None:
+        if self._anim_id is not None:
+            GLib.source_remove(self._anim_id)
+            self._anim_id = None
+
+    def _tick(self) -> bool:
+        if not self.get_mapped():
+            return True
+        root = self.get_root()
+        if root is not None and hasattr(root, "is_active") and not root.is_active():
+            return True
+        if self._mode in ("ui", "video"):
+            self._phase = (self._phase + (0.11 if self._mode == "video" else 0.065)) % math.tau
+            self.queue_draw()
+        return True
+
+    @staticmethod
+    def _round_rect(cr: cairo.Context, x: float, y: float, w: float, h: float, r: float) -> None:
+        cr.new_sub_path()
+        cr.arc(x + w - r, y + r, r, -math.pi / 2, 0)
+        cr.arc(x + w - r, y + h - r, r, 0, math.pi / 2)
+        cr.arc(x + r, y + h - r, r, math.pi / 2, math.pi)
+        cr.arc(x + r, y + r, r, math.pi, 3 * math.pi / 2)
+        cr.close_path()
+
+    def _on_draw(self, _area: Gtk.DrawingArea, cr: cairo.Context, w: int, h: int) -> None:
+        if w <= 8 or h <= 8:
+            return
+        cx, cy = w / 2.0, h / 2.0
+        pulse = 0.5 + 0.5 * math.sin(self._phase)
+        if self._mode == "video":
+            glow = (0.98, 0.65, 0.15)
+        elif self._mode == "ui":
+            glow = (0.16, 0.80, 0.56)
+        elif self._mode == "sleep":
+            glow = (0.96, 0.62, 0.04)
+        else:
+            glow = (0.45, 0.52, 0.64)
+
+        # Soft animated breathing halo behind icon
+        if self._mode in ("ui", "video"):
+            rg = cairo.RadialGradient(cx, cy, w * 0.22, cx, cy, w * 0.52)
+            rg.add_color_stop_rgba(0.0, *glow, 0.26 + 0.18 * pulse)
+            rg.add_color_stop_rgba(1.0, *glow, 0.0)
+            cr.set_source(rg)
+            cr.paint()
+
+        pad = 5.0
+        box_w = w - pad * 2
+        box_h = h - pad * 2
+        self._round_rect(cr, pad, pad, box_w, box_h, 12.0)
+
+        if self._pixbuf is not None:
+            from gi.repository import Gdk
+            cr.save()
+            cr.clip()
+            cr.set_source_rgba(0.08, 0.11, 0.18, 0.92)
+            cr.paint()
+            pw = self._pixbuf.get_width()
+            ph = self._pixbuf.get_height()
+            Gdk.cairo_set_source_pixbuf(cr, self._pixbuf, (w - pw) / 2.0, (h - ph) / 2.0)
+            cr.paint()
+            cr.restore()
+        else:
+            r, g, b = self._bg_rgb
+            grad = cairo.LinearGradient(pad, pad, pad + box_w, pad + box_h)
+            grad.add_color_stop_rgba(0.0, min(1.0, r + 0.12), min(1.0, g + 0.12), min(1.0, b + 0.12), 0.95)
+            grad.add_color_stop_rgba(1.0, max(0.0, r - 0.10), max(0.0, g - 0.10), max(0.0, b - 0.10), 0.95)
+            cr.set_source(grad)
+            cr.fill()
+            cr.select_font_face("Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
+            cr.set_font_size(box_h * 0.40)
+            ext = cr.text_extents(self._monogram)
+            cr.set_source_rgba(1.0, 1.0, 1.0, 0.96)
+            cr.move_to(cx - ext.width / 2.0 - ext.x_bearing, cy - ext.height / 2.0 - ext.y_bearing)
+            cr.show_text(self._monogram)
+
+        # Animated luminous ring border
+        self._round_rect(cr, pad - 0.5, pad - 0.5, box_w + 1.0, box_h + 1.0, 12.5)
+        alpha = (0.45 + 0.45 * pulse) if self._mode in ("ui", "video") else 0.30
+        cr.set_source_rgba(*glow, alpha)
+        cr.set_line_width(1.8 if self._mode in ("ui", "video") else 1.1)
+        cr.stroke()

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import base64
 import html
+import mimetypes
 import re
 import shlex
 import tempfile
@@ -62,6 +64,34 @@ def _is_protected_package(pkg: str) -> bool:
     return any(k in low for k in PROTECTED_KEYWORDS)
 
 
+def encode_banner_image_data_uri(image_path: str, max_bytes: int = 4_500_000) -> str:
+    """Safely encodes a local PNG/JPG/WebP/GIF image into a self-contained data URI for TV HTMLViewer."""
+    p_str = (image_path or "").strip()
+    if not p_str:
+        return ""
+    p = Path(p_str)
+    if not p.exists() or not p.is_file():
+        return ""
+    try:
+        raw = p.read_bytes()
+        if not raw or len(raw) > max_bytes:
+            return ""
+        mime, _ = mimetypes.guess_type(p.name)
+        if not mime or not mime.startswith("image/"):
+            if raw.startswith(b"\x89PNG"):
+                mime = "image/png"
+            elif raw.startswith(b"\xff\xd8"):
+                mime = "image/jpeg"
+            elif raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
+                mime = "image/webp"
+            else:
+                mime = "image/png"
+        b64 = base64.b64encode(raw).decode("ascii")
+        return f"data:{mime};base64,{b64}"
+    except Exception:
+        return ""
+
+
 def render_tv_notice_html(
     title: str,
     message: str,
@@ -73,20 +103,22 @@ def render_tv_notice_html(
     admin_name: str = "Admin Layanan STB",
     admin_contact: str = "",
     footer_note: str = "",
+    image_data_uri: str = "",
+    duration_seconds: int = 0,
 ) -> str:
-    """Renders a self-contained, zero-CDN, TV-readable HTML5 fullscreen notice banner."""
+    """Renders a self-contained, zero-CDN, TV-readable HTML5 fullscreen notice/QRIS/photo banner."""
     e = html.escape
     is_billing = theme == "billing"
     accent = "#ef4444" if is_billing else "#38bdf8"
     accent_soft = "rgba(239, 68, 68, 0.16)" if is_billing else "rgba(56, 189, 248, 0.16)"
     accent_border = "rgba(248, 113, 113, 0.55)" if is_billing else "rgba(56, 189, 248, 0.50)"
-    badge_txt = "TAGIHAN JATUH TEMPO • LAYANAN DIKUNCI" if is_billing else "PENGUMUMAN ADMIN STB"
+    badge_txt = "TAGIHAN JATUH TEMPO • LAYANAN DIKUNCI" if is_billing else "PESAN ADMIN STB"
     icon_svg = (
-        '<svg width="46" height="46" viewBox="0 0 24 24" fill="none" stroke="#f87171" stroke-width="2" '
+        '<svg width="42" height="42" viewBox="0 0 24 24" fill="none" stroke="#f87171" stroke-width="2" '
         'stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/>'
         '<path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>'
         if is_billing
-        else '<svg width="46" height="46" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="2" '
+        else '<svg width="42" height="42" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="2" '
         'stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/>'
         '<path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>'
     )
@@ -109,13 +141,52 @@ def render_tv_notice_html(
             f'</div>'
         )
 
-    now_str = datetime.now().strftime("%d/%m/%Y %H:%M")
-    foot = footer_note or (
-        "Perangkat tetap menyala. Layanan otomatis aktif kembali setelah pembayaran dikonfirmasi admin."
-        if is_billing
-        else "Tekan tombol Back atau Home pada remote TV untuk menutup pesan ini."
-    )
+    has_img = bool(image_data_uri)
+    img_col_html = ""
+    if has_img:
+        img_cap = "Scan QRIS / Info Pembayaran" if is_billing else "Lampiran Gambar"
+        img_col_html = (
+            f'<div class="img-col">'
+            f'  <div class="img-frame"><img src="{image_data_uri}" alt="Lampiran" /></div>'
+            f'  <div class="img-cap">{e(img_cap)}</div>'
+            f'</div>'
+        )
 
+    dur = max(0, int(duration_seconds or 0))
+    timer_html = ""
+    timer_script = ""
+    if dur > 0:
+        mins, secs = divmod(dur, 60)
+        init_txt = f"{mins} mnt {secs:02d} dtk" if mins else f"{secs} detik"
+        timer_html = (
+            f'<div class="tbar-wrap">'
+            f'  <div class="tbar-row"><span>Otomatis hilang dalam <b id="tleft">{init_txt}</b></span><span>{dur} dtk</span></div>'
+            f'  <div class="ttrack"><div class="tfill" id="tfill"></div></div>'
+            f'</div>'
+        )
+        timer_script = f"""<script>
+(function(){{
+  var total = {dur}, rem = {dur};
+  var lbl = document.getElementById('tleft');
+  var bar = document.getElementById('tfill');
+  function fmt(s){{ var m=Math.floor(s/60), r=s%60; return m>0 ? (m+' mnt '+(r<10?'0':'')+r+' dtk') : (r+' detik'); }}
+  setInterval(function(){{
+    if(rem>0){{ rem--; if(lbl) lbl.textContent=fmt(rem); if(bar) bar.style.width=Math.max(0,(rem/total)*100)+'%'; }}
+  }}, 1000);
+}})();
+</script>"""
+
+    now_str = datetime.now().strftime("%d/%m/%Y %H:%M")
+    if footer_note:
+        foot = footer_note
+    elif is_billing:
+        foot = "Perangkat tetap menyala. Layanan otomatis aktif kembali setelah pembayaran dikonfirmasi admin."
+    elif dur > 0:
+        foot = "Pesan ini akan hilang otomatis setelah waktu habis (atau tekan Back/Home)."
+    else:
+        foot = "Tekan tombol Back atau Home pada remote TV untuk menutup pesan ini."
+
+    card_cls = "card has-img" if has_img else "card"
     return f"""<!DOCTYPE html>
 <html lang="id">
 <head>
@@ -132,74 +203,102 @@ def render_tv_notice_html(
     display: flex; align-items: center; justify-content: center;
   }}
   .card {{
-    width: 88vw; max-width: 1060px;
-    background: rgba(15, 23, 38, 0.94);
+    width: 90vw; max-width: 1120px; max-height: 92vh;
+    background: rgba(15, 23, 38, 0.95);
     border: 2px solid {accent_border};
     border-radius: 26px;
-    padding: 40px 48px;
+    padding: 34px 42px;
     box-shadow: 0 24px 70px rgba(0,0,0,0.65);
+    display: flex; flex-direction: column;
   }}
-  .top {{ display: flex; align-items: center; gap: 20px; margin-bottom: 24px; }}
+  .body-grid {{ display: flex; gap: 32px; align-items: center; flex: 1; min-height: 0; }}
+  .info-col {{ flex: 1 1 56%; min-width: 0; }}
+  .img-col {{
+    flex: 0 0 38%; max-width: 390px;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+  }}
+  .img-frame {{
+    background: #ffffff; padding: 12px; border-radius: 20px;
+    box-shadow: 0 12px 36px rgba(0,0,0,0.45);
+    display: flex; align-items: center; justify-content: center;
+    max-width: 100%; max-height: 54vh;
+  }}
+  .img-frame img {{
+    display: block; max-width: 100%; max-height: 50vh; object-fit: contain; border-radius: 10px;
+  }}
+  .img-cap {{ margin-top: 10px; font-size: 15px; font-weight: 700; color: #94a3b8; text-align: center; }}
+  .top {{ display: flex; align-items: center; gap: 18px; margin-bottom: 18px; }}
   .ico {{
-    width: 78px; height: 78px; border-radius: 20px;
+    width: 70px; height: 70px; border-radius: 18px;
     background: {accent_soft}; border: 1.5px solid {accent_border};
     display: flex; align-items: center; justify-content: center; flex-shrink: 0;
   }}
   .badge {{
-    display: inline-block; padding: 7px 16px; border-radius: 999px;
+    display: inline-block; padding: 6px 14px; border-radius: 999px;
     background: {accent_soft}; border: 1px solid {accent_border};
-    color: {accent}; font-size: 16px; font-weight: 800; letter-spacing: 1.2px;
-    margin-bottom: 10px;
+    color: {accent}; font-size: 14px; font-weight: 800; letter-spacing: 1.1px;
+    margin-bottom: 8px;
   }}
-  h1 {{ font-size: 38px; font-weight: 900; letter-spacing: -0.5px; color: #ffffff; line-height: 1.15; }}
+  h1 {{ font-size: 34px; font-weight: 900; letter-spacing: -0.5px; color: #ffffff; line-height: 1.15; }}
   .msg {{
-    font-size: 24px; line-height: 1.5; color: #cbd5e1;
-    margin: 18px 0 26px 0;
+    font-size: 22px; line-height: 1.48; color: #cbd5e1;
+    margin: 14px 0 20px 0; white-space: pre-wrap;
   }}
   .mgrid {{
-    display: flex; flex-wrap: wrap; gap: 16px; margin-bottom: 24px;
+    display: flex; flex-wrap: wrap; gap: 14px; margin-bottom: 18px;
   }}
   .mcard {{
-    flex: 1 1 220px;
+    flex: 1 1 180px;
     background: rgba(255,255,255,0.04);
     border: 1px solid rgba(148,163,184,0.22);
-    border-radius: 16px; padding: 16px 20px;
+    border-radius: 14px; padding: 13px 16px;
   }}
-  .mk {{ font-size: 13px; font-weight: 700; color: #94a3b8; letter-spacing: 0.9px; margin-bottom: 6px; }}
-  .mv {{ font-size: 24px; font-weight: 800; color: #f8fafc; }}
+  .mk {{ font-size: 12px; font-weight: 700; color: #94a3b8; letter-spacing: 0.9px; margin-bottom: 5px; }}
+  .mv {{ font-size: 21px; font-weight: 800; color: #f8fafc; }}
   .mv.warn {{ color: #fbbf24; }}
   .contact {{
     background: rgba(16, 185, 129, 0.12);
     border: 1.5px solid rgba(52, 211, 153, 0.45);
-    border-radius: 18px; padding: 18px 24px; margin-bottom: 22px;
+    border-radius: 16px; padding: 14px 20px; margin-bottom: 16px;
   }}
-  .ck {{ font-size: 14px; font-weight: 800; color: #34d399; letter-spacing: 0.8px; margin-bottom: 6px; }}
-  .cv {{ font-size: 26px; font-weight: 800; color: #ecfdf5; }}
+  .ck {{ font-size: 13px; font-weight: 800; color: #34d399; letter-spacing: 0.8px; margin-bottom: 4px; }}
+  .cv {{ font-size: 23px; font-weight: 800; color: #ecfdf5; }}
+  .tbar-wrap {{ margin: 6px 0 14px 0; }}
+  .tbar-row {{ display: flex; justify-content: space-between; font-size: 15px; color: #93c5fd; margin-bottom: 6px; }}
+  .ttrack {{ height: 7px; border-radius: 999px; background: rgba(148,163,184,0.22); overflow: hidden; }}
+  .tfill {{ height: 100%; width: 100%; background: linear-gradient(90deg, #38bdf8, #34d399); transition: width 0.9s linear; }}
   .foot {{
     display: flex; justify-content: space-between; align-items: center;
-    padding-top: 16px; border-top: 1px solid rgba(148,163,184,0.18);
-    font-size: 16px; color: #94a3b8;
+    padding-top: 14px; margin-top: 6px; border-top: 1px solid rgba(148,163,184,0.18);
+    font-size: 15px; color: #94a3b8;
   }}
   .brand {{ color: #64748b; font-weight: 700; }}
 </style>
 </head>
 <body>
-  <div class="card">
-    <div class="top">
-      <div class="ico">{icon_svg}</div>
-      <div>
-        <div class="badge">{badge_txt}</div>
-        <h1>{e(title)}</h1>
+  <div class="{card_cls}">
+    <div class="body-grid">
+      <div class="info-col">
+        <div class="top">
+          <div class="ico">{icon_svg}</div>
+          <div>
+            <div class="badge">{badge_txt}</div>
+            <h1>{e(title)}</h1>
+          </div>
+        </div>
+        <div class="msg">{e(message)}</div>
+        {meta_html}
+        {contact_html}
+        {timer_html}
       </div>
+      {img_col_html}
     </div>
-    <div class="msg">{e(message)}</div>
-    {meta_html}
-    {contact_html}
     <div class="foot">
       <div>{e(foot)}</div>
       <div class="brand">RIF STB Control • {now_str}</div>
     </div>
   </div>
+  {timer_script}
 </body>
 </html>
 """
@@ -236,12 +335,16 @@ def show_tv_banner(
     admin_name: str = "Admin Layanan STB",
     admin_contact: str = "",
     remote_path: str = NOTICE_HTML_PATH,
+    image_path: str = "",
+    duration_seconds: int = 0,
 ) -> tuple[bool, str]:
-    """Displays a crisp fullscreen HTML banner directly on the TV screen without touching /system."""
+    """Displays a crisp fullscreen HTML banner (optional photo/QRIS + optional auto-dismiss timer) on TV without touching /system."""
     adb = get_adb_bin()
     if not adb:
         return False, "ADB tidak ditemukan."
 
+    img_uri = encode_banner_image_data_uri(image_path) if image_path else ""
+    dur = max(0, int(duration_seconds or 0))
     doc = render_tv_notice_html(
         title=title.strip() or "Pesan Admin STB",
         message=message.strip() or "Pemberitahuan dari admin perangkat STB.",
@@ -251,6 +354,8 @@ def show_tv_banner(
         amount_text=amount_text,
         admin_name=admin_name,
         admin_contact=admin_contact,
+        image_data_uri=img_uri,
+        duration_seconds=dur,
     )
     with tempfile.NamedTemporaryFile("w", delete=False, encoding="utf-8", newline="\n") as tf:
         tf.write(doc)
@@ -258,7 +363,7 @@ def show_tv_banner(
 
     try:
         _run([adb, "-s", serial, "shell", f"su -c 'rm -f {remote_path}' 2>/dev/null || rm -f {remote_path}"], timeout=6.0)
-        rc_p, _, err_p = _run([adb, "-s", serial, "push", local_html, remote_path], timeout=12.0)
+        rc_p, _, err_p = _run([adb, "-s", serial, "push", local_html, remote_path], timeout=30.0)
         if rc_p != 0:
             return False, f"Gagal mengirim banner ke STB: {err_p}"
     finally:
@@ -267,7 +372,23 @@ def show_tv_banner(
     launch_sh = _launch_html_on_tv_cmd(remote_path)
     rc, out, err = _run([adb, "-s", serial, "shell", f"su -c {shlex.quote(launch_sh)} 2>/dev/null || ({launch_sh})"], timeout=12.0)
     if rc == 0 and any(tok in out for tok in ("VIEW_HTML_OK", "VIEW_BROWSER_OK", "VIEW_FALLBACK_OK")):
-        return True, "Banner berhasil ditampilkan di layar TV!"
+        # Optional self-cleaning auto-dismiss timer running independently on STB (0% PC dependency)
+        if dur > 0 and theme != "billing":
+            q_rp = shlex.quote(remote_path)
+            timer_sh = (
+                "OLD=$(cat /data/local/tmp/_rif_notice.pid 2>/dev/null); "
+                "[ -n \"$OLD\" ] && kill \"$OLD\" 2>/dev/null || true; "
+                f"nohup sh -c 'sleep {dur}; am force-stop com.android.htmlviewer >/dev/null 2>&1 || true; "
+                f"rm -f {q_rp} /data/local/tmp/_rif_notice.pid' </dev/null >/dev/null 2>&1 & "
+                "echo $! > /data/local/tmp/_rif_notice.pid"
+            )
+            _run([adb, "-s", serial, "shell", f"su -c {shlex.quote(timer_sh)} 2>/dev/null || ({timer_sh})"], timeout=6.0)
+            mins, secs = divmod(dur, 60)
+            dur_lbl = f"{mins} menit {secs} detik" if (mins and secs) else (f"{mins} menit" if mins else f"{secs} detik")
+            img_note = " + foto" if img_uri else ""
+            return True, f"Pesan{img_note} tampil di TV (otomatis hilang dalam {dur_lbl})!"
+        img_note = " + gambar" if img_uri else ""
+        return True, f"Banner{img_note} berhasil ditampilkan di layar TV!"
     return False, err or out or "Gagal menampilkan banner di layar TV (viewer HTML tidak ditemukan)."
 
 
@@ -357,6 +478,7 @@ def lock_stb(
     amount_text: str = "",
     admin_name: str = "Admin Layanan STB",
     admin_contact: str = "",
+    image_path: str = "",
     selected_packages: Optional[list[str]] = None,
     excluded_packages: Optional[list[str]] = None,
 ) -> tuple[bool, str]:
@@ -440,6 +562,7 @@ def lock_stb(
             admin_name=admin_name,
             admin_contact=admin_contact,
             remote_path=BANNER_HTML_PATH,
+            image_path=image_path,
         )
         # Install lightweight boot + foreground guard script so banner stays visible until admin unlocks
         guard_script = f"""#!/system/bin/sh

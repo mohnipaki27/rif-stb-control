@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import subprocess
 import sys
 import threading
@@ -57,11 +58,13 @@ from ..core.adb_engine import (
     get_magisk_log,
     get_tailscale_log,
     install_apk_silent_streaming,
+    install_remote_apk,
     launch_app,
     launch_tailscale_installer,
     launch_terminal_shell,
     list_installed_apps,
     list_remote_dir,
+    mkdir_remote,
     open_android_settings,
     open_local_path,
     open_url_on_tv,
@@ -70,6 +73,7 @@ from ..core.adb_engine import (
     push_file,
     reboot_stb,
     reconnect_adb_serial,
+    rename_remote,
     resolve_scrcpy_plan,
     resolve_scrcpy_profile,
     restart_tailscale_on_stb,
@@ -80,6 +84,7 @@ from ..core.adb_engine import (
     trim_all_caches,
     uninstall_app,
 )
+from ..core.apk_inspector import ApkComparison, ApkMetadata, compare_apk_with_installed, inspect_apk_file
 from ..core.app_icons import app_monogram_info, fetch_app_icon, get_cached_app_icon
 from ..core.billing import (
     evaluate_billing,
@@ -147,6 +152,7 @@ from .dialogs import (
 )
 from .style import APP_QSS
 from .widgets import (
+    AnimatedAppIconWidget,
     HeroWaveWidget,
     IconBadge,
     LiveActivityBarsWidget,
@@ -191,6 +197,8 @@ class UiBridge(QObject):
     fleet_probe_done = Signal(int, int)
     apps_loaded = Signal(object)
     app_icon_ready = Signal(str, str)
+    dash_icon_ready = Signal(str, str, bool)
+    apk_queue_ready = Signal(object)
     apk_progress = Signal(float, str)
     apk_file_label = Signal(str)
     apk_history = Signal(str, float, bool, str)
@@ -266,6 +274,13 @@ class RifStbControlWindow(QMainWindow):
         self._lock_state_cache: LockState = LockState()
         self._lock_selected_pkgs: set[str] = set()
         self._lock_use_selective: bool = False
+        self._lock_image_path: str = ""
+        self._ts_account_info: Optional[TailscaleAccountInfo] = None
+        self._dir_entries_cache: list[RemoteFileEntry] = []
+        self._dir_serial_cache: str = ""
+        self._apk_queue_paths: list[str] = []
+        self._recent_icon_btns: dict[str, QPushButton] = {}
+        self._dash_icon_fetching: set[str] = set()
         self._latest_update_url: str = ""
         self._latest_update_result: Optional[UpdateCheckResult] = None
         self._updating_app: bool = False
@@ -292,9 +307,14 @@ class RifStbControlWindow(QMainWindow):
         self._render_fleet_list()
         self._render_billing_page()
 
+        mode_desc = (
+            f"Live {self.cfg.refresh_interval} dtk (Hemat: jeda saat tak fokus & 60 dtk saat Sleep)"
+            if self.cfg.auto_refresh
+            else "Mode On-Demand • 0% Loop"
+        )
         self._log(
             f"{__app_name__} v{__version__} ({__developer__}) siap — "
-            f"Mode On-Demand • 0% Loop ({len(self.fleet.devices)} perangkat terdaftar)."
+            f"{mode_desc} ({len(self.fleet.devices)} perangkat terdaftar)."
         )
 
         if self.fleet.devices:
@@ -329,6 +349,8 @@ class RifStbControlWindow(QMainWindow):
         b.fleet_probe_done.connect(self._on_fleet_probe_done)
         b.apps_loaded.connect(self._on_installed_apps_loaded)
         b.app_icon_ready.connect(self._apply_app_icon_slot)
+        b.dash_icon_ready.connect(self._on_dashboard_icon_ready)
+        b.apk_queue_ready.connect(self._render_apk_queue)
         b.apk_progress.connect(self._update_apk_progress)
         b.apk_file_label.connect(lambda s: self.apk_file_lbl.setText(s))
         b.apk_history.connect(self._append_apk_history)
@@ -729,6 +751,7 @@ class RifStbControlWindow(QMainWindow):
         ).start()
 
     def _on_tailscale_account_loaded(self, info: TailscaleAccountInfo, manual: bool) -> None:
+        self._ts_account_info = info
         def _cut(s: str, n: int) -> str:
             return (s[: n - 1] + "…") if len(s) > n else s
 
@@ -748,9 +771,7 @@ class RifStbControlWindow(QMainWindow):
             self.ts_host_val.setText(_cut(info.hostname or "—", 13))
             self.ts_host_val.setToolTip(info.hostname or "")
             self.ts_peers_val.setText(f"{info.peers_online}/{info.peers_total} Online")
-            rv = f"{info.relay or '-'} • v{info.version}" if info.version else (info.relay or "—")
-            self.ts_relay_val.setText(_cut(rv, 14))
-            self.ts_relay_val.setToolTip(rv)
+            self._sync_tailscale_relay_label()
             self.ts_hint_lbl.hide()
             self.ts_install_btn.hide()
             if manual:
@@ -1507,12 +1528,13 @@ class RifStbControlWindow(QMainWindow):
         fl.setContentsMargins(12, 9, 12, 9)
         fl.setSpacing(8)
         for key, lbl in [
-            ("all", "Semua"),
+            ("all", "Semua Sewa"),
             ("overdue", "Telat"),
             ("due_soon", "H-3"),
             ("active", "Lunas"),
             ("locked", "Terkunci"),
             ("unconfigured", "Belum Diatur"),
+            ("private", "STB Pribadi"),
         ]:
             b = QPushButton(lbl)
             b.setProperty("seg", True)
@@ -1578,23 +1600,32 @@ class RifStbControlWindow(QMainWindow):
         self.kpi_locked_num.setText(f"{summary.locked_total_count} STB")
         self.kpi_locked_sub.setText(f"{summary.locked_banner_count} mode Banner TV aktif")
 
-        self._billing_filter_btns["all"].setText(f"Semua ({len(self.fleet.devices)})")
+        rental_devs = [d for d in self.fleet.devices if not getattr(d, "exclude_from_billing", False)]
+        self._billing_filter_btns["all"].setText(f"Semua Sewa ({len(rental_devs)})")
         self._billing_filter_btns["overdue"].setText(f"Telat ({summary.overdue_count})")
         self._billing_filter_btns["due_soon"].setText(f"H-3 ({summary.due_soon_count})")
         self._billing_filter_btns["active"].setText(f"Lunas ({summary.active_count})")
         self._billing_filter_btns["locked"].setText(f"Terkunci ({summary.locked_total_count})")
         self._billing_filter_btns["unconfigured"].setText(f"Belum Diatur ({summary.unconfigured_count})")
+        self._billing_filter_btns["private"].setText(f"STB Pribadi ({summary.private_count})")
 
         _clear_layout(self.billing_list_lay)
         q = self.billing_search_edit.text().strip().lower()
         prio = {"overdue": 0, "due_soon": 1, "active": 2, "unconfigured": 3}
         rows_data = []
         for dev in self.fleet.devices:
+            is_priv = bool(getattr(dev, "exclude_from_billing", False))
+            if self._billing_filter == "private":
+                if not is_priv:
+                    continue
+            else:
+                if is_priv:
+                    continue
             ev = evaluate_billing(dev)
             if self._billing_filter == "locked":
                 if not dev.is_locked:
                     continue
-            elif self._billing_filter != "all" and ev.status != self._billing_filter:
+            elif self._billing_filter not in ("all", "private") and ev.status != self._billing_filter:
                 continue
             hay = f"{dev.name} {dev.group} {dev.customer_phone} {dev.tailscale_ip} {dev.lan_ip} {dev.notes}".lower()
             if q and q not in hay:
@@ -1676,8 +1707,27 @@ class RifStbControlWindow(QMainWindow):
             b_ed.clicked.connect(lambda _=False, d=dev: self._open_device_editor(d))
             rl.addWidget(b_ed)
 
+            is_priv_dev = bool(getattr(dev, "exclude_from_billing", False))
+            b_priv = _make_btn("Masuk Sewa" if is_priv_dev else "Pribadi", "secondary")
+            b_priv.setToolTip(
+                "Masukkan kembali STB ini ke daftar sewa"
+                if is_priv_dev
+                else "Tandai sebagai STB Pribadi (keluarkan dari daftar sewa)"
+            )
+            b_priv.clicked.connect(lambda _=False, d=dev: self._toggle_device_billing_exclude(d))
+            rl.addWidget(b_priv)
+
             self.billing_list_lay.addWidget(row)
         self.billing_list_lay.addStretch(1)
+
+    def _toggle_device_billing_exclude(self, dev: StbDevice) -> None:
+        dev.exclude_from_billing = not bool(getattr(dev, "exclude_from_billing", False))
+        self.fleet.save()
+        self._render_billing_page()
+        if dev.exclude_from_billing:
+            self._toast(f"{dev.name} dipindahkan ke 'STB Pribadi' (dikeluarkan dari daftar sewa).")
+        else:
+            self._toast(f"{dev.name} dimasukkan kembali ke daftar Tagihan & Sewa.")
 
     def _on_billing_mark_paid(self, dev: StbDevice) -> None:
         cycle = dev.rental_cycle_days or 30
@@ -1735,6 +1785,7 @@ class RifStbControlWindow(QMainWindow):
                     amount_text=format_rupiah(dev.rental_price),
                     admin_name=self.cfg.billing_admin_name,
                     admin_contact=self.cfg.billing_admin_contact,
+                    image_path=self.cfg.billing_banner_image,
                     excluded_packages=dev.lock_excluded_pkgs,
                 )
                 if ok:
@@ -1773,7 +1824,10 @@ class RifStbControlWindow(QMainWindow):
         threading.Thread(target=worker, daemon=True).start()
 
     def _on_billing_lock_all_overdue(self) -> None:
-        targets = [d for d in self.fleet.devices if evaluate_billing(d).is_overdue and not d.is_locked]
+        targets = [
+            d for d in self.fleet.devices
+            if not getattr(d, "exclude_from_billing", False) and evaluate_billing(d).is_overdue and not d.is_locked
+        ]
         if not targets:
             self._toast("Tidak ada STB telat bayar yang belum dikunci.")
             return
@@ -1804,7 +1858,10 @@ class RifStbControlWindow(QMainWindow):
         threading.Thread(target=worker, daemon=True).start()
 
     def _on_billing_remind_due_soon(self) -> None:
-        targets = [d for d in self.fleet.devices if evaluate_billing(d).is_due_soon]
+        targets = [
+            d for d in self.fleet.devices
+            if not getattr(d, "exclude_from_billing", False) and evaluate_billing(d).is_due_soon
+        ]
         if not targets:
             self._toast("Tidak ada STB yang jatuh tempo dalam 3 hari ke depan (H-3).")
             return
@@ -1825,8 +1882,8 @@ class RifStbControlWindow(QMainWindow):
 
     def _open_billing_template_dialog(self) -> None:
         d = QDialog(self)
-        d.setWindowTitle("Template Banner Jatuh Tempo & Kontak Admin")
-        d.resize(500, 320)
+        d.setWindowTitle("Template Banner Jatuh Tempo & Foto QRIS")
+        d.resize(540, 380)
         lay = QVBoxLayout(d)
         form = QFormLayout()
         e_admin = QLineEdit(self.cfg.billing_admin_name)
@@ -1835,9 +1892,39 @@ class RifStbControlWindow(QMainWindow):
         e_title = QLineEdit(self.cfg.billing_banner_title)
         e_msg = QLineEdit(self.cfg.billing_banner_message)
         form.addRow("Nama Admin:", e_admin)
-        form.addRow("Kontak WA & Bayar:", e_contact)
+        form.addRow("Kontak WA / Bayar:", e_contact)
         form.addRow("Judul Banner TV:", e_title)
         form.addRow("Pesan Tagihan TV:", e_msg)
+
+        img_state = {"path": self.cfg.billing_banner_image or ""}
+        img_row = QHBoxLayout()
+        img_lbl = QLabel(
+            Path(img_state["path"]).name if (img_state["path"] and Path(img_state["path"]).exists()) else "Belum ada foto QRIS"
+        )
+        img_lbl.setProperty("role", "muted")
+        b_pick = _make_btn("Upload Foto QRIS", "primary")
+        b_clr = _make_btn("Hapus", "secondary")
+        b_clr.setVisible(bool(img_state["path"]))
+
+        def pick_qris() -> None:
+            p, _ = QFileDialog.getOpenFileName(d, "Pilih Foto QRIS / Rekening", "", "Gambar (*.png *.jpg *.jpeg *.webp)")
+            if p:
+                img_state["path"] = p
+                img_lbl.setText(Path(p).name)
+                b_clr.show()
+
+        def clr_qris() -> None:
+            img_state["path"] = ""
+            img_lbl.setText("Belum ada foto QRIS")
+            b_clr.hide()
+
+        b_pick.clicked.connect(pick_qris)
+        b_clr.clicked.connect(clr_qris)
+        img_row.addWidget(img_lbl, 1)
+        img_row.addWidget(b_pick)
+        img_row.addWidget(b_clr)
+        form.addRow("Foto QRIS (TV):", img_row)
+
         lay.addLayout(form)
         lay.addStretch(1)
         br = QHBoxLayout()
@@ -1851,9 +1938,10 @@ class RifStbControlWindow(QMainWindow):
             self.cfg.billing_admin_contact = e_contact.text().strip()
             self.cfg.billing_banner_title = e_title.text().strip() or "LAYANAN STB DITANGGUHKAN"
             self.cfg.billing_banner_message = e_msg.text().strip() or self.cfg.billing_banner_message
+            self.cfg.billing_banner_image = img_state["path"]
             self.cfg.save()
             self._apply_config_to_widgets()
-            self._toast("Template Banner Tagihan & kontak admin tersimpan.")
+            self._toast("Template Banner Tagihan & Foto QRIS tersimpan.")
             d.accept()
 
         bs.clicked.connect(do_save)
@@ -2298,9 +2386,11 @@ class RifStbControlWindow(QMainWindow):
         self.chip_route = QLabel("Jalur: —")
         self.chip_ping = QLabel("Ping: —")
         self.chip_uptime = QLabel("Uptime: —")
-        for c in (self.chip_ip, self.chip_route, self.chip_ping, self.chip_uptime):
+        for c in (self.chip_ip, self.chip_route, self.chip_ping):
             c.setProperty("role", "monoChip")
             chips.addWidget(c)
+        self.chip_uptime.setProperty("chip", "uptime")
+        chips.addWidget(self.chip_uptime)
         chips.addStretch(1)
         hinfo.addLayout(chips)
         hl.addLayout(hinfo, 1)
@@ -2375,14 +2465,19 @@ class RifStbControlWindow(QMainWindow):
 
         nt = QHBoxLayout()
         nt.setSpacing(12)
-        self.live_bars = LiveActivityBarsWidget()
-        nt.addWidget(self.live_bars)
+        self.now_app_icon = AnimatedAppIconWidget(size=54)
+        nt.addWidget(self.now_app_icon)
 
         ncol = QVBoxLayout()
         ncol.setSpacing(4)
+        nt_top = QHBoxLayout()
+        nt_top.setContentsMargins(0, 0, 0, 0)
         self.now_app_lbl = QLabel("—")
         self.now_app_lbl.setProperty("role", "nowApp")
-        ncol.addWidget(self.now_app_lbl)
+        nt_top.addWidget(self.now_app_lbl, 1)
+        self.live_bars = LiveActivityBarsWidget()
+        nt_top.addWidget(self.live_bars)
+        ncol.addLayout(nt_top)
 
         pkg_row = QHBoxLayout()
         pkg_row.setContentsMargins(0, 0, 0, 0)
@@ -2511,7 +2606,7 @@ class RifStbControlWindow(QMainWindow):
             ("Reboot STB", "Restart perangkat", "reboot", "coral", self._on_reboot_stb, True),
             ("Matikan STB", "Power Off total", "reboot", "coral", self._on_shutdown_stb, True),
             ("Kunci STB", "Banner tagihan / sleep", "key", "coral", lambda: self._switch_page("lock"), False),
-            ("Pesan ke TV", "Tampil banner di layar", "tv", "emerald", lambda: self._switch_page("remote"), False),
+            ("Kirim Pesan", "Pesan, timer & foto TV", "tv", "emerald", self._open_quick_message_dialog, False),
             ("Cek Pembaruan", "Update otomatis 1-klik", "vpn", "sky", lambda: (self._switch_page("updates"), self._check_for_updates(manual=True)), False),
         ]
         for idx, (title, sub, glyph, tone, cb, danger) in enumerate(tiles):
@@ -2810,6 +2905,9 @@ class RifStbControlWindow(QMainWindow):
             rl.addWidget(b_cache)
 
             if not app.is_system:
+                b_uapk = _make_btn("Update APK", "emerald")
+                b_uapk.setToolTip(f"Upload file .apk untuk mencocokkan Package ID ({app.package}) dan versi sebelum update")
+                b_uapk.clicked.connect(lambda _=False, a=app: self._on_upload_apk_for_row(serial, a))
                 b_boot = _make_btn("Boot", "secondary")
                 b_boot.setToolTip(f"Otomatis buka {app.name} saat STB menyala (Auto-Start Boot)")
                 b_boot.clicked.connect(lambda _=False, a=app: self._on_set_boot_app_pkg(serial, a.package, a.name))
@@ -2821,6 +2919,7 @@ class RifStbControlWindow(QMainWindow):
                 b_rs.clicked.connect(lambda _=False, a=app: self._on_restore_app_data(serial, a))
                 b_del = _make_btn("Hapus", "danger")
                 b_del.clicked.connect(lambda _=False, a=app: self._confirm_uninstall_app(serial, a))
+                rl.addWidget(b_uapk)
                 rl.addWidget(b_boot)
                 rl.addWidget(b_bk)
                 rl.addWidget(b_rs)
@@ -2887,6 +2986,30 @@ class RifStbControlWindow(QMainWindow):
         self.apk_pick_btn.clicked.connect(self._on_install_apk)
         cl.addWidget(self.apk_pick_btn)
         root.addWidget(card)
+
+        # Smart APK Inspector Queue Card
+        self.apk_queue_card = QFrame()
+        self.apk_queue_card.setProperty("card", "surface")
+        self.apk_queue_card.hide()
+        ql = QVBoxLayout(self.apk_queue_card)
+        ql.setContentsMargins(16, 14, 16, 14)
+        ql.setSpacing(10)
+        qtop = QHBoxLayout()
+        qtop.addWidget(IconBadge("apk", "sky", small=True))
+        qk = QLabel("HASIL PEMERIKSAAN APK (COCOKKAN ID & VERSI)")
+        qk.setProperty("role", "kicker")
+        qtop.addWidget(qk, 1)
+        b_qclr = _make_btn("Batal", "secondary")
+        b_qclr.clicked.connect(self._clear_apk_queue)
+        self.apk_go_btn = _make_btn("Pasang Semua APK Sekarang", "emerald")
+        self.apk_go_btn.clicked.connect(self._confirm_run_apk_queue)
+        qtop.addWidget(b_qclr)
+        qtop.addWidget(self.apk_go_btn)
+        ql.addLayout(qtop)
+        self.apk_queue_lay = QVBoxLayout()
+        self.apk_queue_lay.setSpacing(6)
+        ql.addLayout(self.apk_queue_lay)
+        root.addWidget(self.apk_queue_card)
 
         self.apk_prog_card = QFrame()
         self.apk_prog_card.setProperty("card", "surface")
@@ -3246,11 +3369,28 @@ class RifStbControlWindow(QMainWindow):
         self.lock_reason_edit = QLineEdit()
         self.lock_reason_edit.setPlaceholderText("Alasan kunci / catatan di banner TV (mis. Sewa jatuh tempo)")
         rrow.addWidget(self.lock_reason_edit, 1)
-        for pr in ("Sewa Jatuh Tempo", "Waktunya Tidur", "Maintenance"):
+        for pr in ("Sewa Jatuh Tempo", "Waktunya Tidur", "STB Dalam Perbaikan"):
             rb = _make_btn(pr, "secondary")
             rb.clicked.connect(lambda _=False, t=pr: self.lock_reason_edit.setText(t))
             rrow.addWidget(rb)
         cpl.addLayout(rrow)
+
+        irow = QHBoxLayout()
+        irow.setSpacing(8)
+        ik = QLabel("GAMBAR BANNER TV (OPSIONAL):")
+        ik.setProperty("role", "kicker")
+        irow.addWidget(ik)
+        self.lock_img_lbl = QLabel("Mengikuti foto QRIS template (atau tanpa gambar)")
+        self.lock_img_lbl.setProperty("role", "muted")
+        irow.addWidget(self.lock_img_lbl, 1)
+        b_limg = _make_btn("Pilih Gambar / Foto", "primary")
+        b_limg.clicked.connect(self._on_pick_lock_image)
+        self.lock_img_clr_btn = _make_btn("Hapus", "secondary")
+        self.lock_img_clr_btn.hide()
+        self.lock_img_clr_btn.clicked.connect(self._on_clear_lock_image)
+        irow.addWidget(b_limg)
+        irow.addWidget(self.lock_img_clr_btn)
+        cpl.addLayout(irow)
         ll.addWidget(cfg_p)
         root.addWidget(self.lock_hero_card)
 
@@ -3590,6 +3730,7 @@ class RifStbControlWindow(QMainWindow):
             return
         sel_pkgs = list(self._lock_selected_pkgs) if (self._lock_use_selective and self._lock_selected_pkgs) else None
         excl_pkgs = dev.lock_excluded_pkgs if dev else None
+        eff_img = self._lock_image_path or self.cfg.billing_banner_image
         self._run_bg(
             lambda: lock_stb(
                 serial,
@@ -3598,12 +3739,13 @@ class RifStbControlWindow(QMainWindow):
                 shutdown_after=shutdown_after,
                 billing_banner=billing_banner,
                 banner_title=self.cfg.billing_banner_title,
-                banner_message=self.cfg.billing_banner_message,
+                banner_message=reason if (self._lock_image_path and reason) else self.cfg.billing_banner_message,
                 customer_name=dev_name,
                 due_date_text=ev.due_date_str if ev else "",
                 amount_text=format_rupiah(dev.rental_price) if dev else "",
                 admin_name=self.cfg.billing_admin_name,
                 admin_contact=self.cfg.billing_admin_contact,
+                image_path=eff_img,
                 selected_packages=sel_pkgs,
                 excluded_packages=excl_pkgs,
             ),
@@ -3674,10 +3816,19 @@ class RifStbControlWindow(QMainWindow):
         fk = QLabel("FILE EXPLORER STB")
         fk.setProperty("role", "kicker")
         ft.addWidget(fk, 1)
-        for lbl, d in [("Download", "/sdcard/Download"), ("Internal", "/sdcard"), ("Tailscale", "/data/adb/tailscale")]:
+        for lbl, d in [
+            ("Download", "/sdcard/Download"),
+            ("Internal", "/sdcard"),
+            ("DCIM", "/sdcard/DCIM"),
+            ("Tmp", "/data/local/tmp"),
+            ("Tailscale", "/data/adb/tailscale"),
+        ]:
             b = _make_btn(lbl, "secondary")
             b.clicked.connect(lambda _=False, t=d: self._load_remote_dir(t))
             ft.addWidget(b)
+        b_mkdir = _make_btn("Folder Baru", "secondary")
+        b_mkdir.clicked.connect(self._on_mkdir_remote)
+        ft.addWidget(b_mkdir)
         b_up = _make_btn("Upload", "primary")
         b_up.clicked.connect(lambda: self._on_push_file(target_dir=self._current_remote_dir))
         ft.addWidget(b_up)
@@ -3694,16 +3845,21 @@ class RifStbControlWindow(QMainWindow):
         b_parent.clicked.connect(self._on_file_go_up)
         self.path_lbl = QLabel(self._current_remote_dir)
         self.path_lbl.setProperty("role", "monoChip")
+        self.files_search_edit = QLineEdit()
+        self.files_search_edit.setPlaceholderText("Cari file/folder...")
+        self.files_search_edit.setFixedWidth(200)
+        self.files_search_edit.textChanged.connect(lambda _: self._filter_remote_dir_ui())
         b_ref = _make_btn("Refresh", "secondary")
         b_ref.clicked.connect(lambda: self._load_remote_dir(self._current_remote_dir))
         pr.addWidget(b_parent)
         pr.addWidget(self.path_lbl, 1)
+        pr.addWidget(self.files_search_edit)
         pr.addWidget(b_ref)
         fl.addLayout(pr)
 
         fsc = QScrollArea()
         fsc.setWidgetResizable(True)
-        fsc.setFixedHeight(220)
+        fsc.setFixedHeight(280)
         self.files_host = QWidget()
         self.files_lay = QVBoxLayout(self.files_host)
         self.files_lay.setContentsMargins(0, 0, 0, 0)
@@ -4527,8 +4683,11 @@ class RifStbControlWindow(QMainWindow):
         if manual or not self.status.connected:
             self._set_status_state("checking", "Memeriksa...")
 
+        prev_st = self.status
+        is_light = not manual and prev_st.connected and prev_st.device_id == dev.id
+
         def worker() -> None:
-            st = probe_device(dev)
+            st = probe_device(dev, prev_status=prev_st if is_light else None, lightweight=is_light)
             self.bridge.status_ready.emit(dev, st, manual)
 
         threading.Thread(target=worker, daemon=True).start()
@@ -4565,16 +4724,44 @@ class RifStbControlWindow(QMainWindow):
             self.chip_route.setText(st.via_label)
             ps = f"{st.latency_ms:.0f} ms" if st.latency_ms is not None else "—"
             self.chip_ping.setText(f"Ping {ps}")
-            self.chip_uptime.setText(f"Uptime {st.uptime_str}")
+            up_lbl = f"⏱ Uptime {st.uptime_str}"
+            if st.boot_since_str:
+                up_lbl += f"  •  {st.boot_since_str}"
+            self.chip_uptime.setText(up_lbl)
+            self.chip_uptime.setToolTip(
+                f"STB telah aktif selama {st.uptime_str} ({st.boot_since_str or 'sejak boot terakhir'})"
+            )
+            self._sync_tailscale_relay_label()
             self.side_ip_lbl.setText(f"{dev.name} • {st.active_ip}")
             self.side_meta_lbl.setText(f"{scr_tag} • Ping {ps}")
             self.btn_home_now.setText("Bangunkan TV" if is_asleep else "Ke Home TV")
+
+            fg_pkg = st.foreground_pkg or ""
+            fg_name = st.foreground_name or "Home / Launcher"
+            mono_fg, tone_fg = app_monogram_info(fg_name, is_system="launcher" in fg_pkg.lower())
+            tone_hex = {
+                "sky": "#0284c7", "emerald": "#059669", "amber": "#d97706",
+                "coral": "#e11d48", "teal": "#0d9488", "blue": "#2563eb",
+            }.get(tone_fg, "#2563eb")
+            cached_fg = get_cached_app_icon(fg_pkg) if fg_pkg else None
+            self.now_app_icon.set_app(mono_fg, tone_hex, str(cached_fg) if cached_fg else "")
+            if is_asleep or is_lockscr:
+                self.now_app_icon.set_mode("sleep")
+            elif st.foreground_is_video:
+                self.now_app_icon.set_mode("video")
+            else:
+                self.now_app_icon.set_mode("ui")
+            if fg_pkg and not cached_fg:
+                self._lazy_fetch_dashboard_icon(st.serial, fg_pkg, is_active=True)
 
             if is_asleep:
                 self.now_app_lbl.setText("Layar TV Sedang Sleep / Standby")
                 self.now_pkg_lbl.setText(f"Status Power: {st.wakefulness} • App terakhir: {st.foreground_name or 'Launcher'}")
                 self.btn_stop_now.setEnabled(False)
                 self.live_bars.set_mode("offline")
+            if hasattr(self, "now_app_icon"):
+                self.now_app_icon.set_mode("offline")
+                self.now_app_icon.set_app("TV", "#475569", "")
                 self.now_showcase.setProperty("card", "nowShowcaseVideo")
                 self.now_icon_badge.set_tone("amber")
                 self.now_mode_badge.setText("Sleep / Lampu Merah")
@@ -4586,6 +4773,9 @@ class RifStbControlWindow(QMainWindow):
                 self.now_pkg_lbl.setText(f"Keyguard aktif • App latar: {st.foreground_name or 'Launcher'}")
                 self.btn_stop_now.setEnabled(False)
                 self.live_bars.set_mode("offline")
+            if hasattr(self, "now_app_icon"):
+                self.now_app_icon.set_mode("offline")
+                self.now_app_icon.set_app("TV", "#475569", "")
                 self.now_showcase.setProperty("card", "nowShowcaseVideo")
                 self.now_icon_badge.set_tone("amber")
                 self.now_mode_badge.setText("Lockscreen")
@@ -4622,11 +4812,19 @@ class RifStbControlWindow(QMainWindow):
             _repolish(self.now_mode_badge)
 
             _clear_layout(self.recent_apps_lay)
+            self._recent_icon_btns = {}
             if st.recent_apps:
                 for pkg in st.recent_apps:
                     fname, _ = friendly_app_info(pkg)
                     chip = _make_btn(fname, "secondary")
                     chip.setStyleSheet("padding: 4px 10px; font-size: 11px;")
+                    chip.setToolTip(f"Buka {fname} ({pkg})")
+                    cached_r = get_cached_app_icon(pkg)
+                    if cached_r:
+                        chip.setIcon(QIcon(str(cached_r)))
+                    else:
+                        self._lazy_fetch_dashboard_icon(st.serial, pkg, is_active=False)
+                    self._recent_icon_btns[pkg] = chip
                     chip.clicked.connect(lambda _=False, p=pkg: self._run_bg(lambda: launch_app(st.serial, p)))
                     self.recent_apps_lay.addWidget(chip)
                 self.recent_apps_lay.addStretch(1)
@@ -4668,6 +4866,9 @@ class RifStbControlWindow(QMainWindow):
                 f"{st.error or 'STB tidak merespons.'} Semua tombol kontrol di Dashboard dinonaktifkan sementara."
             )
             self.live_bars.set_mode("offline")
+            if hasattr(self, "now_app_icon"):
+                self.now_app_icon.set_mode("offline")
+                self.now_app_icon.set_app("TV", "#475569", "")
             self.now_showcase.setProperty("card", "nowShowcaseOffline")
             _repolish(self.now_showcase)
             self.now_icon_badge.set_tone("sky")
@@ -4758,6 +4959,84 @@ class RifStbControlWindow(QMainWindow):
         paths, _ = QFileDialog.getOpenFileNames(self, "Pilih 1 atau Beberapa File APK", "", "Android Package (*.apk)")
         if not paths:
             return
+        self._inspect_and_queue_apks(serial, paths)
+
+    def _inspect_and_queue_apks(self, serial: str, paths: list[str]) -> None:
+        self._switch_page("apk")
+        self._apk_queue_paths = list(paths)
+
+        def worker() -> None:
+            apps = self._installed_apps or list_installed_apps(serial)
+            if apps and not self._installed_apps:
+                self._installed_apps = apps
+            cmps = [compare_apk_with_installed(inspect_apk_file(p), apps) for p in paths]
+            self.bridge.apk_queue_ready.emit(cmps)
+
+        self._toast(f"Menganalisis Package ID & versi {len(paths)} APK...")
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _render_apk_queue(self, cmps: list[ApkComparison]) -> None:
+        _clear_layout(self.apk_queue_lay)
+        for c in cmps:
+            row = QFrame()
+            row.setProperty("rowItem", True)
+            rl = QHBoxLayout(row)
+            rl.setContentsMargins(10, 7, 10, 7)
+            col = QVBoxLayout()
+            col.setSpacing(2)
+            t1 = QLabel(f"{c.apk.filename}  ({c.apk.size_text})")
+            t1.setProperty("role", "cardTitle")
+            t2 = QLabel(c.detail_text)
+            t2.setProperty("role", "muted")
+            t2.setWordWrap(True)
+            col.addWidget(t1)
+            col.addWidget(t2)
+            rl.addLayout(col, 1)
+            bdg = QLabel(c.badge_text)
+            bdg.setProperty(
+                "apkCmp",
+                "update" if c.kind == "update" else ("same" if c.kind == "same" else ("new" if c.kind == "new" else "warn")),
+            )
+            rl.addWidget(bdg)
+            self.apk_queue_lay.addWidget(row)
+        self.apk_queue_card.setVisible(bool(cmps))
+        self.apk_go_btn.setText(f"Pasang {len(cmps)} APK Sekarang")
+
+    def _clear_apk_queue(self) -> None:
+        self._apk_queue_paths = []
+        self.apk_queue_card.hide()
+
+    def _confirm_run_apk_queue(self) -> None:
+        serial = self._require_connected()
+        if not serial or not self._apk_queue_paths:
+            return
+        paths = list(self._apk_queue_paths)
+        self._apk_queue_paths = []
+        self.apk_queue_card.hide()
+        self._start_apk_batch(serial, paths)
+
+    def _on_upload_apk_for_row(self, serial: str, app: InstalledApp) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self, f"Pilih File APK untuk Update {app.name} ({app.package})", "", "Android Package (*.apk)"
+        )
+        if not path:
+            return
+        meta = inspect_apk_file(path)
+        cmp = compare_apk_with_installed(meta, self._installed_apps, expected_pkg=app.package)
+        heading = "PERINGATAN: Package ID Berbeda!" if cmp.kind == "mismatch" else f"Verifikasi APK — {app.name}"
+        body = (
+            f"Status      : {cmp.badge_text}\n"
+            f"File APK    : {meta.filename} ({meta.size_text})\n"
+            f"Package APK : {meta.package_id or 'Tidak terbaca'}\n"
+            f"Versi APK   : v{meta.version_name or '?'} (code {meta.version_code or '?'})\n"
+            f"Terpasang   : {app.package} (v{app.version or '?'})\n\n"
+            f"{cmp.detail_text}\n\n"
+            f"{'Tetap install sebagai aplikasi terpisah?' if cmp.kind == 'mismatch' else 'Lanjut install / update sekarang?'}"
+        )
+        if QMessageBox.question(self, heading, body) == QMessageBox.StandardButton.Yes:
+            self._start_apk_batch(serial, [path])
+
+    def _start_apk_batch(self, serial: str, paths: list[str]) -> None:
         self._installing_apk = True
         self._switch_page("apk")
         self.apk_pick_btn.setEnabled(False)
@@ -4784,6 +5063,174 @@ class RifStbControlWindow(QMainWindow):
             self.bridge.apk_finished.emit(total, ok_c, last_msg)
 
         threading.Thread(target=worker, daemon=True).start()
+
+    def _sync_tailscale_relay_label(self) -> None:
+        info = self._ts_account_info
+        if not info or not info.connected:
+            return
+        def _cut(s: str, n: int) -> str:
+            return (s[: n - 1] + "…") if len(s) > n else s
+        ver_s = f" • v{info.version}" if info.version else ""
+        via = (self.status.via_label or "") if self.status.connected else ""
+        m_rel = re.search(r"Relay\s*\(([^)]+)\)", via, re.I)
+        if m_rel:
+            stb_rel = m_rel.group(1).strip().upper()
+            rv = f"{stb_rel}{ver_s}"
+            self.ts_relay_val.setText(_cut(rv, 16))
+            self.ts_relay_val.setToolTip(f"Jalur aktif ke STB: Relay {stb_rel}\nServer wilayah PC ini: {info.relay or '-'}")
+        elif "direct" in via.lower():
+            rv = f"Direct{ver_s}"
+            self.ts_relay_val.setText(_cut(rv, 16))
+            self.ts_relay_val.setToolTip(f"Jalur aktif ke STB: Direct P2P ({via})\nServer wilayah PC ini: {info.relay or '-'}")
+        else:
+            rv = f"{info.relay or '-'}{ver_s}"
+            self.ts_relay_val.setText(_cut(rv, 16))
+            self.ts_relay_val.setToolTip(f"Server wilayah PC ini: {info.relay or '-'}")
+
+    def _lazy_fetch_dashboard_icon(self, serial: str, pkg: str, is_active: bool = False) -> None:
+        if not serial or not pkg or pkg in self._dash_icon_fetching:
+            return
+        self._dash_icon_fetching.add(pkg)
+
+        def worker() -> None:
+            try:
+                p = fetch_app_icon(serial, pkg)
+                if p:
+                    self.bridge.dash_icon_ready.emit(pkg, str(p), is_active)
+            finally:
+                self._dash_icon_fetching.discard(pkg)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_dashboard_icon_ready(self, pkg: str, img_path: str, is_active: bool) -> None:
+        if is_active and self.status.foreground_pkg == pkg and hasattr(self, "now_app_icon"):
+            mono, _ = app_monogram_info(self.status.foreground_name or pkg, False)
+            self.now_app_icon.set_app(mono, "#2563eb", img_path)
+        btn = self._recent_icon_btns.get(pkg)
+        if btn is not None:
+            try:
+                btn.setIcon(QIcon(img_path))
+            except Exception:
+                pass
+
+    def _on_pick_lock_image(self) -> None:
+        p, _ = QFileDialog.getOpenFileName(self, "Pilih Gambar / Foto Banner Kunci STB", "", "Gambar (*.png *.jpg *.jpeg *.webp)")
+        if p:
+            self._lock_image_path = p
+            self.lock_img_lbl.setText(f"Terpilih: {Path(p).name}")
+            self.lock_img_clr_btn.show()
+
+    def _on_clear_lock_image(self) -> None:
+        self._lock_image_path = ""
+        self.lock_img_lbl.setText("Mengikuti foto QRIS template (atau tanpa gambar)")
+        self.lock_img_clr_btn.hide()
+
+    def _open_quick_message_dialog(self) -> None:
+        serial = self._require_connected()
+        if not serial:
+            return
+        dev = self._active_device()
+        dev_name = dev.name if dev else serial
+        d = QDialog(self)
+        d.setWindowTitle(f"Kirim Pesan ke Layar TV — {dev_name}")
+        d.resize(540, 420)
+        lay = QVBoxLayout(d)
+        lay.setSpacing(10)
+
+        e_title = QLineEdit("PEMBERITAHUAN ADMIN STB")
+        e_msg = QLineEdit("Maaf, izin kontrol STB-nya sebentar untuk pengecekan / pembaruan.")
+
+        prow = QHBoxLayout()
+        for lp, tp, mp in [
+            ("Izin Kontrol", "IZIN KONTROL STB", "Maaf, izin kontrol STB-nya sebentar untuk pengecekan / perawatan."),
+            ("Update App", "PEMBARUAN APLIKASI", "Mohon tunggu sebentar, aplikasi sedang diperbarui otomatis oleh admin."),
+            ("Info Tagihan", "PENGINGAT TAGIHAN", "Masa sewa STB akan segera berakhir. Mohon konfirmasi ke admin."),
+        ]:
+            pb = _make_btn(lp, "secondary")
+            pb.clicked.connect(lambda _=False, t=tp, m=mp: (e_title.setText(t), e_msg.setText(m)))
+            prow.addWidget(pb)
+        prow.addStretch(1)
+        lay.addLayout(prow)
+
+        form = QFormLayout()
+        form.addRow("Judul di TV:", e_title)
+        form.addRow("Isi Pesan TV:", e_msg)
+
+        drow = QHBoxLayout()
+        dur_spin = QSpinBox()
+        dur_spin.setRange(0, 120)
+        dur_spin.setValue(30)
+        unit_cb = QComboBox()
+        unit_cb.addItems(["Detik", "Menit", "Tetap (tutup manual)"])
+        drow.addWidget(dur_spin)
+        drow.addWidget(unit_cb)
+        for ld, vd, ud in [("15 dtk", 15, 0), ("30 dtk", 30, 0), ("1 mnt", 1, 1), ("3 mnt", 3, 1)]:
+            db = _make_btn(ld, "secondary")
+            db.clicked.connect(lambda _=False, v=vd, u=ud: (dur_spin.setValue(v), unit_cb.setCurrentIndex(u)))
+            drow.addWidget(db)
+        form.addRow("Durasi Tampil:", drow)
+
+        img_state = {"path": ""}
+        irow = QHBoxLayout()
+        ilbl = QLabel("Tanpa foto lampiran")
+        ilbl.setProperty("role", "muted")
+        b_pi = _make_btn("Upload Foto", "primary")
+        b_ci = _make_btn("Hapus", "secondary")
+        b_ci.hide()
+
+        def pick_i() -> None:
+            p, _ = QFileDialog.getOpenFileName(d, "Pilih Foto untuk Ditampilkan di TV", "", "Gambar (*.png *.jpg *.jpeg *.webp)")
+            if p:
+                img_state["path"] = p
+                ilbl.setText(Path(p).name)
+                b_ci.show()
+
+        b_pi.clicked.connect(pick_i)
+        b_ci.clicked.connect(lambda: (img_state.__setitem__("path", ""), ilbl.setText("Tanpa foto lampiran"), b_ci.hide()))
+        irow.addWidget(ilbl, 1)
+        irow.addWidget(b_pi)
+        irow.addWidget(b_ci)
+        form.addRow("Foto (Opsional):", irow)
+        lay.addLayout(form)
+        lay.addStretch(1)
+
+        br = QHBoxLayout()
+        br.addStretch(1)
+        bc = _make_btn("Batal", "secondary")
+        bc.clicked.connect(d.reject)
+        bs = _make_btn("Kirim ke Layar TV", "emerald")
+
+        def do_send() -> None:
+            t_txt = e_title.text().strip() or "PEMBERITAHUAN ADMIN"
+            m_txt = e_msg.text().strip()
+            if not m_txt:
+                self._toast("Isi pesan terlebih dahulu.")
+                return
+            u_idx = unit_cb.currentIndex()
+            val = int(dur_spin.value())
+            dur_sec = 0 if u_idx == 2 else (val * 60 if u_idx == 1 else val)
+            img_p = img_state["path"]
+            d.accept()
+            self._run_bg(
+                lambda: show_tv_banner(
+                    serial,
+                    title=t_txt,
+                    message=m_txt,
+                    theme="announcement",
+                    customer_name=dev_name,
+                    admin_name=self.cfg.billing_admin_name,
+                    admin_contact=self.cfg.billing_admin_contact,
+                    image_path=img_p,
+                    duration_seconds=dur_sec,
+                ),
+                f"Mengirim pesan ke layar TV {dev_name}...",
+            )
+
+        bs.clicked.connect(do_send)
+        br.addWidget(bc)
+        br.addWidget(bs)
+        lay.addLayout(br)
+        d.exec()
 
     def _update_apk_progress(self, frac: float, stage: str) -> None:
         pct = int(max(0.0, min(1.0, frac)) * 100)
@@ -5135,36 +5582,82 @@ class RifStbControlWindow(QMainWindow):
 
     def _render_remote_dir(self, serial: str, items: list[RemoteFileEntry]) -> None:
         self.files_loading.set_loading(False)
+        self._dir_entries_cache = items
+        self._dir_serial_cache = serial
+        self._filter_remote_dir_ui()
+
+    def _filter_remote_dir_ui(self) -> None:
+        serial = self._dir_serial_cache or self._active_serial()
+        items = self._dir_entries_cache
+        q = self.files_search_edit.text().strip().lower() if hasattr(self, "files_search_edit") else ""
+        filtered = [e for e in items if not q or q in e.name.lower()]
         _clear_layout(self.files_lay)
-        if not items:
-            lbl = QLabel("Folder kosong atau tidak dapat diakses.")
+        if not filtered:
+            lbl = QLabel("Folder kosong atau tidak ada berkas yang cocok.")
             lbl.setProperty("role", "muted")
             self.files_lay.addWidget(lbl)
             self.files_lay.addStretch(1)
             return
-        for entry in items:
+        tag_map = {"dir": "[DIR] ", "apk": "[APK] ", "image": "[IMG] ", "video": "[VID] ", "audio": "[AUD] ", "text": "[TXT] "}
+        for entry in filtered:
             row = QFrame()
             row.setProperty("rowItem", True)
             rl = QHBoxLayout(row)
             rl.setContentsMargins(10, 6, 10, 6)
-            nl = QLabel(("[DIR] " if entry.is_dir else "") + entry.name)
-            sl = QLabel(entry.size)
+            col = QVBoxLayout()
+            col.setSpacing(1)
+            nl = QLabel(tag_map.get(entry.kind, "") + entry.name)
+            col.addWidget(nl)
+            meta_s = f"{entry.size}  •  {entry.modified}" if entry.modified else entry.size
+            sl = QLabel(meta_s)
             sl.setProperty("role", "muted")
-            rl.addWidget(nl, 1)
-            rl.addWidget(sl)
+            col.addWidget(sl)
+            rl.addLayout(col, 1)
             if entry.is_dir:
                 b = _make_btn("Buka", "secondary")
                 b.clicked.connect(lambda _=False, p=entry.full_path: self._load_remote_dir(p))
                 rl.addWidget(b)
             else:
-                b = _make_btn("Unduh", "secondary")
-                b.clicked.connect(lambda _=False, p=entry.full_path: self._run_bg(lambda: pull_file(serial, p), f"Mengunduh {Path(p).name}..."))
+                b = _make_btn("Download", "primary")
+                b.setToolTip(f"Download {entry.name} dari STB ke PC ini")
+                b.clicked.connect(lambda _=False, e=entry: self._on_download_remote_file(serial, e))
                 rl.addWidget(b)
+                if entry.kind == "apk":
+                    bi = _make_btn("Install", "emerald")
+                    bi.clicked.connect(lambda _=False, p=entry.full_path, n=entry.name: self._run_bg(lambda: install_remote_apk(serial, p), f"Memasang {n}..."))
+                    rl.addWidget(bi)
+            brn = _make_btn("Rename", "secondary")
+            brn.clicked.connect(lambda _=False, e=entry: self._on_rename_remote_file(serial, e))
+            rl.addWidget(brn)
             rm = _make_btn("Hapus", "danger")
             rm.clicked.connect(lambda _=False, e=entry: self._confirm_delete_file(serial, e))
             rl.addWidget(rm)
             self.files_lay.addWidget(row)
         self.files_lay.addStretch(1)
+
+    def _on_download_remote_file(self, serial: str, entry: RemoteFileEntry) -> None:
+        dest, _ = QFileDialog.getSaveFileName(
+            self, f"Simpan {entry.name} ke Komputer", str(Path.home() / "Downloads" / entry.name), "All Files (*.*)"
+        )
+        if dest:
+            self._run_bg(lambda: pull_file(serial, entry.full_path, local_dest=dest), f"Mengunduh {entry.name} ke PC...")
+
+    def _on_mkdir_remote(self) -> None:
+        serial = self._require_connected()
+        if not serial:
+            return
+        nm, ok = QInputDialog.getText(self, "Folder Baru di STB", f"Nama folder baru di {self._current_remote_dir}:")
+        nm = (nm or "").strip().replace("/", "")
+        if ok and nm:
+            target = f"{self._current_remote_dir.rstrip('/')}/{nm}"
+            self._run_bg(lambda: mkdir_remote(serial, target), f"Membuat folder {nm}...", on_done=lambda o, _: self._load_remote_dir(self._current_remote_dir) if o else None)
+
+    def _on_rename_remote_file(self, serial: str, entry: RemoteFileEntry) -> None:
+        nm, ok = QInputDialog.getText(self, "Ubah Nama File / Folder", "Nama baru:", text=entry.name)
+        nm = (nm or "").strip().replace("/", "")
+        if ok and nm and nm != entry.name:
+            new_p = f"{str(Path(entry.full_path).parent).replace(chr(92), '/').rstrip('/')}/{nm}"
+            self._run_bg(lambda: rename_remote(serial, entry.full_path, new_p), f"Mengubah nama ke {nm}...", on_done=lambda o, _: self._load_remote_dir(self._current_remote_dir) if o else None)
 
     def _confirm_delete_file(self, serial: str, entry: RemoteFileEntry) -> None:
         if QMessageBox.question(self, "Hapus File?", f"Hapus permanen '{entry.full_path}'?") == QMessageBox.StandardButton.Yes:

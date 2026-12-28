@@ -2,6 +2,24 @@
 
 Catatan perubahan setiap rilis **RIF STB Control** (*Developed by Ruang Rifai*).
 
+## [8.0.0] — Verifikasi APK Cerdas, Foto QRIS & Pesan Timer TV, Ikon Beranimasi, File Explorer Pro, & Uptime Detail
+- **Verifikasi Package ID & Versi APK Cerdas (Pure Python, Tanpa Alat Eksternal):**
+  - Tombol **`Update APK`** langsung di setiap baris aplikasi pihak ketiga pada menu **Aplikasi Terinstall** — otomatis membaca `AndroidManifest.xml` (Package ID, Version Name, Version Code) dan membandingkannya dengan aplikasi di STB (menandai **UPDATE**, **VERSI SAMA**, **DOWNGRADE**, atau **PERINGATAN MERAH jika Package ID berbeda / salah APK mod!**).
+  - Terintegrasi penuh di menu **Install / Update APK** dengan kartu pemeriksaan antrean sebelum pemasangan.
+- **Dialog Cepat `Kirim Pesan` di Dashboard (Teks + Durasi Otomatis Hilang + Upload Foto ke TV):**
+  - Klik **Kirim Pesan** di Dashboard untuk mengirim pesan izin kontrol/pemberitahuan langsung ke TV lengkap dengan **durasi otomatis hilang** (detik/menit berjalan mandiri di STB + countdown bar visual) dan **upload foto/gambar**.
+- **Upload Foto QRIS / Rekening di Banner Lock STB & Gambar Kustom di `Kunci & Jadwal`:**
+  - Template Banner Tagihan kini mendukung upload foto **QRIS / info rekening** (otomatis tampil layout 2-kolom tajam berbingkai putih agar mudah di-scan dari sofa).
+  - Halaman **Kunci & Jadwal** juga mendukung upload gambar kustom (mis. *"STB Dalam Perbaikan"*).
+- **Keluarkan STB Pribadi dari Daftar Sewa (`Tagihan & Sewa STB`):**
+  - Tombol 1-klik **`Pribadi`** / **`Masuk Sewa`** untuk memisahkan STB pribadi dari daftar & KPI tagihan sewa (tersedia tab **`STB Pribadi`** jika ingin dikembalikan sewaktu-waktu).
+- **Ikon Aplikasi Asli Beranimasi di *Aktif di Layar TV* & Ikon di *Terakhir Dibuka*:**
+  - Widget `AnimatedAppIcon` berhalo animasi halus menampilkan ikon asli aplikasi aktif di TV + ikon mini di setiap chip **Terakhir Dibuka**.
+- **File Explorer STB Pro & Perbaikan Symlink `/sdcard`:**
+  - Memperbaiki `/sdcard` yang sebelumnya kosong (symlink), menambah pencarian cepat, shortcut `DCIM`/`Tmp`, **Download File ke PC (Save As + auto root staging untuk `/data/adb/*`)**, **Install APK langsung dari Explorer**, **Buat Folder Baru**, dan **Rename**.
+- **Sinkronisasi Relay Tailscale, Highlight Uptime Detail, & Refresh 20 dtk Ultra-Ringan:**
+  - Kartu Tailscale sidebar kini sinkron dengan jalur Relay STB aktif (`SIN` vs `Direct`), chip **Uptime** di-highlight lengkap (`⏱ Uptime 8 jam 38 mnt • Aktif sejak 11:29`), dan tick live refresh 20 detik kini memakai mode `lightweight=True` (0 `su -c` Magisk fork, 0 `getprop`, 0 redundan `adb connect`).
+
 ## [7.3.0] — Scrcpy Pintar Adaptif (Relay/Tethering vs Direct/LAN) & Anti-Force Close
 - **Mesin Scrcpy Pintar Adaptif (Otomatis Bedakan Jalur & Chipset):**
   - Mendeteksi otomatis apakah STB tersambung lewat **Tailscale Relay / Tethering HP** (ping ≥100ms / ≥220ms) atau **Direct / LAN Lokal**, lalu menyesuaikan resolusi, FPS, bitrate, keyframe interval, dan jitter buffer secara otomatis (`512p @ 12fps @ 550K + Buffer 80ms` saat Relay; `480p @ 10fps @ 400K + Buffer 100ms` saat Tethering pelan; `640p–768p @ 20–30fps` saat Direct/LAN) — memangkas beban CPU STB & kuota Relay hingga **~75%**.
