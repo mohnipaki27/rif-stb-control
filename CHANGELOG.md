@@ -2,6 +2,13 @@
 
 Catatan perubahan setiap rilis **RIF STB Control** (*Developed by Ruang Rifai*).
 
+## [8.1.1] — Hotfix HG680FJ Android 12 EBS (`default route` Policy Routing & `/dev/tun`) + Single-Line `Terakhir Dibuka`
+- **Hotfix Setup Tailscale 76% pada HG680FJ (Firmware EBS / Android 9–14):**
+  - Memperbaiki pengecekan jalur internet yang sebelumnya hanya membaca tabel `main` (`ip route`) — pada Android 9–14 (termasuk HG680FJ EBS Android 12), `default route` disimpan di tabel policy routing (`table wlan0` / `table eth0`). Kini dicek lewat `ip route get 1.1.1.1`, `ip route show table all`, dan fallback `ping 1.1.1.1` via root `su` — berlaku juga di script boot Magisk (`tailscale.sh`) agar tidak menunggu 60 detik saat reboot.
+  - Otomatis membuat symlink `/dev/net/tun -> /dev/tun` di RAM devtmpfs (0 sentuh `/system`) bila firmware STB hanya menyediakan `/dev/tun`, supaya mode kernel TUN (`tailscale0`) aktif penuh untuk koneksi ADB jarak jauh.
+- **Perapian Baris `Terakhir Dibuka` di Kartu *Aktif di Layar TV*:**
+  - Mengubah `Terakhir Dibuka` menjadi **1 baris horizontal rapi** (*single-line* dengan ikon 18×18 proporsional & lencana huruf tidak melebar) sehingga kartu *Aktif di Layar TV* dan *Kondisi Hardware STB* kembali sejajar tanpa ruang kosong berlebih.
+
 ## [8.1.0] — Setup Tailscale 1-Klik Login Browser (Tanpa Auth Key & Tanpa Edit JSON) + Hotfix Timeout 90%
 - **Mode Pemula (Default): Setup Tailscale STB 1-Klik via Tailscale CLI — 0 Auth Key, 0 Edit JSON!**
   - Cukup isi nama STB lalu klik **`Pasang Tailscale (Login Browser 1-Klik)`** — aplikasi menjalankan `tailscale up` CLI di STB, menangkap link login resmi (`https://login.tailscale.com/a/...`), dan langsung membuka browser (lengkap dengan tombol **Salin Link** untuk dibuka di HP). Tinggal klik **Connect**, IP `100.x.x.x` langsung tersimpan!

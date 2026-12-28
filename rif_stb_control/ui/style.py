@@ -806,10 +806,20 @@ button:disabled {
     background-color: rgba(30, 41, 59, 0.72);
     border: 1px solid rgba(148, 163, 184, 0.18);
     border-radius: 8px;
-    padding: 4px 10px;
+    padding: 4px 9px;
+    min-height: 28px;
     font-size: 11.5px;
     color: #cbd5e1;
     transition: all 150ms ease;
+}
+
+.mini-app-badge {
+    min-width: 18px;
+    min-height: 18px;
+    border-radius: 5px;
+    font-size: 10px;
+    font-weight: 800;
+    padding: 0;
 }
 
 .recent-chip:hover {

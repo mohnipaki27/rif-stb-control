@@ -13,7 +13,7 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, Gdk, Gio, GLib, Gtk
+from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango
 
 from .. import __app_id__, __app_name__, __developer__, __version__
 from ..core.adb_engine import (
@@ -2925,19 +2925,22 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         self._dash_ctrl_widgets.extend([self.btn_home_now, self.btn_stop_now, self.record_btn])
         now_card.append(now_btns)
 
-        # Clean Wrapping Recent Apps Shelf
+        # Clean Single-Line Recent Apps Shelf
         self.recent_apps_wrap = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         self.recent_apps_wrap.add_css_class("now-recent-sep")
         self.recent_apps_wrap.set_visible(False)
         rk = Gtk.Label(label="TERAKHIR DIBUKA", xalign=0)
         rk.add_css_class("card-kicker")
         self.recent_apps_wrap.append(rk)
-        self.recent_apps_flow = Gtk.FlowBox()
-        self.recent_apps_flow.set_selection_mode(Gtk.SelectionMode.NONE)
-        self.recent_apps_flow.set_row_spacing(6)
-        self.recent_apps_flow.set_column_spacing(6)
-        self.recent_apps_flow.set_max_children_per_line(6)
-        self.recent_apps_wrap.append(self.recent_apps_flow)
+        recent_sc = Gtk.ScrolledWindow()
+        recent_sc.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.NEVER)
+        recent_sc.set_propagate_natural_height(True)
+        recent_sc.set_hexpand(True)
+        self.recent_apps_flow = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        self.recent_apps_flow.set_hexpand(False)
+        self.recent_apps_flow.set_halign(Gtk.Align.START)
+        recent_sc.set_child(self.recent_apps_flow)
+        self.recent_apps_wrap.append(recent_sc)
         now_card.append(self.recent_apps_wrap)
         mid_row.append(now_card)
 
@@ -5655,12 +5658,18 @@ class RifStbControlWindow(Adw.ApplicationWindow):
                     fname, _ = friendly_app_info(pkg)
                     chip = Gtk.Button()
                     chip.add_css_class("recent-chip")
+                    chip.set_hexpand(False)
+                    chip.set_valign(Gtk.Align.CENTER)
                     chip.set_tooltip_text(f"Buka {fname} ({pkg})")
                     cbox = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+                    cbox.set_hexpand(False)
                     islot = self._make_mini_app_icon(pkg, fname)
                     self._recent_icon_slots[pkg] = islot
                     cbox.append(islot)
-                    cbox.append(Gtk.Label(label=fname))
+                    rlbl = Gtk.Label(label=fname)
+                    rlbl.set_ellipsize(Pango.EllipsizeMode.END)
+                    rlbl.set_max_width_chars(16)
+                    cbox.append(rlbl)
                     chip.set_child(cbox)
                     chip.connect("clicked", lambda _, p=pkg: self._run_bg(lambda: launch_app(st.serial, p)))
                     self.recent_apps_flow.append(chip)
@@ -5964,7 +5973,10 @@ class RifStbControlWindow(Adw.ApplicationWindow):
 
     def _make_mini_app_icon(self, pkg: str, label: str) -> Gtk.Box:
         slot = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
-        slot.set_size_request(20, 20)
+        slot.set_size_request(18, 18)
+        slot.set_hexpand(False)
+        slot.set_vexpand(False)
+        slot.set_halign(Gtk.Align.START)
         slot.set_valign(Gtk.Align.CENTER)
         slot.set_overflow(Gtk.Overflow.HIDDEN)
         cached = get_cached_app_icon(pkg)
@@ -5972,18 +5984,19 @@ class RifStbControlWindow(Adw.ApplicationWindow):
             try:
                 pic = Gtk.Picture.new_for_filename(str(cached))
                 pic.set_content_fit(Gtk.ContentFit.COVER)
-                pic.set_size_request(20, 20)
+                pic.set_size_request(18, 18)
                 slot.append(pic)
                 return slot
             except Exception:
                 pass
         mono, tone = app_monogram_info(label, is_system=False)
-        slot.add_css_class("icon-badge-sm")
+        slot.add_css_class("mini-app-badge")
         slot.add_css_class(f"ico-{tone}")
         ml = Gtk.Label(label=mono[:1])
+        ml.set_size_request(18, 18)
         ml.set_halign(Gtk.Align.CENTER)
         ml.set_valign(Gtk.Align.CENTER)
-        ml.set_hexpand(True)
+        ml.set_hexpand(False)
         slot.append(ml)
         return slot
 
@@ -6018,11 +6031,11 @@ class RifStbControlWindow(Adw.ApplicationWindow):
                     nxt = ch.get_next_sibling()
                     slot.remove(ch)
                     ch = nxt
-                for cls in ("icon-badge-sm", "ico-sky", "ico-emerald", "ico-amber", "ico-coral", "ico-teal", "ico-blue"):
+                for cls in ("mini-app-badge", "icon-badge-sm", "ico-sky", "ico-emerald", "ico-amber", "ico-coral", "ico-teal", "ico-blue"):
                     slot.remove_css_class(cls)
                 pic = Gtk.Picture.new_for_filename(img_path)
                 pic.set_content_fit(Gtk.ContentFit.COVER)
-                pic.set_size_request(20, 20)
+                pic.set_size_request(18, 18)
                 slot.append(pic)
             except Exception:
                 pass

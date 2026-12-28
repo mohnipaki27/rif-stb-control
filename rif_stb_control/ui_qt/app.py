@@ -10,7 +10,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable, Optional
 
-from PySide6.QtCore import QObject, Qt, QTimer, Signal
+from PySide6.QtCore import QObject, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QGuiApplication, QIcon, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
@@ -4975,8 +4975,11 @@ class RifStbControlWindow(QMainWindow):
             if st.recent_apps:
                 for pkg in st.recent_apps:
                     fname, _ = friendly_app_info(pkg)
-                    chip = _make_btn(fname, "secondary")
-                    chip.setStyleSheet("padding: 4px 10px; font-size: 11px;")
+                    short_name = fname if len(fname) <= 18 else (fname[:16] + "…")
+                    chip = _make_btn(short_name, "secondary")
+                    chip.setStyleSheet("padding: 4px 9px; font-size: 11px;")
+                    chip.setIconSize(QSize(16, 16))
+                    chip.setMaximumWidth(168)
                     chip.setToolTip(f"Buka {fname} ({pkg})")
                     cached_r = get_cached_app_icon(pkg)
                     if cached_r:

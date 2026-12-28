@@ -92,7 +92,7 @@ def inspect_stb_for_provisioning(target_ip: str, port: int = 5555) -> ProvisionC
         "ROOT=$(su -c id 2>/dev/null | grep -q uid=0 && echo 1 || echo 0);"
         "echo ROOT=$ROOT;"
         "echo MAGISK=$(su -v 2>/dev/null);"
-        "echo TUN=$([ -c /dev/net/tun ] && echo 1 || echo 0);"
+        "echo TUN=$( ([ -c /dev/net/tun ] || [ -c /dev/tun ]) && echo 1 || echo 0 );"
         "echo TSBIN=$(su -c '[ -x /data/adb/tailscale/tailscaled ] && echo 1 || echo 0' 2>/dev/null);"
         "echo TSPID=$(su -c 'pidof tailscaled 2>/dev/null' 2>/dev/null);"
         "echo TSIP=$(su -c '/data/adb/tailscale/tailscale --socket=/data/adb/tailscale/tailscaled.sock ip -4 2>/dev/null' 2>/dev/null | head -n 1)"
@@ -257,10 +257,10 @@ if [ "$(getprop service.adb.tcp.port)" != "5555" ]; then
   start adbd 2>/dev/null
 fi
 
-# Wait up to 60s for network connectivity after boot
+# Wait up to 60s for network connectivity after boot (Android policy routing aware)
 i=0
 while [ "$i" -lt 30 ]; do
-  if ip route 2>/dev/null | grep -q default; then
+  if ip route get 1.1.1.1 2>/dev/null | grep -q " via " || ip route show table all 2>/dev/null | grep -q "^default via "; then
     break
   fi
   sleep 2
@@ -268,6 +268,12 @@ while [ "$i" -lt 30 ]; do
 done
 
 mkdir -p "$TS_DIR" "$TS_DIR/tmp" "$TS_DIR/state"
+
+# Ensure /dev/net/tun symlink exists on Android kernels that expose /dev/tun (RAM devtmpfs only, zero /system edits)
+if [ ! -e /dev/net/tun ] && [ -c /dev/tun ]; then
+  mkdir -p /dev/net 2>/dev/null || true
+  ln -sf /dev/tun /dev/net/tun 2>/dev/null || true
+fi
 
 # Ensure CA bundle exists for Go TLS on Android
 if [ ! -s "$SSL_CERT_FILE" ] && [ -d /system/etc/security/cacerts ]; then
@@ -470,18 +476,30 @@ def provision_tailscale_on_stb(
     if rc_i != 0 or "INSTALL_OK" not in out_i:
         return ProvisionResult(False, f"Gagal memasang file Tailscale di STB: {err_i or out_i}")
 
-    # Quick pre-check on STB system clock & default route before starting daemon
+    # Quick pre-check on STB system clock & internet routing (Android 9-14 policy routing aware via su)
     _, chk_net_out, _ = _run(
-        [adb, "-s", serial, "shell", "echo YR=$(date +%Y 2>/dev/null); echo GW=$(ip route 2>/dev/null | grep -c default)"],
-        timeout=6.0,
+        [
+            adb,
+            "-s",
+            serial,
+            "shell",
+            "su -c '"
+            "echo YR=$(date +%Y 2>/dev/null); "
+            "GW=0; "
+            "ip route get 1.1.1.1 2>/dev/null | grep -q \" via \" && GW=1; "
+            "[ \"$GW\" = \"0\" ] && ip route show table all 2>/dev/null | grep -q \"^default via \" && GW=1; "
+            "[ \"$GW\" = \"0\" ] && ping -c 1 -W 2 1.1.1.1 >/dev/null 2>&1 && GW=1; "
+            "echo GW=$GW'",
+        ],
+        timeout=8.0,
     )
     yr_m = re.search(r"YR=(\d{4})", chk_net_out or "")
     gw_m = re.search(r"GW=(\d+)", chk_net_out or "")
     if gw_m and int(gw_m.group(1)) == 0:
         return ProvisionResult(
             False,
-            "STB tidak memiliki jalur internet (default route tidak ditemukan). "
-            "Sambungkan STB ke Wi-Fi / Hotspot / Router yang ada internetnya lalu klik ulang Pasang Tailscale.",
+            "STB tidak memiliki jalur internet aktif (default route & ping 1.1.1.1 gagal). "
+            "Pastikan Wi-Fi / Hotspot / Router yang tersambung ke STB benar-benar memiliki akses internet lalu klik ulang Pasang Tailscale.",
         )
     if yr_m and int(yr_m.group(1)) < 2023:
         return ProvisionResult(
@@ -490,7 +508,7 @@ def provision_tailscale_on_stb(
             "Aktifkan 'Tanggal & Waktu Otomatis' di Settings TV lalu coba lagi.",
         )
 
-    # 4. Start tailscaled with full Android SSL_CERT_FILE + HOME + TMPDIR environment
+    # 4. Start tailscaled with full Android SSL_CERT_FILE + HOME + TMPDIR + /dev/net/tun symlink
     emit(0.84, "Menyalakan daemon Tailscale di STB (dengan sertifikat SSL aktif)...")
     tun_arg = "" if chk.has_tun else "--tun=userspace-networking "
     start_cmd = (
@@ -499,6 +517,7 @@ def provision_tailscale_on_stb(
         "PATH=/system/bin:/system/xbin:/data/adb/tailscale "
         "SSL_CERT_FILE=/data/adb/tailscale/ca-certificates.crt; "
         "mkdir -p /data/adb/tailscale/tmp /data/adb/tailscale/state; "
+        "if [ ! -e /dev/net/tun ] && [ -c /dev/tun ]; then mkdir -p /dev/net 2>/dev/null; ln -sf /dev/tun /dev/net/tun 2>/dev/null; fi; "
         "rm -f /data/adb/tailscale/tailscaled.sock; "
         "nohup /data/adb/tailscale/tailscaled "
         "--statedir=/data/adb/tailscale/state "
