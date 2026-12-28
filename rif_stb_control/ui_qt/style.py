@@ -206,6 +206,124 @@ QLabel[role="offlineSub"] {
     font-size: 12px;
     color: #cbd5e1;
 }
+
+/* Modern Animated Loading Banner */
+QFrame[card="loadingBanner"] {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 rgba(14, 165, 233, 0.14), stop:1 rgba(16, 185, 129, 0.08));
+    border: 1px solid rgba(56, 189, 248, 0.36);
+    border-radius: 13px;
+}
+QLabel[role="loadingTitle"] {
+    font-size: 12.5px;
+    font-weight: 700;
+    color: #e0f2fe;
+}
+QLabel[role="loadingSub"] {
+    font-size: 11.5px;
+    color: #94a3b8;
+}
+
+/* Redesigned "Aktif di Layar TV" Showcase & 3-Column Action Dock */
+QFrame[card="nowShowcase"] {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 rgba(15, 23, 42, 0.86), stop:1 rgba(11, 16, 26, 0.72));
+    border: 1px solid rgba(148, 163, 184, 0.16);
+    border-left: 3px solid #38bdf8;
+    border-radius: 12px;
+}
+QFrame[card="nowShowcaseUi"] {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 rgba(16, 185, 129, 0.10), stop:0.65 rgba(11, 16, 26, 0.80));
+    border: 1px solid rgba(16, 185, 129, 0.24);
+    border-left: 3px solid #10b981;
+    border-radius: 12px;
+}
+QFrame[card="nowShowcaseVideo"] {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 rgba(245, 158, 11, 0.11), stop:0.65 rgba(11, 16, 26, 0.80));
+    border: 1px solid rgba(245, 158, 11, 0.26);
+    border-left: 3px solid #f59e0b;
+    border-radius: 12px;
+}
+QFrame[card="nowShowcaseOffline"] {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 rgba(244, 63, 94, 0.10), stop:0.65 rgba(11, 16, 26, 0.80));
+    border: 1px solid rgba(244, 63, 94, 0.24);
+    border-left: 3px solid #f43f5e;
+    border-radius: 12px;
+}
+QLabel[role="nowPkgChip"] {
+    font-family: "Cascadia Mono", "Consolas", monospace;
+    font-size: 11px;
+    color: #93c5fd;
+    background-color: rgba(15, 23, 42, 0.85);
+    border: 1px solid rgba(56, 189, 248, 0.24);
+    border-radius: 7px;
+    padding: 2px 8px;
+}
+QFrame[card="nowNotice"] {
+    background-color: rgba(245, 158, 11, 0.11);
+    border: 1px solid rgba(245, 158, 11, 0.30);
+    border-radius: 9px;
+}
+QLabel[role="nowNoticeTxt"] {
+    font-size: 11.5px;
+    color: #fcd34d;
+}
+QPushButton[dock="home"] {
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 rgba(56, 189, 248, 0.18), stop:1 rgba(37, 99, 235, 0.10));
+    border: 1px solid rgba(56, 189, 248, 0.36);
+    border-radius: 10px;
+    padding: 8px 10px;
+    color: #e0f2fe;
+    font-size: 12px;
+    font-weight: 700;
+}
+QPushButton[dock="home"]:hover {
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 rgba(56, 189, 248, 0.28), stop:1 rgba(37, 99, 235, 0.18));
+    border-color: rgba(125, 211, 252, 0.55);
+}
+QPushButton[dock="stop"] {
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 rgba(244, 63, 94, 0.20), stop:1 rgba(190, 18, 60, 0.11));
+    border: 1px solid rgba(244, 63, 94, 0.40);
+    border-radius: 10px;
+    padding: 8px 10px;
+    color: #fecdd3;
+    font-size: 12px;
+    font-weight: 700;
+}
+QPushButton[dock="stop"]:hover {
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 rgba(244, 63, 94, 0.30), stop:1 rgba(190, 18, 60, 0.20));
+}
+QPushButton[dock="rec"] {
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 rgba(20, 184, 166, 0.17), stop:1 rgba(15, 23, 42, 0.70));
+    border: 1px solid rgba(45, 212, 191, 0.34);
+    border-radius: 10px;
+    padding: 8px 10px;
+    color: #ccfbf1;
+    font-size: 12px;
+    font-weight: 700;
+}
+QPushButton[dock="rec"]:hover {
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 rgba(20, 184, 166, 0.28), stop:1 rgba(15, 23, 42, 0.80));
+}
+QPushButton[dock="recActive"] {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #e11d48, stop:1 #be123c);
+    border: 1px solid rgba(251, 113, 133, 0.55);
+    border-radius: 10px;
+    padding: 8px 10px;
+    color: #ffffff;
+    font-size: 12px;
+    font-weight: 700;
+}
+QPushButton[dock="home"]:disabled,
+QPushButton[dock="stop"]:disabled,
+QPushButton[dock="rec"]:disabled,
+QPushButton[dock="recActive"]:disabled {
+    background: #121926;
+    color: #475569;
+    border: 1px solid rgba(148, 163, 184, 0.10);
+}
+QFrame#NowRecentSep {
+    border-top: 1px solid rgba(148, 163, 184, 0.14);
+    background: transparent;
+}
 QFrame[card="batch"] {
     background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 rgba(37, 99, 235, 0.20), stop:1 rgba(13, 148, 136, 0.16));
     border: 1px solid rgba(56, 189, 248, 0.36);

@@ -2,6 +2,13 @@
 
 Catatan perubahan setiap rilis **RIF STB Control** (*Developed by Ruang Rifai*).
 
+## [6.7.0] — Bundled Tailscale Installer, Modern Loading, GPU Acceleration & Now-Playing Redesign
+- **Include Installer Resmi Tailscale Windows:** Installer Windows `.exe` menyertakan installer resmi Tailscale Windows (`tailscale-setup-latest.exe`) yang otomatis ditawarkan di akhir instalasi jika PC belum memasang Tailscale, plus tombol 1-klik **Pasang Tailscale** di sidebar dan halaman Wizard.
+- **Animasi Loading Modern di Semua Menu Data:** Orbital spinner + shimmer bar 60 FPS aktif saat memuat Aplikasi Terinstall, Cek Semua STB (dengan progres `X/Y`), File Explorer, Informasi Sistem, Kunci & Jadwal, Cek Kesiapan STB, dan refresh Dashboard.
+- **Indikator Warna Online/Offline di Dropdown STB:** Dot hijau/merah menyala + badge warna `Online` / `Offline` langsung di dropdown **STB Aktif Saat Ini** (GTK4 custom factory & Qt6 glowing status dot).
+- **Akselerasi Perangkat Keras (GPU):** Mengaktifkan renderer GPU hardware (GTK 4 `NGL` di Linux, Qt 6 `Direct3D 11` di Windows) + auto-pause animasi saat jendela tidak fokus agar ringan & sat-set (dapat diatur di Pengaturan).
+- **Redesign Kartu "Aktif di Layar TV":** Showcase baru beraksen warna status, chip paket monospace, banner info Amlogic, 3 tombol Action Dock sejajar rapi (`Ke Home TV`, `Hentikan App`, `Rekam Layar`), serta rak *"Terakhir Dibuka"* yang rapi.
+
 ## [6.6.0] — Scrcpy Sat-Set Low-Latency Tuning & 1-Klik Shortcut Web Tailscale
 - **Tuning Scrcpy "Sat-Set" (Anti Lag & Ringan di STB):**
   - Profil performa baru: **Sat-Set / Ringan** (default), **Ultra Cepat** (`480p / 1M / 20fps`), **Seimbang**, **Tajam HD**, dan **Custom**.

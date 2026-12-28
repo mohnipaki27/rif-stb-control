@@ -31,6 +31,7 @@ from ..core.adb_engine import (
     get_tailscale_log,
     install_apk_silent_streaming,
     launch_app,
+    launch_tailscale_installer,
     launch_terminal_shell,
     list_installed_apps,
     list_remote_dir,
@@ -80,7 +81,13 @@ from .dialogs import (
     TailscaleImportDialog,
 )
 from .style import APP_CSS
-from .widgets import HeroWaveCanvas, LiveActivityBars, StudioGauge
+from .widgets import (
+    HeroWaveCanvas,
+    LiveActivityBars,
+    ModernLoadingBanner,
+    ModernLoadingBar,
+    StudioGauge,
+)
 
 ASSETS_DIR = Path(__file__).resolve().parent.parent.parent / "assets"
 ICON_PNG = ASSETS_DIR / "rif-stb-control-256.png"
@@ -115,6 +122,7 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         self._nav_buttons: dict[str, Gtk.Button] = {}
         self._ctrl_nav_dots: dict[str, Gtk.Label] = {}
         self._dash_ctrl_widgets: list[Gtk.Widget] = []
+        self._switcher_meta: dict[str, tuple[str, str, str, str]] = {}
 
         self.connect("close-request", self._on_close_request)
 
@@ -257,6 +265,8 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         self.device_switcher.set_enable_search(True)
         self.device_switcher.set_expression(Gtk.PropertyExpression.new(Gtk.StringObject, None, "string"))
         self.device_switcher.set_search_match_mode(Gtk.StringFilterMatchMode.SUBSTRING)
+        self.device_switcher.set_factory(self._make_switcher_factory(is_popup=False))
+        self.device_switcher.set_list_factory(self._make_switcher_factory(is_popup=True))
         self.device_switcher.connect("notify::selected", self._on_switcher_changed)
         sw_box.append(self.device_switcher)
         rail.append(sw_box)
@@ -370,6 +380,11 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         self.ts_hint_lbl.add_css_class("brand-device")
         self.ts_hint_lbl.set_visible(False)
         self.ts_card.append(self.ts_hint_lbl)
+
+        self.ts_install_btn = self._make_btn("Pasang Tailscale", "network-vpn-symbolic", emerald=True)
+        self.ts_install_btn.set_visible(False)
+        self.ts_install_btn.connect("clicked", self._on_install_tailscale_pc)
+        self.ts_card.append(self.ts_install_btn)
         rail.append(self.ts_card)
 
         # Sidebar Connection Footer
@@ -434,6 +449,7 @@ class RifStbControlWindow(Adw.ApplicationWindow):
             rv = f"{info.relay or '-'} • v{info.version}" if info.version else (info.relay or "—")
             self.ts_relay_val.set_label(rv)
             self.ts_hint_lbl.set_visible(False)
+            self.ts_install_btn.set_visible(False)
             if manual:
                 self._toast(f"Tailscale aktif ({info.login_name or info.self_ip})")
         elif info.installed:
@@ -448,6 +464,7 @@ class RifStbControlWindow(Adw.ApplicationWindow):
             self.ts_relay_val.set_label(f"v{info.version}" if info.version else "—")
             self.ts_hint_lbl.set_label(info.error or "Aktifkan Tailscale untuk remote lintas kota.")
             self.ts_hint_lbl.set_visible(True)
+            self.ts_install_btn.set_visible(False)
             if manual:
                 self._toast(info.error or "Tailscale belum aktif.")
         else:
@@ -462,8 +479,14 @@ class RifStbControlWindow(Adw.ApplicationWindow):
             self.ts_relay_val.set_label("—")
             self.ts_hint_lbl.set_label("Pasang Tailscale di PC jika ingin remote STB beda kota.")
             self.ts_hint_lbl.set_visible(True)
+            self.ts_install_btn.set_visible(True)
             if manual:
                 self._toast("Tailscale belum terpasang di komputer ini.")
+
+    def _on_install_tailscale_pc(self, *_) -> None:
+        ok, msg = launch_tailscale_installer()
+        self._toast(msg)
+        self._log(("OK: " if ok else "ERROR: ") + msg)
 
     def _make_nav_button(self, key: str, label: str, icon_name: str, track_status: bool = False) -> Gtk.Button:
         btn = Gtk.Button()
@@ -508,24 +531,117 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         elif page_key == "lock" and self.status.connected:
             self._load_lock_state()
 
-    def _device_dropdown_label(self, dev: StbDevice) -> str:
+    def _make_switcher_factory(self, is_popup: bool) -> Gtk.SignalListItemFactory:
+        factory = Gtk.SignalListItemFactory()
+
+        def on_setup(_f: Gtk.SignalListItemFactory, item: Gtk.ListItem) -> None:
+            row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            row.set_valign(Gtk.Align.CENTER)
+            if is_popup:
+                row.set_margin_top(4)
+                row.set_margin_bottom(4)
+                row.set_margin_start(4)
+                row.set_margin_end(4)
+
+            dot = Gtk.Label(label="●")
+            dot.set_valign(Gtk.Align.CENTER)
+            row.append(dot)
+
+            col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
+            col.set_hexpand(True)
+            col.set_valign(Gtk.Align.CENTER)
+            name_lbl = Gtk.Label(xalign=0)
+            name_lbl.add_css_class("sw-name")
+            name_lbl.set_ellipsize(3)
+            col.append(name_lbl)
+
+            ip_lbl = Gtk.Label(xalign=0)
+            ip_lbl.add_css_class("sw-ip")
+            ip_lbl.set_ellipsize(3)
+            col.append(ip_lbl)
+            row.append(col)
+
+            pill = Gtk.Label()
+            pill.set_valign(Gtk.Align.CENTER)
+            pill.set_visible(is_popup)
+            row.append(pill)
+
+            row._sw_dot = dot  # type: ignore[attr-defined]
+            row._sw_name = name_lbl  # type: ignore[attr-defined]
+            row._sw_ip = ip_lbl  # type: ignore[attr-defined]
+            row._sw_pill = pill  # type: ignore[attr-defined]
+            item.set_child(row)
+
+        def on_bind(_f: Gtk.SignalListItemFactory, item: Gtk.ListItem) -> None:
+            row = item.get_child()
+            obj = item.get_item()
+            if row is None or obj is None:
+                return
+            key = obj.get_string()
+            dot: Gtk.Label = row._sw_dot  # type: ignore[attr-defined]
+            name_lbl: Gtk.Label = row._sw_name  # type: ignore[attr-defined]
+            ip_lbl: Gtk.Label = row._sw_ip  # type: ignore[attr-defined]
+            pill: Gtk.Label = row._sw_pill  # type: ignore[attr-defined]
+
+            for cls in ("sw-dot-online", "sw-dot-offline", "sw-dot-unknown"):
+                dot.remove_css_class(cls)
+            for cls in ("sw-pill-online", "sw-pill-offline", "sw-pill-unknown"):
+                pill.remove_css_class(cls)
+
+            meta = self._switcher_meta.get(key)
+            if not meta:
+                dot.add_css_class("sw-dot-unknown")
+                name_lbl.set_label(key)
+                ip_lbl.set_visible(False)
+                pill.set_visible(False)
+                return
+
+            _dev_id, name, ip, state = meta
+            name_lbl.set_label(name)
+            ip_lbl.set_label(ip)
+            ip_lbl.set_visible(True)
+            if state == "online":
+                dot.add_css_class("sw-dot-online")
+                pill.set_label("Online")
+                pill.add_css_class("sw-pill-online")
+            elif state == "offline":
+                dot.add_css_class("sw-dot-offline")
+                pill.set_label("Offline")
+                pill.add_css_class("sw-pill-offline")
+            else:
+                dot.add_css_class("sw-dot-unknown")
+                pill.set_label("Belum dicek")
+                pill.add_css_class("sw-pill-unknown")
+            pill.set_visible(is_popup)
+
+        factory.connect("setup", on_setup)
+        factory.connect("bind", on_bind)
+        return factory
+
+    def _device_dropdown_key(self, dev: StbDevice) -> tuple[str, str]:
         st = self._fleet_statuses.get(dev.id)
         if st is None:
-            tag = "○ [Belum dicek]"
+            state, word = "unknown", "Belum dicek"
         elif st.connected:
-            tag = "● [Online]"
+            state, word = "online", "Online"
         else:
-            tag = "● [Offline]"
-        return f"{tag} {dev.name} ({dev.preferred_ip() or '-'})"
+            state, word = "offline", "Offline"
+        ip = dev.preferred_ip() or "-"
+        return f"{dev.name} ({ip}) {word} [{dev.id}]", state
 
     def _refresh_device_switcher(self) -> None:
         self._updating_switcher = True
         try:
+            self._switcher_meta.clear()
             if not self.fleet.devices:
                 self.device_switcher.set_model(Gtk.StringList.new(["Belum ada STB"]))
                 self.device_switcher.set_selected(0)
                 return
-            labels = [self._device_dropdown_label(d) for d in self.fleet.devices]
+            labels: list[str] = []
+            for d in self.fleet.devices:
+                key, state = self._device_dropdown_key(d)
+                self._switcher_meta[key] = (d.id, d.name, d.preferred_ip() or "-", state)
+                labels.append(key)
             self.device_switcher.set_model(Gtk.StringList.new(labels))
             active = self._active_device()
             idx = 0
@@ -541,11 +657,15 @@ class RifStbControlWindow(Adw.ApplicationWindow):
     def _on_switcher_changed(self, *_) -> None:
         if self._updating_switcher or not self.fleet.devices:
             return
-        idx = self.device_switcher.get_selected()
-        if 0 <= idx < len(self.fleet.devices):
-            dev = self.fleet.devices[idx]
-            if dev.id != self.cfg.active_device_id:
-                self._select_active_device(dev.id, open_dashboard=False)
+        item = self.device_switcher.get_selected_item()
+        if not item:
+            return
+        meta = self._switcher_meta.get(item.get_string())
+        if not meta:
+            return
+        dev_id = meta[0]
+        if dev_id != self.cfg.active_device_id:
+            self._select_active_device(dev_id, open_dashboard=False)
 
     def _select_active_device(self, device_id: str, open_dashboard: bool = True) -> None:
         dev = self.fleet.get(device_id)
@@ -679,6 +799,12 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         self.fleet_count_badge.set_halign(Gtk.Align.END)
         sel_row.append(self.fleet_count_badge)
         list_card.append(sel_row)
+
+        self.fleet_loading = ModernLoadingBanner(
+            "Memeriksa Status Seluruh Armada STB...",
+            "Menghubungi STB secara paralel (tanpa membebani perangkat).",
+        )
+        list_card.append(self.fleet_loading)
 
         sc = Gtk.ScrolledWindow()
         sc.set_vexpand(True)
@@ -1016,23 +1142,39 @@ class RifStbControlWindow(Adw.ApplicationWindow):
             self._toast("Belum ada STB untuk diperiksa.")
             return
         self.header_spinner.start()
-        self._toast(f"Memeriksa {len(self.fleet.devices)} STB secara paralel...")
+        total_devs = len(self.fleet.devices)
+        self.fleet_loading.set_loading(
+            True,
+            f"Memeriksa {total_devs} STB Secara Paralel...",
+            f"0 / {total_devs} perangkat selesai diperiksa...",
+        )
+        self._toast(f"Memeriksa {total_devs} STB secara paralel...")
 
         def worker() -> None:
+            done_cnt = [0]
+
             def on_each(dev: StbDevice, st: StbStatus) -> None:
                 self._fleet_statuses[dev.id] = st
+                done_cnt[0] += 1
                 if st.connected:
                     dev.last_model = st.model
                     dev.last_android = st.android_ver
                     dev.last_sdk = st.sdk_int
                     dev.last_abi = st.abi
                     dev.last_rooted = st.is_rooted
+                GLib.idle_add(
+                    self.fleet_loading.set_loading,
+                    True,
+                    None,
+                    f"{done_cnt[0]} / {total_devs} selesai — terakhir: {dev.name}",
+                )
                 GLib.idle_add(self._render_fleet_list)
                 GLib.idle_add(self._refresh_device_switcher)
 
             results = probe_fleet_parallel(list(self.fleet.devices), max_workers=8, on_each=on_each)
             self.fleet.save()
             online = sum(1 for s in results.values() if s.connected)
+            GLib.idle_add(self.fleet_loading.set_loading, False)
             GLib.idle_add(self.header_spinner.stop)
             GLib.idle_add(self._toast, f"Pemeriksaan selesai: {online}/{len(results)} STB online.")
 
@@ -1238,12 +1380,15 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         step0.append(s0_desc)
 
         s0_btns = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        b_ts_inst = self._make_btn("0. Pasang Tailscale PC", "network-vpn-symbolic")
+        b_ts_inst.connect("clicked", self._on_install_tailscale_pc)
         b_acl = self._make_btn("1. Buka Web JSON Editor", "web-browser-symbolic")
         b_acl.connect("clicked", lambda *_: self._open_web_url("https://login.tailscale.com/admin/acls/file"))
         b_copy_tag = self._make_btn("2. Salin JSON tag:stb", "edit-copy-symbolic", primary=True)
         b_copy_tag.connect("clicked", self._on_copy_tag_json)
         b_keys = self._make_btn("3. Buka Web Buat Auth Key", "dialog-password-symbolic", emerald=True)
         b_keys.connect("clicked", lambda *_: self._open_web_url("https://login.tailscale.com/admin/settings/keys"))
+        s0_btns.append(b_ts_inst)
         s0_btns.append(b_acl)
         s0_btns.append(b_copy_tag)
         s0_btns.append(b_keys)
@@ -1296,6 +1441,12 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         )
         self.prov_check_lbl.add_css_class("card-muted")
         step1.append(self.prov_check_lbl)
+
+        self.prov_check_loading = ModernLoadingBanner(
+            "Memeriksa Kesiapan STB...",
+            "Mengecek ADB, arsitektur CPU, status root Magisk, dan Tailscale...",
+        )
+        step1.append(self.prov_check_loading)
         root.append(step1)
 
         # Step 2: Client Identity & Tailscale Auth Key
@@ -1408,6 +1559,7 @@ class RifStbControlWindow(Adw.ApplicationWindow):
             return
         self.header_spinner.start()
         self.prov_check_lbl.set_label(f"Memeriksa {ip}:{port}...")
+        self.prov_check_loading.set_loading(True, f"Memeriksa {ip}:{port}...", "Mengecek ADB, chipset, Magisk, & Tailscale...")
 
         def worker() -> None:
             chk = inspect_stb_for_provisioning(ip, port)
@@ -1417,6 +1569,7 @@ class RifStbControlWindow(Adw.ApplicationWindow):
 
     def _on_prov_check_done(self, chk: ProvisionCheck) -> None:
         self.header_spinner.stop()
+        self.prov_check_loading.set_loading(False)
         if not chk.reachable:
             self.prov_check_lbl.set_label(f"Gagal: {chk.error}")
             return
@@ -1682,6 +1835,10 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         hero_shell.append(hero_overlay)
         root.append(hero_shell)
 
+        self.dash_loading_bar = ModernLoadingBar()
+        self.dash_loading_bar.set_visible(False)
+        root.append(self.dash_loading_bar)
+
         self._dash_ctrl_widgets.extend([self.scrcpy_btn, self.term_btn])
 
         # Row 1B: Offline Highlight Banner (visible only when STB is offline)
@@ -1714,7 +1871,7 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         # Row 2: Active TV App + Hardware Gauges
         mid_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=14)
 
-        now_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        now_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         now_card.add_css_class("surface-card")
         now_card.set_hexpand(True)
 
@@ -1732,32 +1889,64 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         now_hdr.append(self.now_mode_badge)
         now_card.append(now_hdr)
 
-        now_title_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        # Modern Inner Showcase Box with Colored Left Accent
+        self.now_showcase = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        self.now_showcase.add_css_class("now-showcase")
+
+        now_title_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
         self.live_bars = LiveActivityBars()
         now_title_row.append(self.live_bars)
+
+        now_name_col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        now_name_col.set_hexpand(True)
         self.now_app_lbl = Gtk.Label(label="—", xalign=0)
         self.now_app_lbl.add_css_class("now-app-title")
         self.now_app_lbl.set_ellipsize(3)
-        now_title_row.append(self.now_app_lbl)
-        now_card.append(now_title_row)
+        now_name_col.append(self.now_app_lbl)
 
+        pkg_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         self.now_pkg_lbl = Gtk.Label(label="—", xalign=0)
-        self.now_pkg_lbl.add_css_class("card-muted")
+        self.now_pkg_lbl.add_css_class("now-pkg-chip")
         self.now_pkg_lbl.set_ellipsize(3)
-        now_card.append(self.now_pkg_lbl)
+        pkg_row.append(self.now_pkg_lbl)
+        now_name_col.append(pkg_row)
+        now_title_row.append(now_name_col)
+        self.now_showcase.append(now_title_row)
 
+        self.now_hint_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.now_hint_box.add_css_class("now-video-notice")
+        self.now_hint_box.set_visible(False)
+        hint_ico = Gtk.Image.new_from_icon_name("dialog-information-symbolic")
+        hint_ico.set_pixel_size(14)
+        hint_ico.set_valign(Gtk.Align.START)
+        hint_ico.set_margin_top(2)
+        self.now_hint_box.append(hint_ico)
         self.now_hint_lbl = Gtk.Label(label="", xalign=0, wrap=True)
-        self.now_hint_lbl.add_css_class("card-muted")
-        self.now_hint_lbl.set_visible(False)
-        now_card.append(self.now_hint_lbl)
+        self.now_hint_lbl.set_hexpand(True)
+        self.now_hint_box.append(self.now_hint_lbl)
+        self.now_showcase.append(self.now_hint_box)
+        now_card.append(self.now_showcase)
 
+        # Uniform 3-Column Modern Action Dock
         now_btns = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        now_btns.set_margin_top(4)
-        self.btn_home_now = self._make_btn("Ke Home TV", "go-home-symbolic")
+        now_btns.set_homogeneous(True)
+
+        def _make_dock_btn(label: str, icon: str, extra_cls: str) -> Gtk.Button:
+            b = Gtk.Button()
+            b.add_css_class("now-dock-btn")
+            b.add_css_class(extra_cls)
+            hb = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=7)
+            hb.set_halign(Gtk.Align.CENTER)
+            hb.append(Gtk.Image.new_from_icon_name(icon))
+            hb.append(Gtk.Label(label=label))
+            b.set_child(hb)
+            return b
+
+        self.btn_home_now = _make_dock_btn("Ke Home TV", "go-home-symbolic", "now-dock-home")
         self.btn_home_now.connect("clicked", lambda *_: self._send_key("KEYCODE_HOME"))
-        self.btn_stop_now = self._make_btn("Hentikan App", "process-stop-symbolic", danger=True)
+        self.btn_stop_now = _make_dock_btn("Hentikan App", "process-stop-symbolic", "now-dock-stop")
         self.btn_stop_now.connect("clicked", self._on_stop_foreground_app)
-        self.record_btn = self._make_btn("Rekam Layar", "media-record-symbolic")
+        self.record_btn = _make_dock_btn("Rekam Layar", "media-record-symbolic", "now-dock-rec")
         self.record_btn.connect("clicked", self._on_record_clicked)
         now_btns.append(self.btn_home_now)
         now_btns.append(self.btn_stop_now)
@@ -1765,10 +1954,20 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         self._dash_ctrl_widgets.extend([self.btn_home_now, self.btn_stop_now, self.record_btn])
         now_card.append(now_btns)
 
-        self.recent_apps_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        self.recent_apps_box.set_margin_top(4)
-        self.recent_apps_box.set_visible(False)
-        now_card.append(self.recent_apps_box)
+        # Clean Wrapping Recent Apps Shelf
+        self.recent_apps_wrap = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        self.recent_apps_wrap.add_css_class("now-recent-sep")
+        self.recent_apps_wrap.set_visible(False)
+        rk = Gtk.Label(label="TERAKHIR DIBUKA", xalign=0)
+        rk.add_css_class("card-kicker")
+        self.recent_apps_wrap.append(rk)
+        self.recent_apps_flow = Gtk.FlowBox()
+        self.recent_apps_flow.set_selection_mode(Gtk.SelectionMode.NONE)
+        self.recent_apps_flow.set_row_spacing(6)
+        self.recent_apps_flow.set_column_spacing(6)
+        self.recent_apps_flow.set_max_children_per_line(6)
+        self.recent_apps_wrap.append(self.recent_apps_flow)
+        now_card.append(self.recent_apps_wrap)
         mid_row.append(now_card)
 
         # Hardware Gauges
@@ -1950,9 +2149,15 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         toolbar.append(self.apps_count_badge)
         root.append(toolbar)
 
-        list_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        list_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         list_card.add_css_class("surface-card")
         list_card.set_vexpand(True)
+
+        self.apps_loading = ModernLoadingBanner(
+            "Memuat Daftar Aplikasi & Versi dari STB...",
+            "Mengambil paket aplikasi biasa dan aplikasi sistem lewat ADB...",
+        )
+        list_card.append(self.apps_loading)
 
         scroll = Gtk.ScrolledWindow()
         scroll.set_vexpand(True)
@@ -1984,7 +2189,11 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         if not serial:
             return
         self.header_spinner.start()
-        self._toast("Memuat daftar aplikasi dan versi dari STB...")
+        self.apps_loading.set_loading(
+            True,
+            "Memuat Daftar Aplikasi & Versi dari STB...",
+            f"Menghubungi {serial} — harap tunggu sebentar...",
+        )
 
         def worker() -> None:
             apps = list_installed_apps(serial)
@@ -1994,6 +2203,7 @@ class RifStbControlWindow(Adw.ApplicationWindow):
 
     def _on_installed_apps_loaded(self, apps: list[InstalledApp]) -> None:
         self.header_spinner.stop()
+        self.apps_loading.set_loading(False)
         self._installed_apps = apps
         user_cnt = sum(1 for a in apps if not a.is_system)
         sys_cnt = sum(1 for a in apps if a.is_system)
@@ -2376,6 +2586,12 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         self.lock_detail_lbl.add_css_class("card-muted")
         lock_card.append(self.lock_detail_lbl)
 
+        self.lock_loading = ModernLoadingBanner(
+            "Membaca Status Kunci & Jadwal STB...",
+            "Mengecek daftar aplikasi terkunci, timer aktif, dan jadwal jam malam...",
+        )
+        lock_card.append(self.lock_loading)
+
         self.lock_reason_entry = Gtk.Entry()
         self.lock_reason_entry.set_placeholder_text("Alasan kunci (mis. Sewa belum diperpanjang / Waktunya tidur)")
         lock_card.append(self.lock_reason_entry)
@@ -2492,9 +2708,13 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         serial = self._require_connected()
         if not serial:
             return
+        self.header_spinner.start()
+        self.lock_loading.set_loading(True)
         threading.Thread(target=lambda: GLib.idle_add(self._render_lock_state, get_lock_state(serial)), daemon=True).start()
 
     def _render_lock_state(self, st: LockState) -> None:
+        self.header_spinner.stop()
+        self.lock_loading.set_loading(False)
         dev = self._active_device()
         if dev and dev.is_locked != st.is_locked:
             dev.is_locked = st.is_locked
@@ -2622,6 +2842,12 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         f_top.append(up_here)
         file_card.append(f_top)
 
+        self.files_loading = ModernLoadingBanner(
+            "Membaca Isi Folder STB...",
+            "Mengambil daftar berkas dari penyimpanan STB...",
+        )
+        file_card.append(self.files_loading)
+
         path_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         go_up = Gtk.Button(icon_name="go-up-symbolic")
         go_up.add_css_class("btn-secondary")
@@ -2668,6 +2894,12 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         b_load_sys.connect("clicked", lambda *_: self._load_device_details())
         s_top.append(b_load_sys)
         sys_card.append(s_top)
+
+        self.sys_loading = ModernLoadingBanner(
+            "Mengambil Informasi Sistem & Hardware STB...",
+            "Membaca chipset, kernel, resolusi HDMI, Magisk, dan Tailscale...",
+        )
+        sys_card.append(self.sys_loading)
 
         grid = Gtk.Grid(row_spacing=10, column_spacing=20)
         grid.set_column_homogeneous(True)
@@ -2745,6 +2977,13 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         self.interval_row.set_title("Interval Auto-Refresh (detik)")
         self.interval_row.connect("notify::value", self._on_settings_changed)
         pwr_group.add(self.interval_row)
+
+        self.hw_accel_row = Adw.SwitchRow(
+            title="Akselerasi Perangkat Keras (GPU)",
+            subtitle="Gunakan renderer GPU hardware agar animasi dan antarmuka lebih ringan dan sat-set (berlaku setelah buka ulang aplikasi)",
+        )
+        self.hw_accel_row.connect("notify::active", self._on_settings_changed)
+        pwr_group.add(self.hw_accel_row)
         page.add(pwr_group)
 
         # Adaptive Scrcpy Settings
@@ -2963,6 +3202,7 @@ class RifStbControlWindow(Adw.ApplicationWindow):
             self.auto_ref_row.set_active(self.cfg.auto_refresh)
             self.pause_unfocus_row.set_active(self.cfg.pause_when_unfocused)
             self.interval_row.set_value(self.cfg.refresh_interval)
+            self.hw_accel_row.set_active(self.cfg.hardware_accel)
             self.preset_row.set_selected(self.preset_keys.index(self.cfg.scrcpy_preset) if self.cfg.scrcpy_preset in self.preset_keys else 0)
             self.codec_row.set_selected(self.codec_keys.index(self.cfg.scrcpy_codec) if self.cfg.scrcpy_codec in self.codec_keys else 0)
             self.res_row.set_selected(self.res_keys.index(self.cfg.scrcpy_max_size) if self.cfg.scrcpy_max_size in self.res_keys else 2)
@@ -2992,6 +3232,7 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         self.cfg.auto_refresh = self.auto_ref_row.get_active()
         self.cfg.pause_when_unfocused = self.pause_unfocus_row.get_active()
         self.cfg.refresh_interval = int(self.interval_row.get_value())
+        self.cfg.hardware_accel = self.hw_accel_row.get_active()
         self.cfg.scrcpy_preset = self.preset_keys[self.preset_row.get_selected()]
         self.cfg.scrcpy_codec = self.codec_keys[self.codec_row.get_selected()]
         self.cfg.scrcpy_max_size = self.res_keys[self.res_row.get_selected()]
@@ -3044,6 +3285,8 @@ class RifStbControlWindow(Adw.ApplicationWindow):
             return
         self._probing = True
         self.header_spinner.start()
+        if hasattr(self, "dash_loading_bar"):
+            self.dash_loading_bar.set_visible(True)
         self._set_status_state("checking", "Memeriksa...")
 
         def worker() -> None:
@@ -3057,6 +3300,8 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         self._fleet_statuses[dev.id] = st
         self._probing = False
         self.header_spinner.stop()
+        if hasattr(self, "dash_loading_bar"):
+            self.dash_loading_bar.set_visible(False)
         self.hw_sub_lbl.set_label(f"Snapshot {st.checked_at}")
         self.hero_title.set_label(dev.name)
 
@@ -3085,52 +3330,54 @@ class RifStbControlWindow(Adw.ApplicationWindow):
             self.now_pkg_lbl.set_label(f"{st.foreground_pkg or '—'}{act}")
             self.btn_stop_now.set_sensitive(bool(st.foreground_pkg) and "launcher" not in st.foreground_pkg.lower())
 
+            for sc_cls in ("now-showcase-ui", "now-showcase-video", "now-showcase-offline"):
+                self.now_showcase.remove_css_class(sc_cls)
+
             if st.foreground_is_video:
                 self.live_bars.set_mode("video")
+                self.now_showcase.add_css_class("now-showcase-video")
                 for c in ("ico-sky", "ico-emerald", "ico-amber"):
                     self.now_icon_badge.remove_css_class(c)
                 self.now_icon_badge.add_css_class("ico-amber")
                 self.now_mode_badge.set_label("Video Hardware")
-                self.now_mode_badge.remove_css_class("badge-online")
-                self.now_mode_badge.remove_css_class("badge-neutral")
+                for c in ("badge-online", "badge-offline", "badge-neutral"):
+                    self.now_mode_badge.remove_css_class(c)
                 self.now_mode_badge.add_css_class("badge-amber")
                 if st.is_amlogic:
                     self.now_hint_lbl.set_label(
                         "Video fullscreen Amlogic (/dev/amvideo) tampil hitam di Scrcpy/Screenshot. Klik 'Ke Home TV' untuk menampilkan menu."
                     )
-                    self.now_hint_lbl.set_visible(True)
+                    self.now_hint_box.set_visible(True)
                 else:
-                    self.now_hint_lbl.set_visible(False)
+                    self.now_hint_box.set_visible(False)
             else:
                 self.live_bars.set_mode("ui")
+                self.now_showcase.add_css_class("now-showcase-ui")
                 for c in ("ico-sky", "ico-emerald", "ico-amber"):
                     self.now_icon_badge.remove_css_class(c)
                 self.now_icon_badge.add_css_class("ico-emerald")
                 self.now_mode_badge.set_label("UI Aktif")
-                self.now_mode_badge.remove_css_class("badge-amber")
-                self.now_mode_badge.remove_css_class("badge-neutral")
+                for c in ("badge-amber", "badge-offline", "badge-neutral"):
+                    self.now_mode_badge.remove_css_class(c)
                 self.now_mode_badge.add_css_class("badge-online")
-                self.now_hint_lbl.set_visible(False)
+                self.now_hint_box.set_visible(False)
 
-            ch = self.recent_apps_box.get_first_child()
+            ch = self.recent_apps_flow.get_first_child()
             while ch is not None:
                 nxt = ch.get_next_sibling()
-                self.recent_apps_box.remove(ch)
+                self.recent_apps_flow.remove(ch)
                 ch = nxt
             if st.recent_apps:
-                lr = Gtk.Label(label="Terakhir:")
-                lr.add_css_class("card-muted")
-                self.recent_apps_box.append(lr)
                 for pkg in st.recent_apps:
                     fname, _ = friendly_app_info(pkg)
                     chip = Gtk.Button(label=fname)
                     chip.add_css_class("recent-chip")
                     chip.set_tooltip_text(f"Buka {pkg}")
                     chip.connect("clicked", lambda _, p=pkg: self._run_bg(lambda: launch_app(st.serial, p)))
-                    self.recent_apps_box.append(chip)
-                self.recent_apps_box.set_visible(True)
+                    self.recent_apps_flow.append(chip)
+                self.recent_apps_wrap.set_visible(True)
             else:
-                self.recent_apps_box.set_visible(False)
+                self.recent_apps_wrap.set_visible(False)
 
             if st.cpu_temp_c is not None:
                 if st.cpu_temp_c >= 78:
@@ -3163,9 +3410,16 @@ class RifStbControlWindow(Adw.ApplicationWindow):
                 f"{st.error or 'STB tidak merespons.'} Semua tombol kontrol di Dashboard dinonaktifkan sementara."
             )
             self.live_bars.set_mode("offline")
+            for sc_cls in ("now-showcase-ui", "now-showcase-video", "now-showcase-offline"):
+                self.now_showcase.remove_css_class(sc_cls)
+            self.now_showcase.add_css_class("now-showcase-offline")
             for c in ("ico-sky", "ico-emerald", "ico-amber"):
                 self.now_icon_badge.remove_css_class(c)
             self.now_icon_badge.add_css_class("ico-sky")
+            self.now_mode_badge.set_label("Offline")
+            for c in ("badge-online", "badge-amber", "badge-neutral"):
+                self.now_mode_badge.remove_css_class(c)
+            self.now_mode_badge.add_css_class("badge-offline")
             self.hero_subtitle.set_label(dev.endpoint_summary())
             self.chip_ip.set_label(dev.preferred_ip() or "—")
             self.chip_route.set_label("Offline")
@@ -3175,8 +3429,8 @@ class RifStbControlWindow(Adw.ApplicationWindow):
             self.side_meta_lbl.set_label("Tidak tersambung")
             self.now_app_lbl.set_label("STB Tidak Tersambung")
             self.now_pkg_lbl.set_label(st.error or "Pastikan STB menyala dan koneksi aktif.")
-            self.now_hint_lbl.set_visible(False)
-            self.recent_apps_box.set_visible(False)
+            self.now_hint_box.set_visible(False)
+            self.recent_apps_wrap.set_visible(False)
             self.gauge_temp.set_value(0.0, "—", "Offline")
             self.gauge_ram.set_value(0.0, "—", "Offline")
             self.gauge_disk.set_value(0.0, "—", "Offline")
@@ -3433,11 +3687,11 @@ class RifStbControlWindow(Adw.ApplicationWindow):
             if isinstance(lbl, Gtk.Label):
                 lbl.set_label("Stop Rekam" if running else "Rekam Layar")
         if running:
-            self.record_btn.remove_css_class("btn-secondary")
-            self.record_btn.add_css_class("btn-danger")
+            self.record_btn.remove_css_class("now-dock-rec")
+            self.record_btn.add_css_class("now-dock-rec-active")
         else:
-            self.record_btn.remove_css_class("btn-danger")
-            self.record_btn.add_css_class("btn-secondary")
+            self.record_btn.remove_css_class("now-dock-rec-active")
+            self.record_btn.add_css_class("now-dock-rec")
 
     def _on_terminal_clicked(self, *_) -> None:
         dev = self._active_device()
@@ -3631,6 +3885,7 @@ class RifStbControlWindow(Adw.ApplicationWindow):
             return
         self._current_remote_dir = directory
         self.path_lbl.set_label(directory)
+        self.files_loading.set_loading(True, f"Membaca {directory}...", "Mengambil daftar file dari penyimpanan STB...")
 
         def worker() -> None:
             items = list_remote_dir(serial, directory)
@@ -3639,6 +3894,7 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         threading.Thread(target=worker, daemon=True).start()
 
     def _render_remote_dir(self, serial: str, items: list[RemoteFileEntry]) -> None:
+        self.files_loading.set_loading(False)
         child = self.files_listbox.get_first_child()
         while child is not None:
             nxt = child.get_next_sibling()
@@ -3698,7 +3954,7 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         serial = self._require_connected()
         if not serial:
             return
-        self._toast("Memuat detail sistem STB...")
+        self.sys_loading.set_loading(True)
 
         def worker() -> None:
             d = get_device_details(serial)
@@ -3707,6 +3963,7 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         threading.Thread(target=worker, daemon=True).start()
 
     def _render_device_details(self, d: StbDeviceDetails) -> None:
+        self.sys_loading.set_loading(False)
         self._sys_vals["model"].set_label(d.model)
         self._sys_vals["board"].set_label(d.board)
         self._sys_vals["android"].set_label(f"{d.android_ver} ({d.sdk})")

@@ -12,7 +12,7 @@
 [![UI](https://img.shields.io/badge/UI-GTK4_%7C_Qt6_PySide6-2563eb?style=for-the-badge&logo=qt&logoColor=white)](#️-tech-stack--arsitektur)
 [![Python](https://img.shields.io/badge/Python-3.10+-10b981?style=for-the-badge&logo=python&logoColor=white)](#️-tech-stack--arsitektur)
 [![Tailscale](https://img.shields.io/badge/Remote-Tailscale_P2P-14b8a6?style=for-the-badge&logo=tailscale&logoColor=white)](#-panduan-setup-tailscale-dari-nol-simpel-untuk-pemula--teknisi-10-stb)
-[![Release](https://img.shields.io/badge/Release-v6.6.0-f59e0b?style=for-the-badge&logo=github&logoColor=white)](https://github.com/mohnipaki27/rif-stb-control/releases/latest)
+[![Release](https://img.shields.io/badge/Release-v6.7.0-f59e0b?style=for-the-badge&logo=github&logoColor=white)](https://github.com/mohnipaki27/rif-stb-control/releases/latest)
 [![License](https://img.shields.io/badge/License-MIT-64748b?style=for-the-badge)](LICENSE)
 
 [🪟 Download Windows (.exe)](https://github.com/mohnipaki27/rif-stb-control/releases/latest) •
@@ -25,9 +25,9 @@
 </div>
 
 > [!IMPORTANT]
-> **🎉 Baru di v6.6 — RIF STB Control untuk Windows (`.exe`) & Linux!**
-> - Pengguna **Windows 10 / 11 (64-bit)** cukup unduh installer modern **`RIF-STB-Control-v6.6.0-Windows-Setup.exe`** di halaman **[GitHub Releases](https://github.com/mohnipaki27/rif-stb-control/releases/latest)** (sudah termasuk Python, `adb.exe`, & `scrcpy.exe`, tinggal *Next → Install → Finish*).
-> - Fitur terbaru: **Scrcpy Tuning "Sat-Set" Low-Latency** (jauh lebih ringan & responsif lewat Tailscale/Wi-Fi), **Shortcut 1-Klik Web Admin Tailscale** (langsung buka JSON Editor & salin `tag:stb`), **Kartu Akun Tailscale di Sidebar**, **Proteksi Offline Dashboard**, dan **Kunci STB & Jadwal**!
+> **🎉 Baru di v6.7 — RIF STB Control untuk Windows (`.exe`) & Linux!**
+> - Pengguna **Windows 10 / 11 (64-bit)** cukup unduh installer modern **`RIF-STB-Control-v6.7.0-Windows-Setup.exe`** di halaman **[GitHub Releases](https://github.com/mohnipaki27/rif-stb-control/releases/latest)** (sudah termasuk Python, `adb.exe`, `scrcpy.exe`, dan opsi installer resmi **Tailscale Windows** langsung di akhir setup!).
+> - Fitur terbaru: **Animasi Loading Modern di Semua Menu**, **Dropdown STB Indikator Hijau/Merah**, **Akselerasi GPU Hardware**, **Redesign Kartu "Aktif di Layar TV"**, **Scrcpy Tuning "Sat-Set" Low-Latency**, **Shortcut 1-Klik Web Tailscale**, dan **Kunci STB & Jadwal**!
 
 ---
 
@@ -61,10 +61,10 @@ Jadinya dibikin **RIF STB Control** — aplikasi desktop **native Linux** (bukan
 ### 🪟 Windows 10 / 11 (64-bit) — Langsung Pakai (`.exe`)
 Tidak perlu install **Python**, **ADB**, maupun **Scrcpy** — semuanya sudah dibungkus *all-in-one* di dalam installer!
 
-1. Unduh **`RIF-STB-Control-v6.6.0-Windows-Setup.exe`** di halaman **[Releases terbaru](https://github.com/mohnipaki27/rif-stb-control/releases/latest)** *(tersedia juga versi `Windows-Portable.zip` tanpa install)*.
+1. Unduh **`RIF-STB-Control-v6.7.0-Windows-Setup.exe`** di halaman **[Releases terbaru](https://github.com/mohnipaki27/rif-stb-control/releases/latest)** *(tersedia juga versi `Windows-Portable.zip` tanpa install)*.
 2. Jalankan installer → **Next → Install → Finish**.
 3. **Untuk kontrol di 1 Wi-Fi / LAN yang sama:** langsung pakai, **0 alat tambahan**.
-4. **Untuk remote STB beda Wi-Fi / beda kota:** kamu **wajib install [Tailscale for Windows](https://tailscale.com/download/windows)** lalu login ke akun Tailscale kamu agar laptop Windows bisa terhubung ke IP `100.x.x.x` STB.
+4. **Untuk remote STB beda Wi-Fi / beda kota:** di layar Finish installer sudah tersedia centang otomatis **"Pasang Tailscale Windows"** (installer resmi Tailscale sudah ikut dibundel, atau bisa juga diklik kapan saja lewat tombol **Pasang Tailscale** di dalam aplikasi) lalu login ke akun Tailscale kamu agar laptop Windows terhubung ke IP `100.x.x.x` STB.
 
 > [!TIP]
 > Kenapa Tailscale tidak ikut dibundel di dalam `.exe`? Karena Tailscale adalah layanan VPN sistem Windows yang butuh driver jaringan resmi & login akun milik kamu sendiri — cukup install sekali dari link resmi di atas.
@@ -208,7 +208,7 @@ Semua rilis Windows (`.exe` dan `.zip`) di repo ini dibangun **100% otomatis dar
 
 Cara cek hash di PowerShell Windows sebelum menjalankan installer:
 ```powershell
-Get-FileHash RIF-STB-Control-v6.6.0-Windows-Setup.exe -Algorithm SHA256
+Get-FileHash RIF-STB-Control-v6.7.0-Windows-Setup.exe -Algorithm SHA256
 ```
 Cocokkan hasilnya dengan isi file `SHA256SUMS.txt` di halaman Release.
 
@@ -246,7 +246,10 @@ Folder `core/` sengaja dipisah bersih dari UI Linux supaya kode intinya bisa dip
 | **Installer & Packaging** | Universal Linux Installer, Arch `PKGBUILD`, Inno Setup `.exe` | [`install.sh`](install.sh), [`packaging/`](packaging/) |
 
 ### 🗺️ Changelog & Roadmap
-- [x] **v6.6 — Scrcpy Sat-Set Low-Latency Tuning & 1-Klik Shortcut Web Tailscale (Terbaru):**
+- [x] **v6.7 — Include Installer Tailscale, Animasi Loading Modern, Akselerasi GPU & Redesign Now-Playing (Terbaru):**
+  - Installer Windows `.exe` kini menyertakan installer resmi **Tailscale Windows** (ditawarkan otomatis jika belum terpasang + tombol 1-klik di aplikasi).
+  - Animasi loading orbital + shimmer bar di seluruh menu pemuat data, indikator hijau/merah modern di dropdown STB, akselerasi GPU hardware (NGL / Direct3D 11), serta redesign kartu **"Aktif di Layar TV"** & 3 tombol Action Dock.
+- [x] **v6.6 — Scrcpy Sat-Set Low-Latency Tuning & 1-Klik Shortcut Web Tailscale:**
   - Profil Scrcpy baru **Sat-Set / Ringan** (default) & **Ultra Cepat** (`480p / 1M / 20fps`) dengan buffer `0ms`, `--no-mipmaps`, dan keyframe cepat agar remote STB jauh lebih responsif dan tidak memberatkan CPU STB.
   - Panel **Langkah 0** di Wizard Setup STB berisi tombol 1-klik **Buka Web JSON Editor**, **Salin JSON `tag:stb`**, dan **Buka Web Buat Auth Key** lengkap dengan panduan antarmuka Tailscale terbaru.
 - [x] **v6.5 — Kartu Info Akun Tailscale Live di Sidebar:**

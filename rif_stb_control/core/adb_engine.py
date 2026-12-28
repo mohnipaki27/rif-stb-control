@@ -56,6 +56,38 @@ def open_local_path(path: str) -> None:
     else:
         subprocess.Popen(["xdg-open", path], start_new_session=True)
 
+
+def get_bundled_tailscale_installer() -> Optional[Path]:
+    """Returns path to bundled official Tailscale Windows installer if present."""
+    if not IS_WINDOWS:
+        return None
+    for candidate in (
+        app_base_dir() / "tools" / "tailscale-setup-latest.exe",
+        app_base_dir() / "tailscale-setup-latest.exe",
+    ):
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def launch_tailscale_installer() -> tuple[bool, str]:
+    """Launches official Tailscale installer (bundled on Windows, or official download page)."""
+    import webbrowser
+
+    if IS_WINDOWS:
+        bundled = get_bundled_tailscale_installer()
+        if bundled:
+            try:
+                os.startfile(str(bundled))  # type: ignore[attr-defined]
+                return True, "Menjalankan installer resmi Tailscale Windows..."
+            except Exception as exc:
+                return False, f"Gagal menjalankan installer Tailscale: {exc}"
+        webbrowser.open("https://tailscale.com/download/windows")
+        return True, "Membuka halaman unduh resmi Tailscale for Windows di browser..."
+
+    webbrowser.open("https://tailscale.com/download/linux")
+    return True, "Membuka halaman install resmi Tailscale Linux (atau jalankan ./install.sh)."
+
 # Friendly names & hardware-video flag for common Android TV apps
 KNOWN_TV_APPS: dict[str, tuple[str, bool]] = {
     "io.yash.meetube.tv": ("MeeTube TV", True),

@@ -84,6 +84,9 @@ class AppConfig:
     scrcpy_fullscreen: bool = False
     scrcpy_stay_awake: bool = True
 
+    # UI Performance
+    hardware_accel: bool = True  # GPU hardware rendering (GTK4 NGL / Qt6 Direct3D11)
+
     # Terminal settings
     terminal_app: str = "auto"  # auto | kitty | alacritty | konsole | gnome-terminal | xfce4-terminal | xterm
     terminal_root: bool = True

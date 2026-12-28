@@ -14,7 +14,7 @@ from PySide6.QtGui import (
     QPixmap,
     QRadialGradient,
 )
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
 
 BADGE_PALETTES: dict[str, tuple[QColor, QColor, QColor]] = {
@@ -159,14 +159,18 @@ class IconBadge(QWidget):
 
 
 def make_status_dot_icon(color_hex: str) -> QIcon:
-    """Create a crisp 10x10 antialiased colored dot icon for dropdown items."""
-    pm = QPixmap(12, 12)
+    """Create a crisp 14x14 glowing colored status dot icon for dropdown items."""
+    pm = QPixmap(14, 14)
     pm.fill(Qt.GlobalColor.transparent)
     p = QPainter(pm)
     p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
     p.setPen(Qt.PenStyle.NoPen)
-    p.setBrush(QColor(color_hex))
-    p.drawEllipse(QRectF(2.0, 2.0, 8.0, 8.0))
+    base = QColor(color_hex)
+    glow = QColor(base.red(), base.green(), base.blue(), 75)
+    p.setBrush(glow)
+    p.drawEllipse(QRectF(1.0, 1.0, 12.0, 12.0))
+    p.setBrush(base)
+    p.drawEllipse(QRectF(3.2, 3.2, 7.6, 7.6))
     p.end()
     return QIcon(pm)
 
@@ -237,6 +241,9 @@ class HeroWaveWidget(QWidget):
         self._timer.stop()
 
     def _tick(self) -> None:
+        win = self.window()
+        if win is not None and not win.isActiveWindow():
+            return
         speed = 0.045 if self._state == "online" else (0.075 if self._state == "checking" else 0.012)
         self._phase = (self._phase + speed) % (math.tau * 4)
         self.update()
@@ -320,6 +327,9 @@ class LiveActivityBarsWidget(QWidget):
         self._timer.stop()
 
     def _tick(self) -> None:
+        win = self.window()
+        if win is not None and not win.isActiveWindow():
+            return
         if self._mode != "offline":
             self._phase += 0.24 if self._mode == "video" else 0.10
             self.update()
@@ -471,3 +481,143 @@ class StudioGaugeWidget(QWidget):
         p.setFont(f_sub)
         p.setPen(QColor("#94a3b8"))
         p.drawText(QRectF(cx - 58, cy + 16, 116, 16), Qt.AlignmentFlag.AlignCenter, self._subtitle[:20])
+
+
+class ModernLoadingSpinnerWidget(QWidget):
+    """60 FPS glowing orbital gradient ring spinner (sky -> emerald)."""
+
+    def __init__(self, size: int = 24, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._angle = 0.0
+        self.setFixedSize(size, size)
+        self._timer = QTimer(self)
+        self._timer.setInterval(16)
+        self._timer.timeout.connect(self._tick)
+
+    def showEvent(self, ev) -> None:
+        super().showEvent(ev)
+        self._timer.start()
+
+    def hideEvent(self, ev) -> None:
+        super().hideEvent(ev)
+        self._timer.stop()
+
+    def _tick(self) -> None:
+        self._angle = (self._angle + 7.5) % 360.0
+        self.update()
+
+    def paintEvent(self, _ev) -> None:
+        w, h = self.width(), self.height()
+        cx, cy = w / 2.0, h / 2.0
+        r = min(w, h) / 2.0 - 3.0
+        if r < 3:
+            return
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        rect = QRectF(cx - r, cy - r, r * 2.0, r * 2.0)
+
+        p.setPen(QPen(QColor(148, 163, 184, 46), 2.4))
+        p.drawEllipse(rect)
+
+        grad = QLinearGradient(cx - r, cy - r, cx + r, cy + r)
+        grad.setColorAt(0.0, QColor("#38bdf8"))
+        grad.setColorAt(1.0, QColor("#10b981"))
+
+        start_qt = int(-self._angle * 16)
+        span_qt = int(-215 * 16)
+        p.setPen(QPen(QColor(56, 189, 248, 62), 5.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        p.drawArc(rect, start_qt, span_qt)
+        p.setPen(QPen(grad, 2.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        p.drawArc(rect, start_qt, span_qt)
+
+        tip_rad = math.radians(self._angle + 215.0)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(245, 252, 255, 245))
+        p.drawEllipse(QPointF(cx + r * math.cos(tip_rad), cy + r * math.sin(tip_rad)), 2.0, 2.0)
+
+
+class ModernLoadingBarWidget(QWidget):
+    """Sleek 4px glowing gradient shimmer progress bar."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._pos = -0.35
+        self.setFixedHeight(4)
+        self._timer = QTimer(self)
+        self._timer.setInterval(16)
+        self._timer.timeout.connect(self._tick)
+
+    def showEvent(self, ev) -> None:
+        super().showEvent(ev)
+        self._timer.start()
+
+    def hideEvent(self, ev) -> None:
+        super().hideEvent(ev)
+        self._timer.stop()
+
+    def _tick(self) -> None:
+        self._pos += 0.022
+        if self._pos > 1.35:
+            self._pos = -0.35
+        self.update()
+
+    def paintEvent(self, _ev) -> None:
+        w, h = self.width(), self.height()
+        if w <= 0 or h <= 0:
+            return
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        clip = QPainterPath()
+        clip.addRoundedRect(QRectF(0, 0, w, h), h / 2.0, h / 2.0)
+        p.setClipPath(clip)
+
+        p.fillRect(0, 0, w, h, QColor(148, 163, 184, 36))
+        band_w = max(40.0, w * 0.38)
+        cx = self._pos * w
+        grad = QLinearGradient(cx - band_w / 2.0, 0, cx + band_w / 2.0, 0)
+        grad.setColorAt(0.0, QColor(56, 189, 248, 0))
+        grad.setColorAt(0.35, QColor(56, 189, 248, 220))
+        grad.setColorAt(0.65, QColor(16, 210, 154, 240))
+        grad.setColorAt(1.0, QColor(16, 210, 154, 0))
+        p.fillRect(0, 0, w, h, grad)
+
+
+class ModernLoadingBannerWidget(QFrame):
+    """Reusable modern animated loading card with orbital spinner + shimmer bar."""
+
+    def __init__(self, title: str = "Memuat data...", subtitle: str = "Menghubungi STB...", parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setProperty("card", "loadingBanner")
+        self.hide()
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(14, 11, 14, 11)
+        root.setSpacing(8)
+
+        top = QHBoxLayout()
+        top.setSpacing(12)
+        self._spinner = ModernLoadingSpinnerWidget(size=24)
+        top.addWidget(self._spinner)
+
+        col = QVBoxLayout()
+        col.setSpacing(2)
+        col.setContentsMargins(0, 0, 0, 0)
+        self._title_lbl = QLabel(title)
+        self._title_lbl.setProperty("role", "loadingTitle")
+        self._sub_lbl = QLabel(subtitle)
+        self._sub_lbl.setProperty("role", "loadingSub")
+        self._sub_lbl.setWordWrap(True)
+        col.addWidget(self._title_lbl)
+        col.addWidget(self._sub_lbl)
+        top.addLayout(col, 1)
+        root.addLayout(top)
+
+        self._bar = ModernLoadingBarWidget()
+        root.addWidget(self._bar)
+
+    def set_loading(self, active: bool, title: str | None = None, subtitle: str | None = None) -> None:
+        if title is not None:
+            self._title_lbl.setText(title)
+        if subtitle is not None:
+            self._sub_lbl.setText(subtitle)
+        self.setVisible(active)

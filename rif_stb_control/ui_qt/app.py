@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
-from PySide6.QtGui import QIcon, QPixmap
+from PySide6.QtGui import QGuiApplication, QIcon, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -54,6 +54,7 @@ from ..core.adb_engine import (
     get_tailscale_log,
     install_apk_silent_streaming,
     launch_app,
+    launch_tailscale_installer,
     launch_terminal_shell,
     list_installed_apps,
     list_remote_dir,
@@ -110,6 +111,8 @@ from .widgets import (
     HeroWaveWidget,
     IconBadge,
     LiveActivityBarsWidget,
+    ModernLoadingBannerWidget,
+    ModernLoadingBarWidget,
     StudioGaugeWidget,
     TileButton,
     make_status_dot_icon,
@@ -144,6 +147,7 @@ class UiBridge(QObject):
 
     status_ready = Signal(object, object, bool)
     fleet_row_ready = Signal()
+    fleet_probe_progress = Signal(int, int, str)
     fleet_probe_done = Signal(int, int)
     apps_loaded = Signal(object)
     apk_progress = Signal(float, str)
@@ -248,7 +252,10 @@ class RifStbControlWindow(QMainWindow):
         b.status_ready.connect(self._on_status_updated)
         b.fleet_row_ready.connect(self._render_fleet_list)
         b.fleet_row_ready.connect(self._refresh_device_switcher)
-        b.fleet_probe_done.connect(lambda on, tot: self._toast(f"Pemeriksaan selesai: {on}/{tot} STB online."))
+        b.fleet_probe_progress.connect(
+            lambda done, tot, nm: self.fleet_loading.set_loading(True, f"Memeriksa {tot} STB Secara Paralel...", f"{done} / {tot} selesai — terakhir: {nm}")
+        )
+        b.fleet_probe_done.connect(self._on_fleet_probe_done)
         b.apps_loaded.connect(self._on_installed_apps_loaded)
         b.apk_progress.connect(self._update_apk_progress)
         b.apk_file_label.connect(lambda s: self.apk_file_lbl.setText(s))
@@ -545,6 +552,11 @@ class RifStbControlWindow(QMainWindow):
         self.ts_hint_lbl.setWordWrap(True)
         self.ts_hint_lbl.hide()
         tsl.addWidget(self.ts_hint_lbl)
+
+        self.ts_install_btn = _make_btn("Pasang Tailscale", "emerald")
+        self.ts_install_btn.hide()
+        self.ts_install_btn.clicked.connect(self._on_install_tailscale_pc)
+        tsl.addWidget(self.ts_install_btn)
         lay.addWidget(self.ts_card)
 
         # Connection Footer
@@ -607,6 +619,7 @@ class RifStbControlWindow(QMainWindow):
             self.ts_relay_val.setText(_cut(rv, 14))
             self.ts_relay_val.setToolTip(rv)
             self.ts_hint_lbl.hide()
+            self.ts_install_btn.hide()
             if manual:
                 self._toast(f"Tailscale aktif ({info.login_name or info.self_ip})")
         elif info.installed:
@@ -621,6 +634,7 @@ class RifStbControlWindow(QMainWindow):
             self.ts_relay_val.setText(f"v{info.version}" if info.version else "—")
             self.ts_hint_lbl.setText(info.error or "Aktifkan Tailscale untuk remote lintas kota.")
             self.ts_hint_lbl.show()
+            self.ts_install_btn.hide()
             if manual:
                 self._toast(info.error or "Tailscale belum aktif.")
         else:
@@ -635,10 +649,16 @@ class RifStbControlWindow(QMainWindow):
             self.ts_relay_val.setText("—")
             self.ts_hint_lbl.setText("Pasang Tailscale di PC jika ingin remote STB beda kota.")
             self.ts_hint_lbl.show()
+            self.ts_install_btn.show()
             if manual:
                 self._toast("Tailscale belum terpasang di komputer ini.")
         _repolish(self.ts_card)
         _repolish(self.ts_status_pill)
+
+    def _on_install_tailscale_pc(self) -> None:
+        ok, msg = launch_tailscale_installer()
+        self._toast(msg)
+        self._log(("OK: " if ok else "ERROR: ") + msg)
 
     def _switch_page(self, page_key: str) -> None:
         titles = {
@@ -673,9 +693,9 @@ class RifStbControlWindow(QMainWindow):
         st = self._fleet_statuses.get(dev.id)
         if st is not None:
             if st.connected:
-                return make_status_dot_icon("#34d399"), f"[Online] {dev.name} ({ip})"
-            return make_status_dot_icon("#fb7185"), f"[Offline] {dev.name} ({ip})"
-        return make_status_dot_icon("#64748b"), f"[Belum dicek] {dev.name} ({ip})"
+                return make_status_dot_icon("#10b981"), f"{dev.name}  •  {ip}  (Online)"
+            return make_status_dot_icon("#f43f5e"), f"{dev.name}  •  {ip}  (Offline)"
+        return make_status_dot_icon("#64748b"), f"{dev.name}  •  {ip}"
 
     def _refresh_device_switcher(self) -> None:
         self._updating_switcher = True
@@ -822,6 +842,12 @@ class RifStbControlWindow(QMainWindow):
         self.fleet_count_badge.setProperty("badge", "neutral")
         sel_row.addWidget(self.fleet_count_badge)
         cl.addLayout(sel_row)
+
+        self.fleet_loading = ModernLoadingBannerWidget(
+            "Memeriksa Status Seluruh Armada STB...",
+            "Menghubungi STB secara paralel (tanpa membebani perangkat).",
+        )
+        cl.addWidget(self.fleet_loading)
 
         sc = QScrollArea()
         sc.setWidgetResizable(True)
@@ -1076,17 +1102,23 @@ class RifStbControlWindow(QMainWindow):
         if not self.fleet.devices:
             self._toast("Belum ada STB untuk diperiksa.")
             return
-        self._toast(f"Memeriksa {len(self.fleet.devices)} STB secara paralel...")
+        total = len(self.fleet.devices)
+        self.fleet_loading.set_loading(True, f"Memeriksa {total} STB Secara Paralel...", f"0 / {total} perangkat selesai diperiksa...")
+        self._toast(f"Memeriksa {total} STB secara paralel...")
 
         def worker() -> None:
+            done_cnt = [0]
+
             def on_each(dev: StbDevice, st: StbStatus) -> None:
                 self._fleet_statuses[dev.id] = st
+                done_cnt[0] += 1
                 if st.connected:
                     dev.last_model = st.model
                     dev.last_android = st.android_ver
                     dev.last_sdk = st.sdk_int
                     dev.last_abi = st.abi
                     dev.last_rooted = st.is_rooted
+                self.bridge.fleet_probe_progress.emit(done_cnt[0], total, dev.name)
                 self.bridge.fleet_row_ready.emit()
 
             results = probe_fleet_parallel(list(self.fleet.devices), max_workers=8, on_each=on_each)
@@ -1095,6 +1127,10 @@ class RifStbControlWindow(QMainWindow):
             self.bridge.fleet_probe_done.emit(online, len(results))
 
         threading.Thread(target=worker, daemon=True).start()
+
+    def _on_fleet_probe_done(self, online: int, total: int) -> None:
+        self.fleet_loading.set_loading(False)
+        self._toast(f"Pemeriksaan selesai: {online}/{total} STB online.")
 
     def _on_batch_apk(self) -> None:
         devs = self._selected_fleet_devices()
@@ -1234,12 +1270,15 @@ class RifStbControlWindow(QMainWindow):
 
         s0_row = QHBoxLayout()
         s0_row.setSpacing(8)
+        b_ts_pc = _make_btn("0. Pasang Tailscale PC", "secondary")
+        b_ts_pc.clicked.connect(self._on_install_tailscale_pc)
         b_acl = _make_btn("1. Buka Web JSON Editor", "secondary")
         b_acl.clicked.connect(lambda: self._open_web_url("https://login.tailscale.com/admin/acls/file"))
         b_copy = _make_btn("2. Salin JSON tag:stb", "primary")
         b_copy.clicked.connect(self._on_copy_tag_json)
         b_keys = _make_btn("3. Buka Web Buat Auth Key", "emerald")
         b_keys.clicked.connect(lambda: self._open_web_url("https://login.tailscale.com/admin/settings/keys"))
+        s0_row.addWidget(b_ts_pc)
         s0_row.addWidget(b_acl)
         s0_row.addWidget(b_copy)
         s0_row.addWidget(b_keys)
@@ -1287,6 +1326,12 @@ class RifStbControlWindow(QMainWindow):
         self.prov_check_lbl.setProperty("role", "muted")
         self.prov_check_lbl.setWordWrap(True)
         s1l.addWidget(self.prov_check_lbl)
+
+        self.prov_check_loading = ModernLoadingBannerWidget(
+            "Memeriksa Kesiapan STB...",
+            "Mengecek ADB, arsitektur CPU, status root Magisk, dan Tailscale...",
+        )
+        s1l.addWidget(self.prov_check_loading)
         root.addWidget(s1)
 
         # Step 2
@@ -1450,9 +1495,11 @@ class RifStbControlWindow(QMainWindow):
             self._toast("Isi IP lokal STB terlebih dahulu.")
             return
         self.prov_check_lbl.setText(f"Memeriksa {ip}:{port}...")
+        self.prov_check_loading.set_loading(True, f"Memeriksa {ip}:{port}...", "Mengecek ADB, chipset, Magisk, & Tailscale...")
         threading.Thread(target=lambda: self.bridge.prov_check_done.emit(inspect_stb_for_provisioning(ip, port)), daemon=True).start()
 
     def _on_prov_check_done(self, chk: ProvisionCheck) -> None:
+        self.prov_check_loading.set_loading(False)
         if not chk.reachable:
             self.prov_check_lbl.setText(f"Gagal: {chk.error}")
             return
@@ -1615,6 +1662,10 @@ class RifStbControlWindow(QMainWindow):
         hero_grid.addWidget(hero_fg, 0, 0)
         root.addWidget(self.hero_frame)
 
+        self.dash_loading_bar = ModernLoadingBarWidget()
+        self.dash_loading_bar.hide()
+        root.addWidget(self.dash_loading_bar)
+
         # Offline Highlight Warning Banner (shown automatically when active STB is offline)
         self.offline_banner = QFrame()
         self.offline_banner.setProperty("card", "offlineBanner")
@@ -1648,7 +1699,7 @@ class RifStbControlWindow(QMainWindow):
         now_card.setProperty("card", "surface")
         nl = QVBoxLayout(now_card)
         nl.setContentsMargins(16, 14, 16, 14)
-        nl.setSpacing(9)
+        nl.setSpacing(11)
 
         nh = QHBoxLayout()
         self.now_icon_badge = IconBadge("tv", "sky", small=True)
@@ -1661,43 +1712,81 @@ class RifStbControlWindow(QMainWindow):
         nh.addWidget(self.now_mode_badge)
         nl.addLayout(nh)
 
+        # Modern Inner Showcase Box with Colored Left Accent
+        self.now_showcase = QFrame()
+        self.now_showcase.setProperty("card", "nowShowcase")
+        nsl = QVBoxLayout(self.now_showcase)
+        nsl.setContentsMargins(13, 11, 13, 11)
+        nsl.setSpacing(8)
+
         nt = QHBoxLayout()
-        nt.setSpacing(10)
+        nt.setSpacing(12)
         self.live_bars = LiveActivityBarsWidget()
         nt.addWidget(self.live_bars)
+
+        ncol = QVBoxLayout()
+        ncol.setSpacing(4)
         self.now_app_lbl = QLabel("—")
         self.now_app_lbl.setProperty("role", "nowApp")
-        nt.addWidget(self.now_app_lbl, 1)
-        nl.addLayout(nt)
+        ncol.addWidget(self.now_app_lbl)
 
+        pkg_row = QHBoxLayout()
+        pkg_row.setContentsMargins(0, 0, 0, 0)
         self.now_pkg_lbl = QLabel("—")
-        self.now_pkg_lbl.setProperty("role", "muted")
-        nl.addWidget(self.now_pkg_lbl)
+        self.now_pkg_lbl.setProperty("role", "nowPkgChip")
+        pkg_row.addWidget(self.now_pkg_lbl)
+        pkg_row.addStretch(1)
+        ncol.addLayout(pkg_row)
+        nt.addLayout(ncol, 1)
+        nsl.addLayout(nt)
 
+        self.now_hint_box = QFrame()
+        self.now_hint_box.setProperty("card", "nowNotice")
+        self.now_hint_box.hide()
+        nhl = QHBoxLayout(self.now_hint_box)
+        nhl.setContentsMargins(10, 6, 10, 6)
         self.now_hint_lbl = QLabel("")
-        self.now_hint_lbl.setProperty("role", "muted")
+        self.now_hint_lbl.setProperty("role", "nowNoticeTxt")
         self.now_hint_lbl.setWordWrap(True)
-        self.now_hint_lbl.hide()
-        nl.addWidget(self.now_hint_lbl)
+        nhl.addWidget(self.now_hint_lbl, 1)
+        nsl.addWidget(self.now_hint_box)
+        nl.addWidget(self.now_showcase)
 
+        # Uniform 3-Column Modern Action Dock
         nb = QHBoxLayout()
         nb.setSpacing(8)
-        self.btn_home_now = _make_btn("Ke Home TV", "secondary")
+        self.btn_home_now = QPushButton("Ke Home TV")
+        self.btn_home_now.setProperty("dock", "home")
+        self.btn_home_now.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_home_now.clicked.connect(lambda: self._send_key("KEYCODE_HOME"))
-        self.btn_stop_now = _make_btn("Hentikan App", "danger")
+        self.btn_stop_now = QPushButton("Hentikan App")
+        self.btn_stop_now.setProperty("dock", "stop")
+        self.btn_stop_now.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_stop_now.clicked.connect(self._on_stop_foreground_app)
-        self.record_btn = _make_btn("Rekam Layar", "secondary")
+        self.record_btn = QPushButton("Rekam Layar")
+        self.record_btn.setProperty("dock", "rec")
+        self.record_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.record_btn.clicked.connect(self._on_record_clicked)
-        nb.addWidget(self.btn_home_now)
-        nb.addWidget(self.btn_stop_now)
-        nb.addWidget(self.record_btn)
-        nb.addStretch(1)
+        nb.addWidget(self.btn_home_now, 1)
+        nb.addWidget(self.btn_stop_now, 1)
+        nb.addWidget(self.record_btn, 1)
         self._dash_ctrl_widgets.extend([self.btn_home_now, self.btn_stop_now, self.record_btn])
         nl.addLayout(nb)
 
+        # Clean Recent Apps Shelf
+        self.recent_apps_wrap = QFrame()
+        self.recent_apps_wrap.setObjectName("NowRecentSep")
+        self.recent_apps_wrap.hide()
+        rwl = QVBoxLayout(self.recent_apps_wrap)
+        rwl.setContentsMargins(0, 8, 0, 0)
+        rwl.setSpacing(5)
+        rk = QLabel("TERAKHIR DIBUKA")
+        rk.setProperty("role", "kicker")
+        rwl.addWidget(rk)
         self.recent_apps_lay = QHBoxLayout()
         self.recent_apps_lay.setSpacing(6)
-        nl.addLayout(self.recent_apps_lay)
+        rwl.addLayout(self.recent_apps_lay)
+        nl.addWidget(self.recent_apps_wrap)
         nl.addStretch(1)
         mid.addWidget(now_card, 1)
 
@@ -1854,6 +1943,12 @@ class RifStbControlWindow(QMainWindow):
         card.setProperty("card", "surface")
         cl = QVBoxLayout(card)
         cl.setContentsMargins(12, 12, 12, 12)
+        cl.setSpacing(10)
+        self.apps_loading = ModernLoadingBannerWidget(
+            "Memuat Daftar Aplikasi & Versi dari STB...",
+            "Mengambil paket aplikasi biasa dan aplikasi sistem lewat ADB...",
+        )
+        cl.addWidget(self.apps_loading)
         sc = QScrollArea()
         sc.setWidgetResizable(True)
         self.apps_list_host = QWidget()
@@ -1876,10 +1971,11 @@ class RifStbControlWindow(QMainWindow):
         serial = self._require_connected()
         if not serial:
             return
-        self._toast("Memuat daftar aplikasi dan versi dari STB...")
+        self.apps_loading.set_loading(True, "Memuat Daftar Aplikasi & Versi dari STB...", f"Menghubungi {serial} — harap tunggu sebentar...")
         threading.Thread(target=lambda: self.bridge.apps_loaded.emit(list_installed_apps(serial)), daemon=True).start()
 
     def _on_installed_apps_loaded(self, apps: list[InstalledApp]) -> None:
+        self.apps_loading.set_loading(False)
         self._installed_apps = apps
         u = sum(1 for a in apps if not a.is_system)
         s = sum(1 for a in apps if a.is_system)
@@ -2203,6 +2299,12 @@ class RifStbControlWindow(QMainWindow):
         self.lock_detail_lbl.setWordWrap(True)
         ll.addWidget(self.lock_detail_lbl)
 
+        self.lock_loading = ModernLoadingBannerWidget(
+            "Membaca Status Kunci & Jadwal STB...",
+            "Mengecek daftar aplikasi terkunci, timer aktif, dan jadwal jam malam...",
+        )
+        ll.addWidget(self.lock_loading)
+
         self.lock_reason_edit = QLineEdit()
         self.lock_reason_edit.setPlaceholderText("Alasan kunci (mis. Sewa belum diperpanjang / Waktunya tidur)")
         ll.addWidget(self.lock_reason_edit)
@@ -2325,9 +2427,11 @@ class RifStbControlWindow(QMainWindow):
         serial = self._require_connected()
         if not serial:
             return
+        self.lock_loading.set_loading(True)
         threading.Thread(target=lambda: self.bridge.lock_state_loaded.emit(get_lock_state(serial)), daemon=True).start()
 
     def _render_lock_state(self, st: LockState) -> None:
+        self.lock_loading.set_loading(False)
         dev = self._active_device()
         if dev and dev.is_locked != st.is_locked:
             dev.is_locked = st.is_locked
@@ -2429,6 +2533,12 @@ class RifStbControlWindow(QMainWindow):
         ft.addWidget(b_up)
         fl.addLayout(ft)
 
+        self.files_loading = ModernLoadingBannerWidget(
+            "Membaca Isi Folder STB...",
+            "Mengambil daftar berkas dari penyimpanan STB...",
+        )
+        fl.addWidget(self.files_loading)
+
         pr = QHBoxLayout()
         b_parent = _make_btn("Naik", "secondary")
         b_parent.clicked.connect(self._on_file_go_up)
@@ -2467,6 +2577,12 @@ class RifStbControlWindow(QMainWindow):
         b_det.clicked.connect(self._load_device_details)
         st.addWidget(b_det)
         sl.addLayout(st)
+
+        self.sys_loading = ModernLoadingBannerWidget(
+            "Mengambil Informasi Sistem & Hardware STB...",
+            "Membaca chipset, kernel, resolusi HDMI, Magisk, dan Tailscale...",
+        )
+        sl.addWidget(self.sys_loading)
 
         grid = QGridLayout()
         grid.setSpacing(10)
@@ -2535,9 +2651,12 @@ class RifStbControlWindow(QMainWindow):
         self.interval_spin.setRange(10, 180)
         self.interval_spin.setSingleStep(5)
         self.interval_spin.valueChanged.connect(self._on_settings_changed)
+        self.hw_accel_chk = QCheckBox("Akselerasi Perangkat Keras (GPU Direct3D 11 — berlaku setelah buka ulang)")
+        self.hw_accel_chk.toggled.connect(self._on_settings_changed)
         f1.addRow(self.auto_ref_chk)
         f1.addRow(self.pause_unfocus_chk)
         f1.addRow("Interval (detik):", self.interval_spin)
+        f1.addRow(self.hw_accel_chk)
         root.addWidget(c1)
 
         # Scrcpy
@@ -2662,6 +2781,7 @@ class RifStbControlWindow(QMainWindow):
             self.auto_ref_chk.setChecked(self.cfg.auto_refresh)
             self.pause_unfocus_chk.setChecked(self.cfg.pause_when_unfocused)
             self.interval_spin.setValue(self.cfg.refresh_interval)
+            self.hw_accel_chk.setChecked(self.cfg.hardware_accel)
             self.preset_combo.setCurrentIndex(self.preset_keys.index(self.cfg.scrcpy_preset) if self.cfg.scrcpy_preset in self.preset_keys else 0)
             self.codec_combo.setCurrentIndex(self.codec_keys.index(self.cfg.scrcpy_codec) if self.cfg.scrcpy_codec in self.codec_keys else 0)
             self.res_combo.setCurrentIndex(self.res_keys.index(self.cfg.scrcpy_max_size) if self.cfg.scrcpy_max_size in self.res_keys else 2)
@@ -2688,6 +2808,7 @@ class RifStbControlWindow(QMainWindow):
         self.cfg.auto_refresh = self.auto_ref_chk.isChecked()
         self.cfg.pause_when_unfocused = self.pause_unfocus_chk.isChecked()
         self.cfg.refresh_interval = int(self.interval_spin.value())
+        self.cfg.hardware_accel = self.hw_accel_chk.isChecked()
         self.cfg.scrcpy_preset = self.preset_keys[self.preset_combo.currentIndex()]
         self.cfg.scrcpy_codec = self.codec_keys[self.codec_combo.currentIndex()]
         self.cfg.scrcpy_max_size = self.res_keys[self.res_combo.currentIndex()]
@@ -2731,6 +2852,8 @@ class RifStbControlWindow(QMainWindow):
         if self._probing:
             return
         self._probing = True
+        if hasattr(self, "dash_loading_bar"):
+            self.dash_loading_bar.show()
         self._set_status_state("checking", "Memeriksa...")
 
         def worker() -> None:
@@ -2743,6 +2866,8 @@ class RifStbControlWindow(QMainWindow):
         self.status = st
         self._fleet_statuses[dev.id] = st
         self._probing = False
+        if hasattr(self, "dash_loading_bar"):
+            self.dash_loading_bar.hide()
         self.hw_sub_lbl.setText(f"Snapshot {st.checked_at}")
         self.hero_title.setText(dev.name)
 
@@ -2772,33 +2897,37 @@ class RifStbControlWindow(QMainWindow):
 
             if st.foreground_is_video:
                 self.live_bars.set_mode("video")
+                self.now_showcase.setProperty("card", "nowShowcaseVideo")
                 self.now_icon_badge.set_tone("amber")
                 self.now_mode_badge.setText("Video Hardware")
                 self.now_mode_badge.setProperty("badge", "checking")
                 if st.is_amlogic:
                     self.now_hint_lbl.setText("Video fullscreen Amlogic (/dev/amvideo) tampil hitam di Scrcpy/Screenshot. Klik 'Ke Home TV' untuk menampilkan menu.")
-                    self.now_hint_lbl.show()
+                    self.now_hint_box.show()
                 else:
-                    self.now_hint_lbl.hide()
+                    self.now_hint_box.hide()
             else:
                 self.live_bars.set_mode("ui")
+                self.now_showcase.setProperty("card", "nowShowcaseUi")
                 self.now_icon_badge.set_tone("emerald")
                 self.now_mode_badge.setText("UI Aktif")
                 self.now_mode_badge.setProperty("badge", "online")
-                self.now_hint_lbl.hide()
+                self.now_hint_box.hide()
+            _repolish(self.now_showcase)
             _repolish(self.now_mode_badge)
 
             _clear_layout(self.recent_apps_lay)
             if st.recent_apps:
-                lr = QLabel("Terakhir:")
-                lr.setProperty("role", "muted")
-                self.recent_apps_lay.addWidget(lr)
                 for pkg in st.recent_apps:
                     fname, _ = friendly_app_info(pkg)
                     chip = _make_btn(fname, "secondary")
+                    chip.setStyleSheet("padding: 4px 10px; font-size: 11px;")
                     chip.clicked.connect(lambda _=False, p=pkg: self._run_bg(lambda: launch_app(st.serial, p)))
                     self.recent_apps_lay.addWidget(chip)
                 self.recent_apps_lay.addStretch(1)
+                self.recent_apps_wrap.show()
+            else:
+                self.recent_apps_wrap.hide()
 
             if st.cpu_temp_c is not None:
                 if st.cpu_temp_c >= 78:
@@ -2830,7 +2959,12 @@ class RifStbControlWindow(QMainWindow):
                 f"{st.error or 'STB tidak merespons.'} Semua tombol kontrol di Dashboard dinonaktifkan sementara."
             )
             self.live_bars.set_mode("offline")
+            self.now_showcase.setProperty("card", "nowShowcaseOffline")
+            _repolish(self.now_showcase)
             self.now_icon_badge.set_tone("sky")
+            self.now_mode_badge.setText("Offline")
+            self.now_mode_badge.setProperty("badge", "offline")
+            _repolish(self.now_mode_badge)
             self.hero_subtitle.setText(dev.endpoint_summary())
             self.chip_ip.setText(dev.preferred_ip() or "—")
             self.chip_route.setText("Offline")
@@ -2840,7 +2974,8 @@ class RifStbControlWindow(QMainWindow):
             self.side_meta_lbl.setText("Tidak tersambung")
             self.now_app_lbl.setText("STB Tidak Tersambung")
             self.now_pkg_lbl.setText(st.error or "Pastikan STB menyala dan koneksi aktif.")
-            self.now_hint_lbl.hide()
+            self.now_hint_box.hide()
+            self.recent_apps_wrap.hide()
             _clear_layout(self.recent_apps_lay)
             self.gauge_temp.set_value(0.0, "—", "Offline")
             self.gauge_ram.set_value(0.0, "—", "Offline")
@@ -3041,7 +3176,7 @@ class RifStbControlWindow(QMainWindow):
 
     def _set_record_running(self, running: bool) -> None:
         self.record_btn.setText("Stop Rekam" if running else "Rekam Layar")
-        self.record_btn.setProperty("btn", "danger" if running else "secondary")
+        self.record_btn.setProperty("dock", "recActive" if running else "rec")
         _repolish(self.record_btn)
 
     def _on_terminal_clicked(self) -> None:
@@ -3179,9 +3314,11 @@ class RifStbControlWindow(QMainWindow):
             return
         self._current_remote_dir = directory
         self.path_lbl.setText(directory)
+        self.files_loading.set_loading(True, f"Membaca {directory}...", "Mengambil daftar file dari penyimpanan STB...")
         threading.Thread(target=lambda: self.bridge.dir_loaded.emit(serial, list_remote_dir(serial, directory)), daemon=True).start()
 
     def _render_remote_dir(self, serial: str, items: list[RemoteFileEntry]) -> None:
+        self.files_loading.set_loading(False)
         _clear_layout(self.files_lay)
         if not items:
             lbl = QLabel("Folder kosong atau tidak dapat diakses.")
@@ -3221,10 +3358,11 @@ class RifStbControlWindow(QMainWindow):
         serial = self._require_connected()
         if not serial:
             return
-        self._toast("Memuat detail sistem STB...")
+        self.sys_loading.set_loading(True)
         threading.Thread(target=lambda: self.bridge.details_loaded.emit(get_device_details(serial)), daemon=True).start()
 
     def _render_device_details(self, d: StbDeviceDetails) -> None:
+        self.sys_loading.set_loading(False)
         self._sys_vals["model"].setText(d.model)
         self._sys_vals["board"].setText(d.board)
         self._sys_vals["android"].setText(f"{d.android_ver} ({d.sdk})")
@@ -3260,6 +3398,9 @@ class RifStbControlWindow(QMainWindow):
 
 def main() -> int:
     smoke = "--smoke-test" in sys.argv
+    if not smoke:
+        QGuiApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
+        QApplication.setAttribute(Qt.ApplicationAttribute.AA_ShareOpenGLContexts, True)
     app = QApplication(sys.argv)
     app.setApplicationName(__app_name__)
     app.setOrganizationName("Ruang Rifai")

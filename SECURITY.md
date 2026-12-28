@@ -21,7 +21,7 @@ Semua file `.exe` dan `.zip` di halaman [GitHub Releases](https://github.com/moh
 Cek kecocokan file di PowerShell sebelum menjalankan installer:
 
 ```powershell
-Get-FileHash RIF-STB-Control-v6.6.0-Windows-Setup.exe -Algorithm SHA256
+Get-FileHash RIF-STB-Control-v6.7.0-Windows-Setup.exe -Algorithm SHA256
 ```
 
 ## Melaporkan Celah Keamanan

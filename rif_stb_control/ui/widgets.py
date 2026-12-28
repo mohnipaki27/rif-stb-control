@@ -40,6 +40,9 @@ class HeroWaveCanvas(Gtk.DrawingArea):
     def _tick(self) -> bool:
         if not self.get_mapped():
             return True
+        root = self.get_root()
+        if root is not None and hasattr(root, "is_active") and not root.is_active():
+            return True
         speed = 0.045 if self._state == "online" else (0.075 if self._state == "checking" else 0.012)
         self._phase = (self._phase + speed) % (math.tau * 4)
         self.queue_draw()
@@ -134,6 +137,9 @@ class LiveActivityBars(Gtk.DrawingArea):
 
     def _tick(self) -> bool:
         if not self.get_mapped():
+            return True
+        root = self.get_root()
+        if root is not None and hasattr(root, "is_active") and not root.is_active():
             return True
         if self._mode != "offline":
             self._phase += 0.24 if self._mode == "video" else 0.10
@@ -304,3 +310,156 @@ class StudioGauge(Gtk.DrawingArea):
         cr.set_source_rgba(0.60, 0.67, 0.78, 1.0)
         cr.move_to(cx - s_ext.width / 2.0 - s_ext.x_bearing, cy + 23.0)
         cr.show_text(sub)
+
+
+class ModernLoadingSpinner(Gtk.DrawingArea):
+    """60 FPS glowing orbital gradient ring spinner (sky -> emerald)."""
+
+    def __init__(self, size: int = 24) -> None:
+        super().__init__()
+        self._angle = 0.0
+        self._anim_id: Optional[int] = None
+        self.set_content_width(size)
+        self.set_content_height(size)
+        self.set_valign(Gtk.Align.CENTER)
+        self.set_draw_func(self._on_draw)
+        self.connect("map", self._start)
+        self.connect("unmap", self._stop)
+
+    def _start(self, *_) -> None:
+        if self._anim_id is None:
+            self._anim_id = GLib.timeout_add(16, self._tick)
+
+    def _stop(self, *_) -> None:
+        if self._anim_id is not None:
+            GLib.source_remove(self._anim_id)
+            self._anim_id = None
+
+    def _tick(self) -> bool:
+        if not self.get_mapped() or not self.get_visible():
+            return True
+        self._angle = (self._angle + 0.13) % math.tau
+        self.queue_draw()
+        return True
+
+    def _on_draw(self, _area: Gtk.DrawingArea, cr: cairo.Context, w: int, h: int) -> None:
+        cx, cy = w / 2.0, h / 2.0
+        r = min(w, h) / 2.0 - 3.0
+        if r < 3:
+            return
+        cr.set_line_cap(cairo.LINE_CAP_ROUND)
+        # Track ring
+        cr.set_line_width(2.4)
+        cr.set_source_rgba(0.58, 0.64, 0.74, 0.18)
+        cr.arc(cx, cy, r, 0, math.tau)
+        cr.stroke()
+        # Outer bloom arc
+        start = self._angle
+        end = start + math.pi * 1.18
+        grad = cairo.LinearGradient(cx - r, cy - r, cx + r, cy + r)
+        grad.add_color_stop_rgba(0.0, 0.22, 0.74, 0.97, 1.0)
+        grad.add_color_stop_rgba(1.0, 0.06, 0.78, 0.56, 1.0)
+        cr.set_line_width(5.0)
+        cr.set_source_rgba(0.22, 0.74, 0.97, 0.24)
+        cr.arc(cx, cy, r, start, end)
+        cr.stroke()
+        cr.set_line_width(2.6)
+        cr.set_source(grad)
+        cr.arc(cx, cy, r, start, end)
+        cr.stroke()
+        # Bright comet tip
+        tx = cx + r * math.cos(end)
+        ty = cy + r * math.sin(end)
+        cr.set_source_rgba(0.95, 0.99, 1.0, 0.96)
+        cr.arc(tx, ty, 2.0, 0, math.tau)
+        cr.fill()
+
+
+class ModernLoadingBar(Gtk.DrawingArea):
+    """Sleek 4px animated gradient sweep shimmer bar."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._pos = -0.35
+        self._anim_id: Optional[int] = None
+        self.set_content_height(4)
+        self.set_hexpand(True)
+        self.set_draw_func(self._on_draw)
+        self.connect("map", self._start)
+        self.connect("unmap", self._stop)
+
+    def _start(self, *_) -> None:
+        if self._anim_id is None:
+            self._anim_id = GLib.timeout_add(16, self._tick)
+
+    def _stop(self, *_) -> None:
+        if self._anim_id is not None:
+            GLib.source_remove(self._anim_id)
+            self._anim_id = None
+
+    def _tick(self) -> bool:
+        if not self.get_mapped() or not self.get_visible():
+            return True
+        self._pos += 0.022
+        if self._pos > 1.35:
+            self._pos = -0.35
+        self.queue_draw()
+        return True
+
+    def _on_draw(self, _area: Gtk.DrawingArea, cr: cairo.Context, w: int, h: int) -> None:
+        if w <= 0 or h <= 0:
+            return
+        r = h / 2.0
+        # Rounded clip
+        cr.new_sub_path()
+        cr.arc(w - r, r, r, -math.pi / 2, math.pi / 2)
+        cr.arc(r, r, r, math.pi / 2, 3 * math.pi / 2)
+        cr.close_path()
+        cr.clip()
+
+        cr.set_source_rgba(0.58, 0.64, 0.74, 0.14)
+        cr.paint()
+
+        band_w = w * 0.38
+        cx = self._pos * w
+        grad = cairo.LinearGradient(cx - band_w / 2.0, 0, cx + band_w / 2.0, 0)
+        grad.add_color_stop_rgba(0.0, 0.22, 0.74, 0.97, 0.0)
+        grad.add_color_stop_rgba(0.35, 0.22, 0.74, 0.97, 0.85)
+        grad.add_color_stop_rgba(0.65, 0.06, 0.82, 0.60, 0.95)
+        grad.add_color_stop_rgba(1.0, 0.06, 0.82, 0.60, 0.0)
+        cr.set_source(grad)
+        cr.paint()
+
+
+class ModernLoadingBanner(Gtk.Box):
+    """Reusable modern animated loading card with orbital spinner + shimmer strip."""
+
+    def __init__(self, title: str = "Memuat data...", subtitle: str = "Menghubungi STB...") -> None:
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        self.add_css_class("loading-banner")
+        self.set_visible(False)
+
+        top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        self._spinner = ModernLoadingSpinner(size=24)
+        top.append(self._spinner)
+
+        col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        col.set_hexpand(True)
+        self._title_lbl = Gtk.Label(label=title, xalign=0)
+        self._title_lbl.add_css_class("loading-title")
+        self._sub_lbl = Gtk.Label(label=subtitle, xalign=0, wrap=True)
+        self._sub_lbl.add_css_class("loading-sub")
+        col.append(self._title_lbl)
+        col.append(self._sub_lbl)
+        top.append(col)
+        self.append(top)
+
+        self._bar = ModernLoadingBar()
+        self.append(self._bar)
+
+    def set_loading(self, active: bool, title: Optional[str] = None, subtitle: Optional[str] = None) -> None:
+        if title is not None:
+            self._title_lbl.set_label(title)
+        if subtitle is not None:
+            self._sub_lbl.set_label(subtitle)
+        self.set_visible(active)

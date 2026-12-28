@@ -242,6 +242,181 @@ headerbar {
     color: #cbd5e1;
 }
 
+/* Modern Animated Loading Banner */
+.loading-banner {
+    background: linear-gradient(135deg, rgba(14, 165, 233, 0.13) 0%, rgba(16, 185, 129, 0.08) 100%);
+    border: 1px solid rgba(56, 189, 248, 0.34);
+    border-radius: 14px;
+    padding: 12px 15px;
+}
+
+.loading-title {
+    font-size: 13px;
+    font-weight: 700;
+    color: #e0f2fe;
+}
+
+.loading-sub {
+    font-size: 11.5px;
+    color: #94a3b8;
+}
+
+/* Modern Colored STB Switcher Dropdown Items */
+.sw-dot-online {
+    color: #10b981;
+    font-size: 11px;
+    text-shadow: 0 0 8px rgba(16, 185, 129, 0.75);
+}
+
+.sw-dot-offline {
+    color: #f43f5e;
+    font-size: 11px;
+    text-shadow: 0 0 8px rgba(244, 63, 94, 0.65);
+}
+
+.sw-dot-unknown {
+    color: #64748b;
+    font-size: 11px;
+}
+
+.sw-name {
+    font-size: 12.5px;
+    font-weight: 700;
+    color: #f8fafc;
+}
+
+.sw-ip {
+    font-family: monospace;
+    font-size: 10.5px;
+    color: #7c8ca3;
+}
+
+.sw-pill-online {
+    background-color: rgba(16, 185, 129, 0.18);
+    border: 1px solid rgba(16, 185, 129, 0.45);
+    color: #34d399;
+    border-radius: 999px;
+    padding: 1px 7px;
+    font-size: 9.5px;
+    font-weight: 700;
+}
+
+.sw-pill-offline {
+    background-color: rgba(244, 63, 94, 0.16);
+    border: 1px solid rgba(244, 63, 94, 0.42);
+    color: #fb7185;
+    border-radius: 999px;
+    padding: 1px 7px;
+    font-size: 9.5px;
+    font-weight: 700;
+}
+
+.sw-pill-unknown {
+    background-color: rgba(100, 116, 139, 0.18);
+    border: 1px solid rgba(148, 163, 184, 0.28);
+    color: #94a3b8;
+    border-radius: 999px;
+    padding: 1px 7px;
+    font-size: 9.5px;
+    font-weight: 600;
+}
+
+/* Redesigned "Aktif di Layar TV" Showcase Card & 3-Column Action Dock */
+.now-showcase {
+    background: linear-gradient(145deg, rgba(15, 23, 42, 0.85) 0%, rgba(11, 16, 26, 0.72) 100%);
+    border: 1px solid rgba(148, 163, 184, 0.15);
+    border-left: 3px solid #38bdf8;
+    border-radius: 13px;
+    padding: 12px 14px;
+}
+
+.now-showcase-ui {
+    border-left-color: #10b981;
+    background: linear-gradient(145deg, rgba(16, 185, 129, 0.08) 0%, rgba(11, 16, 26, 0.78) 60%);
+}
+
+.now-showcase-video {
+    border-left-color: #f59e0b;
+    background: linear-gradient(145deg, rgba(245, 158, 11, 0.09) 0%, rgba(11, 16, 26, 0.78) 60%);
+}
+
+.now-showcase-offline {
+    border-left-color: #f43f5e;
+    background: linear-gradient(145deg, rgba(244, 63, 94, 0.08) 0%, rgba(11, 16, 26, 0.78) 60%);
+}
+
+.now-pkg-chip {
+    font-family: monospace;
+    font-size: 11px;
+    color: #93c5fd;
+    background-color: rgba(15, 23, 42, 0.85);
+    border: 1px solid rgba(56, 189, 248, 0.22);
+    border-radius: 7px;
+    padding: 2px 8px;
+}
+
+.now-video-notice {
+    background-color: rgba(245, 158, 11, 0.10);
+    border: 1px solid rgba(245, 158, 11, 0.28);
+    border-radius: 10px;
+    padding: 7px 10px;
+    color: #fcd34d;
+    font-size: 11.5px;
+}
+
+.now-dock-btn {
+    border-radius: 11px;
+    padding: 9px 12px;
+    font-weight: 700;
+    font-size: 12px;
+    transition: all 150ms ease;
+}
+
+.now-dock-home {
+    background: linear-gradient(180deg, rgba(56, 189, 248, 0.16) 0%, rgba(37, 99, 235, 0.10) 100%);
+    border: 1px solid rgba(56, 189, 248, 0.34);
+    color: #e0f2fe;
+}
+
+.now-dock-home:hover {
+    background: linear-gradient(180deg, rgba(56, 189, 248, 0.26) 0%, rgba(37, 99, 235, 0.18) 100%);
+    border-color: rgba(125, 211, 252, 0.55);
+}
+
+.now-dock-stop {
+    background: linear-gradient(180deg, rgba(244, 63, 94, 0.18) 0%, rgba(190, 18, 60, 0.10) 100%);
+    border: 1px solid rgba(244, 63, 94, 0.38);
+    color: #fecdd3;
+}
+
+.now-dock-stop:hover {
+    background: linear-gradient(180deg, rgba(244, 63, 94, 0.28) 0%, rgba(190, 18, 60, 0.20) 100%);
+    border-color: rgba(251, 113, 133, 0.60);
+}
+
+.now-dock-rec {
+    background: linear-gradient(180deg, rgba(20, 184, 166, 0.15) 0%, rgba(15, 23, 42, 0.65) 100%);
+    border: 1px solid rgba(45, 212, 191, 0.32);
+    color: #ccfbf1;
+}
+
+.now-dock-rec:hover {
+    background: linear-gradient(180deg, rgba(20, 184, 166, 0.26) 0%, rgba(15, 23, 42, 0.78) 100%);
+    border-color: rgba(94, 234, 212, 0.55);
+}
+
+.now-dock-rec-active {
+    background: linear-gradient(135deg, #e11d48 0%, #be123c 100%);
+    border: 1px solid rgba(251, 113, 133, 0.55);
+    color: #ffffff;
+}
+
+.now-recent-sep {
+    border-top: 1px solid rgba(148, 163, 184, 0.12);
+    padding-top: 8px;
+    margin-top: 2px;
+}
+
 button:disabled {
     opacity: 0.40;
 }

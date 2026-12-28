@@ -7,7 +7,7 @@ $ErrorActionPreference = "Stop"
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 Set-Location $RepoRoot
 
-$Version = "6.6.0"
+$Version = "6.7.0"
 $BuildTools = Join-Path $RepoRoot "build_tools"
 $ScrcpyDir = Join-Path $BuildTools "scrcpy"
 $ReleaseOut = Join-Path $RepoRoot "release_out"
@@ -49,6 +49,12 @@ if (-not (Test-Path (Join-Path $ScrcpyDir "scrcpy.exe"))) { throw "scrcpy.exe mi
 if (-not (Test-Path (Join-Path $ScrcpyDir "adb.exe"))) { throw "adb.exe missing after extract!" }
 Write-Host "Bundled scrcpy.exe + adb.exe ready!" -ForegroundColor Green
 
+Write-Host "Downloading official Tailscale Windows installer (~1.1 MB)..." -ForegroundColor Gray
+$tsInstaller = Join-Path $BuildTools "tailscale-setup-latest.exe"
+Invoke-WebRequest -Uri "https://pkgs.tailscale.com/stable/tailscale-setup-latest.exe" -OutFile $tsInstaller -UseBasicParsing
+if (-not (Test-Path $tsInstaller)) { throw "Failed to download official tailscale-setup-latest.exe!" }
+Write-Host "Bundled official tailscale-setup-latest.exe ready!" -ForegroundColor Green
+
 Write-Host "=== [4/6] Building RIF-STB-Control.exe with PyInstaller ===" -ForegroundColor Cyan
 if (Test-Path "dist") { Remove-Item -Recurse -Force "dist" }
 if (Test-Path "build") { Remove-Item -Recurse -Force "build" }
@@ -66,10 +72,11 @@ python -m PyInstaller `
     --exclude-module "rif_stb_control.ui" `
     main_windows.py
 
-# Place bundled scrcpy + adb right next to RIF-STB-Control.exe under tools\scrcpy
+# Place bundled scrcpy + adb + official Tailscale installer right next to RIF-STB-Control.exe under tools\
 $bundleTools = Join-Path $RepoRoot "dist\RIF-STB-Control\tools\scrcpy"
 New-Item -ItemType Directory -Force -Path $bundleTools | Out-Null
 Copy-Item -Path (Join-Path $ScrcpyDir "*") -Destination $bundleTools -Recurse -Force
+Copy-Item -Path $tsInstaller -Destination (Join-Path $RepoRoot "dist\RIF-STB-Control\tools\tailscale-setup-latest.exe") -Force
 # Also copy assets beside exe for direct icon references in Inno Setup
 $bundleAssets = Join-Path $RepoRoot "dist\RIF-STB-Control\assets"
 New-Item -ItemType Directory -Force -Path $bundleAssets | Out-Null
