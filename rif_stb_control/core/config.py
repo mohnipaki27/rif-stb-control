@@ -116,14 +116,15 @@ class AppConfig:
     refresh_policy_v71: bool = True
 
     # Adaptive Scrcpy settings (audio auto-gated on SDK >= 30)
-    scrcpy_preset: str = "fast"  # fast | ultra | balanced | hd | custom
-    scrcpy_codec: str = "auto"  # auto | vp8 | h264_sw | h264 | h265
-    scrcpy_max_size: str = "640"  # 480 | 540 | 640 | 720 | 1080 | 0
-    scrcpy_bitrate: str = "1500K"  # 1M | 1500K | 2M | 4M | 8M | 12M
-    scrcpy_max_fps: str = "24"  # 15 | 20 | 24 | 30 | 60
+    scrcpy_preset: str = "fast"  # fast (smart adaptive) | relay | ultra | balanced | hd | custom
+    scrcpy_codec: str = "auto"  # auto | h264_amlogic | vp8 | h264_sw | h264 | h265
+    scrcpy_max_size: str = "512"  # 480 | 512 | 640 | 768 | 1080 | 0
+    scrcpy_bitrate: str = "550K"  # 400K | 550K | 1M | 1500K | 2M | 4M | 8M
+    scrcpy_max_fps: str = "12"  # 10 | 12 | 15 | 20 | 24 | 30 | 60
     scrcpy_audio: bool = False
     scrcpy_fullscreen: bool = False
     scrcpy_stay_awake: bool = True
+    scrcpy_auto_reconnect: bool = True
 
     # UI Performance
     hardware_accel: bool = True  # GPU hardware rendering (GTK4 NGL / Qt6 Direct3D11)

@@ -3,6 +3,7 @@ from __future__ import annotations
 import subprocess
 import sys
 import threading
+import time
 import webbrowser
 from datetime import datetime
 from pathlib import Path
@@ -49,6 +50,7 @@ from ..core.adb_engine import (
     clear_app_cache,
     clear_ram_cache,
     delete_remote_file,
+    diagnose_scrcpy_exit,
     force_stop_app,
     friendly_app_info,
     get_device_details,
@@ -67,6 +69,8 @@ from ..core.adb_engine import (
     pull_file,
     push_file,
     reboot_stb,
+    reconnect_adb_serial,
+    resolve_scrcpy_plan,
     resolve_scrcpy_profile,
     restart_tailscale_on_stb,
     send_keyevent,
@@ -4188,40 +4192,42 @@ class RifStbControlWindow(QMainWindow):
         f2 = QFormLayout(c2)
         f2.setContentsMargins(16, 14, 16, 14)
         f2.setSpacing(10)
-        k2 = QLabel("REMOTE LAYAR SCRCPY (TUNED LOW-LATENCY & ADAPTIF)")
+        k2 = QLabel("REMOTE LAYAR SCRCPY (PINTAR ADAPTIF & ANTI-FORCE CLOSE)")
         k2.setProperty("role", "kicker")
         f2.addRow(k2)
-        self.preset_keys = ["fast", "ultra", "balanced", "hd", "custom"]
+        self.preset_keys = ["fast", "relay", "ultra", "balanced", "hd", "custom"]
         self.preset_combo = QComboBox()
         self.preset_combo.addItems([
-            "Sat-Set / Ringan (Disarankan — responsif & hemat CPU STB)",
-            "Ultra Cepat (480p / 1 Mbps / 20 FPS — koneksi pelan / relay)",
-            "Seimbang (720p / 2 Mbps / 30 FPS)",
-            "Tajam HD (1080p / 6 Mbps / 30 FPS — khusus LAN cepat)",
+            "Pintar Adaptif (Disarankan — otomatis bedakan Relay/Tethering vs Direct/LAN)",
+            "Khusus Relay / Tethering HP (512p / 500K / 12 FPS + Buffer 90ms)",
+            "Ultra Hemat (480p / 400K / 10 FPS — sinyal lemah)",
+            "Seimbang (768p / 1.2–1.5 Mbps / 20–24 FPS)",
+            "Tajam HD (1080p / 4 Mbps / 30 FPS — khusus LAN/Direct cepat)",
             "Custom (Atur Manual di bawah)",
         ])
         self.preset_combo.currentIndexChanged.connect(self._on_settings_changed)
-        self.codec_keys = ["auto", "vp8", "h264_sw", "h264", "h265"]
+        self.codec_keys = ["auto", "h264_amlogic", "vp8", "h264_sw", "h264", "h265"]
         self.codec_combo = QComboBox()
         self.codec_combo.addItems([
-            "Otomatis (Adaptif chipset)",
-            "VP8 — Google Software (Stabil Amlogic)",
+            "Otomatis Pintar (Adaptif chipset dan jaringan)",
+            "H.264 — Hardware Amlogic (16x16 ringan CPU + auto-fallback VP8)",
+            "VP8 — Google Software (Paling kompatibel Amlogic)",
             "H.264 — Google Software (Alternatif cepat)",
-            "H.264 — Hardware (STB Modern)",
+            "H.264 — Hardware Standar (STB Modern)",
             "H.265 — HEVC (STB Modern)",
         ])
         self.codec_combo.currentIndexChanged.connect(self._on_settings_changed)
-        self.res_keys = ["480", "540", "640", "720", "1080", "0"]
+        self.res_keys = ["480", "512", "640", "768", "1080", "0"]
         self.res_combo = QComboBox()
-        self.res_combo.addItems(["480p (Paling ringan)", "540p", "640p (Ringan)", "720p", "1080p", "Asli (Original)"])
+        self.res_combo.addItems(["480p (Paling ringan)", "512p (16x16 Relay)", "640p (Ringan)", "768p (16x16 HD)", "1080p", "Asli (Original)"])
         self.res_combo.currentIndexChanged.connect(self._on_settings_changed)
-        self.bitrate_keys = ["1M", "1500K", "2M", "4M", "8M", "12M"]
+        self.bitrate_keys = ["400K", "550K", "1M", "1500K", "2M", "4M", "8M"]
         self.bitrate_combo = QComboBox()
-        self.bitrate_combo.addItems(["1 Mbps", "1.5 Mbps", "2 Mbps", "4 Mbps", "8 Mbps", "12 Mbps"])
+        self.bitrate_combo.addItems(["400 Kbps (Ultra hemat)", "550 Kbps (Relay)", "1 Mbps", "1.5 Mbps", "2 Mbps", "4 Mbps", "8 Mbps"])
         self.bitrate_combo.currentIndexChanged.connect(self._on_settings_changed)
-        self.fps_keys = ["15", "20", "24", "30", "60"]
+        self.fps_keys = ["10", "12", "15", "20", "24", "30", "60"]
         self.fps_combo = QComboBox()
-        self.fps_combo.addItems(["15 FPS", "20 FPS", "24 FPS", "30 FPS", "60 FPS"])
+        self.fps_combo.addItems(["10 FPS (Ultra hemat)", "12 FPS (Relay)", "15 FPS", "20 FPS", "24 FPS", "30 FPS", "60 FPS"])
         self.fps_combo.currentIndexChanged.connect(self._on_settings_changed)
         self.audio_chk = QCheckBox("Teruskan Audio TV (otomatis aktif hanya untuk Android 11 ke atas)")
         self.audio_chk.toggled.connect(self._on_settings_changed)
@@ -4229,6 +4235,8 @@ class RifStbControlWindow(QMainWindow):
         self.fs_chk.toggled.connect(self._on_settings_changed)
         self.awake_chk = QCheckBox("Tetap Nyala (Stay Awake) saat Remote")
         self.awake_chk.toggled.connect(self._on_settings_changed)
+        self.auto_reconn_chk = QCheckBox("Auto-Reconnect (hingga 3x) dan Auto-Fallback VP8 jika Scrcpy putus/crash")
+        self.auto_reconn_chk.toggled.connect(self._on_settings_changed)
         self.root_chk = QCheckBox("Terminal STB otomatis masuk Root (Magisk su) jika tersedia")
         self.root_chk.toggled.connect(self._on_settings_changed)
 
@@ -4240,6 +4248,7 @@ class RifStbControlWindow(QMainWindow):
         f2.addRow(self.audio_chk)
         f2.addRow(self.fs_chk)
         f2.addRow(self.awake_chk)
+        f2.addRow(self.auto_reconn_chk)
         f2.addRow(self.root_chk)
         root.addWidget(c2)
 
@@ -4351,12 +4360,13 @@ class RifStbControlWindow(QMainWindow):
             self.hw_accel_chk.setChecked(self.cfg.hardware_accel)
             self.preset_combo.setCurrentIndex(self.preset_keys.index(self.cfg.scrcpy_preset) if self.cfg.scrcpy_preset in self.preset_keys else 0)
             self.codec_combo.setCurrentIndex(self.codec_keys.index(self.cfg.scrcpy_codec) if self.cfg.scrcpy_codec in self.codec_keys else 0)
-            self.res_combo.setCurrentIndex(self.res_keys.index(self.cfg.scrcpy_max_size) if self.cfg.scrcpy_max_size in self.res_keys else 2)
+            self.res_combo.setCurrentIndex(self.res_keys.index(self.cfg.scrcpy_max_size) if self.cfg.scrcpy_max_size in self.res_keys else 1)
             self.bitrate_combo.setCurrentIndex(self.bitrate_keys.index(self.cfg.scrcpy_bitrate) if self.cfg.scrcpy_bitrate in self.bitrate_keys else 1)
-            self.fps_combo.setCurrentIndex(self.fps_keys.index(self.cfg.scrcpy_max_fps) if self.cfg.scrcpy_max_fps in self.fps_keys else 2)
+            self.fps_combo.setCurrentIndex(self.fps_keys.index(self.cfg.scrcpy_max_fps) if self.cfg.scrcpy_max_fps in self.fps_keys else 1)
             self.audio_chk.setChecked(self.cfg.scrcpy_audio)
             self.fs_chk.setChecked(self.cfg.scrcpy_fullscreen)
             self.awake_chk.setChecked(self.cfg.scrcpy_stay_awake)
+            self.auto_reconn_chk.setChecked(self.cfg.scrcpy_auto_reconnect)
             self.root_chk.setChecked(self.cfg.terminal_root)
             self.bill_admin_edit.setText(self.cfg.billing_admin_name)
             self.bill_contact_edit.setText(self.cfg.billing_admin_contact)
@@ -4464,6 +4474,7 @@ class RifStbControlWindow(QMainWindow):
         self.cfg.scrcpy_audio = self.audio_chk.isChecked()
         self.cfg.scrcpy_fullscreen = self.fs_chk.isChecked()
         self.cfg.scrcpy_stay_awake = self.awake_chk.isChecked()
+        self.cfg.scrcpy_auto_reconnect = self.auto_reconn_chk.isChecked()
         self.cfg.terminal_root = self.root_chk.isChecked()
         self.cfg.billing_admin_name = self.bill_admin_edit.text().strip() or "Admin Layanan STB"
         self.cfg.billing_admin_contact = self.bill_contact_edit.text().strip()
@@ -4476,11 +4487,10 @@ class RifStbControlWindow(QMainWindow):
         self._schedule_auto_refresh()
 
     def _update_mode_labels(self) -> None:
-        codec, max_sz, br, fps = resolve_scrcpy_profile(self.cfg, self.status)
-        res = "Asli" if max_sz == "0" else f"{max_sz}p"
+        plan = resolve_scrcpy_plan(self.cfg, self.status)
         freq = f"{self.status.cpu_freq_mhz} MHz ({self.status.cpu_gov})" if self.status.cpu_freq_mhz else "—"
         audio_s = "Audio ON" if (self.cfg.scrcpy_audio and self.status.sdk_int >= 30) else "No Audio"
-        self.cpu_freq_lbl.setText(f"CPU: {freq}  •  Scrcpy: {codec.upper()} {res} {br} {fps}fps ({audio_s})")
+        self.cpu_freq_lbl.setText(f"CPU: {freq}  •  Scrcpy: {plan.summary_short()} ({audio_s})")
 
     def _schedule_auto_refresh(self) -> None:
         self._auto_timer.stop()
@@ -4813,7 +4823,9 @@ class RifStbControlWindow(QMainWindow):
 
     def _on_scrcpy_clicked(self) -> None:
         if self._scrcpy_proc and self._scrcpy_proc.poll() is None:
+            self._scrcpy_user_stopped = True
             self._scrcpy_proc.terminate()
+            self._log("Menghentikan Scrcpy...")
             return
         dev = self._active_device()
         serial = self._active_serial()
@@ -4821,31 +4833,84 @@ class RifStbControlWindow(QMainWindow):
             self._toast("Pilih STB terlebih dahulu.")
             return
         try:
-            cmd = build_scrcpy_command(self.cfg, serial, dev.name, status=self.status)
+            plan = resolve_scrcpy_plan(self.cfg, self.status)
+            _ = build_scrcpy_command(self.cfg, serial, dev.name, status=self.status)
         except Exception as exc:
             self._toast(str(exc))
             return
-        if not self.status.screen_awake:
-            self._toast(f"{dev.name} sedang mode Sleep — membangunkan layar lalu membuka Scrcpy...")
-            threading.Thread(target=lambda: send_keyevent(serial, "KEYCODE_WAKEUP"), daemon=True).start()
+
+        self._scrcpy_user_stopped = False
+        need_wake = not self.status.screen_awake
+        if need_wake:
+            self._toast(f"{dev.name} sedang Sleep — membangunkan layar lalu membuka Scrcpy ({plan.mode_label})...")
+            self._log(f"{dev.name} terdeteksi Sleep — mengirim KEYCODE_WAKEUP sebelum membuka Scrcpy...")
         else:
-            self._toast(f"Membuka Scrcpy untuk {dev.name}...")
+            self._toast(f"Membuka Scrcpy ({plan.mode_label}) untuk {dev.name}...")
+        self._log(f"Scrcpy Pintar ke {dev.name} ({serial}): {plan.summary_short()}")
+
+        st_snapshot = self.status
 
         def run_sc() -> None:
-            try:
-                proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, **subprocess_hidden_kwargs())
-            except Exception as exc:
-                self.bridge.toast.emit(f"Gagal membuka Scrcpy: {exc}")
-                return
-            self._scrcpy_proc = proc
+            if need_wake:
+                send_keyevent(serial, "KEYCODE_WAKEUP")
+                time.sleep(0.7)
+
+            force_vp8 = False
+            reconn_attempt = 0
+            max_reconn = 3
             self.bridge.scrcpy_running.emit(True)
-            _, err = proc.communicate()
-            rc = proc.returncode
-            self._scrcpy_proc = None
-            self.bridge.scrcpy_running.emit(False)
-            if rc not in (0, -15, 143):
-                last = (err or "").strip().splitlines()[-1:] or [f"Exit {rc}"]
-                self.bridge.toast.emit(f"Scrcpy berhenti: {last[0]}")
+            try:
+                while not getattr(self, "_scrcpy_user_stopped", False):
+                    cur_plan = resolve_scrcpy_plan(self.cfg, st_snapshot, force_safe_vp8=force_vp8)
+                    cur_cmd = build_scrcpy_command(
+                        self.cfg, serial, dev.name, status=st_snapshot, force_safe_vp8=force_vp8
+                    )
+                    try:
+                        proc = subprocess.Popen(
+                            cur_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, **subprocess_hidden_kwargs()
+                        )
+                    except Exception as exc:
+                        self.bridge.toast.emit(f"Gagal membuka Scrcpy: {exc}")
+                        break
+                    self._scrcpy_proc = proc
+                    _, err = proc.communicate()
+                    rc = proc.returncode
+                    self._scrcpy_proc = None
+
+                    if getattr(self, "_scrcpy_user_stopped", False):
+                        self.bridge.log.emit("Sesi Scrcpy dihentikan oleh pengguna.")
+                        break
+
+                    kind, reason = diagnose_scrcpy_exit(rc, err or "")
+                    if kind == "user_closed":
+                        self.bridge.log.emit("Sesi Scrcpy ditutup.")
+                        break
+
+                    if kind == "encoder_error" and not force_vp8:
+                        force_vp8 = True
+                        self.bridge.log.emit(f"{reason} — otomatis fallback ke VP8 Aman (512p 12fps)...")
+                        self.bridge.toast.emit("Encoder STB gagal — otomatis pindah ke mode VP8 Aman...")
+                        time.sleep(0.8)
+                        continue
+
+                    if kind == "network_drop" and self.cfg.scrcpy_auto_reconnect and reconn_attempt < max_reconn:
+                        reconn_attempt += 1
+                        if reconn_attempt >= 2 and cur_plan.codec != "vp8":
+                            force_vp8 = True
+                        self.bridge.log.emit(f"{reason} — Auto-Reconnect Scrcpy ({reconn_attempt}/{max_reconn})...")
+                        self.bridge.toast.emit(f"Sinyal/ADB kedip — menyambung ulang Scrcpy ({reconn_attempt}/{max_reconn})...")
+                        time.sleep(1.8)
+                        if getattr(self, "_scrcpy_user_stopped", False):
+                            break
+                        reconnect_adb_serial(serial)
+                        continue
+
+                    self.bridge.log.emit(f"Scrcpy berhenti: {reason}")
+                    self.bridge.toast.emit(f"Scrcpy berhenti: {reason}")
+                    break
+            finally:
+                self._scrcpy_proc = None
+                self.bridge.scrcpy_running.emit(False)
 
         threading.Thread(target=run_sc, daemon=True).start()
 

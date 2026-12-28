@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import subprocess
 import threading
+import time
 import webbrowser
 from datetime import datetime
 from pathlib import Path
@@ -25,6 +26,7 @@ from ..core.adb_engine import (
     clear_app_cache,
     clear_ram_cache,
     delete_remote_file,
+    diagnose_scrcpy_exit,
     force_stop_app,
     friendly_app_info,
     get_device_details,
@@ -42,6 +44,8 @@ from ..core.adb_engine import (
     pull_file,
     push_file,
     reboot_stb,
+    reconnect_adb_serial,
+    resolve_scrcpy_plan,
     resolve_scrcpy_profile,
     restart_tailscale_on_stb,
     send_keyevent,
@@ -4704,18 +4708,19 @@ class RifStbControlWindow(Adw.ApplicationWindow):
 
         # Adaptive Scrcpy Settings
         scrcpy_group = Adw.PreferencesGroup(
-            title="Remote Layar Scrcpy (Tuned Low-Latency)",
-            description="Mode Sat-Set (default) memakai buffer 0ms, keyframe cepat, dan resolusi ringan agar responsif di STB Amlogic maupun lewat Tailscale.",
+            title="Remote Layar Scrcpy (Pintar Adaptif)",
+            description="Otomatis mendeteksi jalur Relay/Tethering vs Direct/LAN dan chipset STB agar mulus, hemat CPU, dan anti force close.",
         )
-        self.preset_keys = ["fast", "ultra", "balanced", "hd", "custom"]
+        self.preset_keys = ["fast", "relay", "ultra", "balanced", "hd", "custom"]
         self.preset_row = Adw.ComboRow(title="Profil Performa Scrcpy")
         self.preset_row.set_model(
             Gtk.StringList.new(
                 [
-                    "Sat-Set / Ringan (Disarankan — responsif dan hemat CPU STB)",
-                    "Ultra Cepat (480p / 1 Mbps / 20 FPS — koneksi pelan atau relay)",
-                    "Seimbang (720p / 2 Mbps / 30 FPS)",
-                    "Tajam HD (1080p / 6 Mbps / 30 FPS — khusus LAN cepat)",
+                    "Pintar Adaptif (Disarankan — otomatis bedakan Relay/Tethering vs Direct/LAN)",
+                    "Khusus Relay / Tethering HP (512p / 500K / 12 FPS + Buffer 90ms)",
+                    "Ultra Hemat (480p / 400K / 10 FPS — sinyal lemah)",
+                    "Seimbang (768p / 1.2–1.5 Mbps / 20–24 FPS)",
+                    "Tajam HD (1080p / 4 Mbps / 30 FPS — khusus LAN/Direct cepat)",
                     "Custom (Atur Manual di bawah)",
                 ]
             )
@@ -4723,15 +4728,16 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         self.preset_row.connect("notify::selected", self._on_settings_changed)
         scrcpy_group.add(self.preset_row)
 
-        self.codec_keys = ["auto", "vp8", "h264_sw", "h264", "h265"]
+        self.codec_keys = ["auto", "h264_amlogic", "vp8", "h264_sw", "h264", "h265"]
         self.codec_row = Adw.ComboRow(title="Video Encoder")
         self.codec_row.set_model(
             Gtk.StringList.new(
                 [
-                    "Otomatis (Disarankan — adaptif chipset)",
-                    "VP8 — Google Software (Stabil Amlogic S905X)",
+                    "Otomatis Pintar (Adaptif chipset dan jaringan)",
+                    "H.264 — Hardware Amlogic (16x16 ringan CPU + auto-fallback VP8)",
+                    "VP8 — Google Software (Paling kompatibel Amlogic S905X)",
                     "H.264 — Google Software (Alternatif cepat non-HW)",
-                    "H.264 — Hardware (STB Modern)",
+                    "H.264 — Hardware Standar (STB Modern)",
                     "H.265 — HEVC (STB Modern)",
                 ]
             )
@@ -4739,21 +4745,21 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         self.codec_row.connect("notify::selected", self._on_settings_changed)
         scrcpy_group.add(self.codec_row)
 
-        self.res_keys = ["480", "540", "640", "720", "1080", "0"]
+        self.res_keys = ["480", "512", "640", "768", "1080", "0"]
         self.res_row = Adw.ComboRow(title="Resolusi Maksimal (Mode Custom)")
-        self.res_row.set_model(Gtk.StringList.new(["480p (Paling ringan)", "540p", "640p (Ringan)", "720p", "1080p", "Asli (Original)"]))
+        self.res_row.set_model(Gtk.StringList.new(["480p (Paling ringan)", "512p (16x16 Relay)", "640p (Ringan)", "768p (16x16 HD)", "1080p", "Asli (Original)"]))
         self.res_row.connect("notify::selected", self._on_settings_changed)
         scrcpy_group.add(self.res_row)
 
-        self.bitrate_keys = ["1M", "1500K", "2M", "4M", "8M", "12M"]
+        self.bitrate_keys = ["400K", "550K", "1M", "1500K", "2M", "4M", "8M"]
         self.bitrate_row = Adw.ComboRow(title="Bitrate Video (Mode Custom)")
-        self.bitrate_row.set_model(Gtk.StringList.new(["1 Mbps", "1.5 Mbps", "2 Mbps", "4 Mbps", "8 Mbps", "12 Mbps"]))
+        self.bitrate_row.set_model(Gtk.StringList.new(["400 Kbps (Ultra hemat)", "550 Kbps (Relay)", "1 Mbps", "1.5 Mbps", "2 Mbps", "4 Mbps", "8 Mbps"]))
         self.bitrate_row.connect("notify::selected", self._on_settings_changed)
         scrcpy_group.add(self.bitrate_row)
 
-        self.fps_keys = ["15", "20", "24", "30", "60"]
+        self.fps_keys = ["10", "12", "15", "20", "24", "30", "60"]
         self.fps_row = Adw.ComboRow(title="Maksimal FPS (Mode Custom)")
-        self.fps_row.set_model(Gtk.StringList.new(["15 FPS", "20 FPS", "24 FPS", "30 FPS", "60 FPS"]))
+        self.fps_row.set_model(Gtk.StringList.new(["10 FPS (Ultra hemat)", "12 FPS (Relay)", "15 FPS", "20 FPS", "24 FPS", "30 FPS", "60 FPS"]))
         self.fps_row.connect("notify::selected", self._on_settings_changed)
         scrcpy_group.add(self.fps_row)
 
@@ -4771,6 +4777,13 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         self.awake_row = Adw.SwitchRow(title="Tetap Nyala (Stay Awake) saat Remote")
         self.awake_row.connect("notify::active", self._on_settings_changed)
         scrcpy_group.add(self.awake_row)
+
+        self.auto_reconn_row = Adw.SwitchRow(
+            title="Auto-Reconnect dan Auto-Fallback saat Putus",
+            subtitle="Otomatis menyambung ulang hingga 3x jika sinyal kedip dan pindah ke VP8 aman jika encoder crash",
+        )
+        self.auto_reconn_row.connect("notify::active", self._on_settings_changed)
+        scrcpy_group.add(self.auto_reconn_row)
         page.add(scrcpy_group)
 
         # Terminal Settings
@@ -4966,12 +4979,13 @@ class RifStbControlWindow(Adw.ApplicationWindow):
             self.hw_accel_row.set_active(self.cfg.hardware_accel)
             self.preset_row.set_selected(self.preset_keys.index(self.cfg.scrcpy_preset) if self.cfg.scrcpy_preset in self.preset_keys else 0)
             self.codec_row.set_selected(self.codec_keys.index(self.cfg.scrcpy_codec) if self.cfg.scrcpy_codec in self.codec_keys else 0)
-            self.res_row.set_selected(self.res_keys.index(self.cfg.scrcpy_max_size) if self.cfg.scrcpy_max_size in self.res_keys else 2)
+            self.res_row.set_selected(self.res_keys.index(self.cfg.scrcpy_max_size) if self.cfg.scrcpy_max_size in self.res_keys else 1)
             self.bitrate_row.set_selected(self.bitrate_keys.index(self.cfg.scrcpy_bitrate) if self.cfg.scrcpy_bitrate in self.bitrate_keys else 1)
-            self.fps_row.set_selected(self.fps_keys.index(self.cfg.scrcpy_max_fps) if self.cfg.scrcpy_max_fps in self.fps_keys else 2)
+            self.fps_row.set_selected(self.fps_keys.index(self.cfg.scrcpy_max_fps) if self.cfg.scrcpy_max_fps in self.fps_keys else 1)
             self.audio_row.set_active(self.cfg.scrcpy_audio)
             self.fs_row.set_active(self.cfg.scrcpy_fullscreen)
             self.awake_row.set_active(self.cfg.scrcpy_stay_awake)
+            self.auto_reconn_row.set_active(self.cfg.scrcpy_auto_reconnect)
             self.term_row.set_selected(self.term_keys.index(self.cfg.terminal_app) if self.cfg.terminal_app in self.term_keys else 0)
             self.root_row.set_active(self.cfg.terminal_root)
             self.bill_admin_row.set_text(self.cfg.billing_admin_name)
@@ -5086,6 +5100,7 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         self.cfg.scrcpy_audio = self.audio_row.get_active()
         self.cfg.scrcpy_fullscreen = self.fs_row.get_active()
         self.cfg.scrcpy_stay_awake = self.awake_row.get_active()
+        self.cfg.scrcpy_auto_reconnect = self.auto_reconn_row.get_active()
         self.cfg.terminal_app = self.term_keys[self.term_row.get_selected()]
         self.cfg.terminal_root = self.root_row.get_active()
         self.cfg.billing_admin_name = self.bill_admin_row.get_text().strip() or "Admin Layanan STB"
@@ -5100,11 +5115,10 @@ class RifStbControlWindow(Adw.ApplicationWindow):
             self._schedule_auto_refresh()
 
     def _update_mode_labels(self) -> None:
-        codec, max_sz, br, fps = resolve_scrcpy_profile(self.cfg, self.status)
-        res = "Asli" if max_sz == "0" else f"{max_sz}p"
+        plan = resolve_scrcpy_plan(self.cfg, self.status)
         freq = f"{self.status.cpu_freq_mhz} MHz ({self.status.cpu_gov})" if self.status.cpu_freq_mhz else "—"
         audio_s = "Audio ON" if (self.cfg.scrcpy_audio and self.status.sdk_int >= 30) else "No Audio"
-        self.cpu_freq_lbl.set_label(f"CPU: {freq}  •  Scrcpy: {codec.upper()} {res} {br} {fps}fps ({audio_s})")
+        self.cpu_freq_lbl.set_label(f"CPU: {freq}  •  Scrcpy: {plan.summary_short()} ({audio_s})")
 
     def _schedule_auto_refresh(self) -> None:
         if self._refresh_source_id is not None:
@@ -5511,6 +5525,7 @@ class RifStbControlWindow(Adw.ApplicationWindow):
     # ------------------------------------------------------------------
     def _on_scrcpy_clicked(self, *_) -> None:
         if self._scrcpy_proc and self._scrcpy_proc.poll() is None:
+            self._scrcpy_user_stopped = True
             self._scrcpy_proc.terminate()
             self._log("Menghentikan Scrcpy...")
             return
@@ -5520,37 +5535,94 @@ class RifStbControlWindow(Adw.ApplicationWindow):
             self._toast("Pilih STB terlebih dahulu.")
             return
         try:
-            cmd = build_scrcpy_command(self.cfg, serial, dev.name, status=self.status)
+            plan = resolve_scrcpy_plan(self.cfg, self.status)
+            _ = build_scrcpy_command(self.cfg, serial, dev.name, status=self.status)
         except Exception as exc:
             self._toast(str(exc))
             return
 
-        if not self.status.screen_awake:
-            self._toast(f"{dev.name} sedang mode Sleep — membangunkan layar lalu membuka Scrcpy...")
+        self._scrcpy_user_stopped = False
+        need_wake = not self.status.screen_awake
+        if need_wake:
+            self._toast(f"{dev.name} sedang Sleep — membangunkan layar lalu membuka Scrcpy ({plan.mode_label})...")
             self._log(f"{dev.name} terdeteksi Sleep — mengirim KEYCODE_WAKEUP sebelum membuka Scrcpy...")
-            threading.Thread(target=lambda: send_keyevent(serial, "KEYCODE_WAKEUP"), daemon=True).start()
         else:
-            self._toast(f"Membuka Scrcpy untuk {dev.name}...")
-        self._log(f"Menjalankan Scrcpy ke {dev.name} ({serial})...")
+            self._toast(f"Membuka Scrcpy ({plan.mode_label}) untuk {dev.name}...")
+        self._log(f"Scrcpy Pintar ke {dev.name} ({serial}): {plan.summary_short()}")
+
+        st_snapshot = self.status
 
         def run_scrcpy() -> None:
-            try:
-                proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-            except Exception as exc:
-                GLib.idle_add(self._toast, f"Gagal membuka Scrcpy: {exc}")
-                return
-            self._scrcpy_proc = proc
+            if need_wake:
+                send_keyevent(serial, "KEYCODE_WAKEUP")
+                time.sleep(0.7)
+
+            force_vp8 = False
+            reconn_attempt = 0
+            max_reconn = 3
             GLib.idle_add(self._set_scrcpy_running, True)
-            _, err = proc.communicate()
-            rc = proc.returncode
-            self._scrcpy_proc = None
-            GLib.idle_add(self._set_scrcpy_running, False)
-            if rc not in (0, -15, 143):
-                last_err = (err or "").strip().splitlines()[-1:] or [f"Exit {rc}"]
-                GLib.idle_add(self._log, f"Scrcpy berhenti: {last_err[0]}")
-                GLib.idle_add(self._toast, f"Scrcpy berhenti: {last_err[0]}")
-            else:
-                GLib.idle_add(self._log, "Sesi Scrcpy ditutup.")
+            try:
+                while not getattr(self, "_scrcpy_user_stopped", False):
+                    cur_plan = resolve_scrcpy_plan(self.cfg, st_snapshot, force_safe_vp8=force_vp8)
+                    cur_cmd = build_scrcpy_command(
+                        self.cfg, serial, dev.name, status=st_snapshot, force_safe_vp8=force_vp8
+                    )
+                    try:
+                        proc = subprocess.Popen(cur_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                    except Exception as exc:
+                        GLib.idle_add(self._toast, f"Gagal membuka Scrcpy: {exc}")
+                        break
+                    self._scrcpy_proc = proc
+                    _, err = proc.communicate()
+                    rc = proc.returncode
+                    self._scrcpy_proc = None
+
+                    if getattr(self, "_scrcpy_user_stopped", False):
+                        GLib.idle_add(self._log, "Sesi Scrcpy dihentikan oleh pengguna.")
+                        break
+
+                    kind, reason = diagnose_scrcpy_exit(rc, err or "")
+                    if kind == "user_closed":
+                        GLib.idle_add(self._log, "Sesi Scrcpy ditutup.")
+                        break
+
+                    if kind == "encoder_error" and not force_vp8:
+                        force_vp8 = True
+                        GLib.idle_add(
+                            self._log,
+                            f"{reason} — otomatis fallback ke VP8 Aman (512p 12fps)...",
+                        )
+                        GLib.idle_add(
+                            self._toast,
+                            "Encoder STB gagal — otomatis pindah ke mode VP8 Aman...",
+                        )
+                        time.sleep(0.8)
+                        continue
+
+                    if kind == "network_drop" and self.cfg.scrcpy_auto_reconnect and reconn_attempt < max_reconn:
+                        reconn_attempt += 1
+                        if reconn_attempt >= 2 and cur_plan.codec != "vp8":
+                            force_vp8 = True
+                        GLib.idle_add(
+                            self._log,
+                            f"{reason} — Auto-Reconnect Scrcpy ({reconn_attempt}/{max_reconn})...",
+                        )
+                        GLib.idle_add(
+                            self._toast,
+                            f"Sinyal/ADB kedip — menyambung ulang Scrcpy ({reconn_attempt}/{max_reconn})...",
+                        )
+                        time.sleep(1.8)
+                        if getattr(self, "_scrcpy_user_stopped", False):
+                            break
+                        reconnect_adb_serial(serial)
+                        continue
+
+                    GLib.idle_add(self._log, f"Scrcpy berhenti: {reason}")
+                    GLib.idle_add(self._toast, f"Scrcpy berhenti: {reason}")
+                    break
+            finally:
+                self._scrcpy_proc = None
+                GLib.idle_add(self._set_scrcpy_running, False)
 
         threading.Thread(target=run_scrcpy, daemon=True).start()
 

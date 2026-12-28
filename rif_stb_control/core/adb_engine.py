@@ -592,36 +592,237 @@ def normalize_scrcpy_bitrate(raw: str) -> str:
     return "1500K"
 
 
+@dataclass
+class ScrcpyPlan:
+    """Resolved network-aware & chipset-aware Scrcpy launch parameters."""
+    codec: str = "vp8"
+    max_size: str = "512"
+    bitrate: str = "550K"
+    max_fps: str = "12"
+    video_buffer_ms: int = 80
+    iframe_interval: int = 5
+    no_clipboard_autosync: bool = True
+    mode_label: str = "Pintar • Relay"
+    is_relay: bool = False
+
+    def summary_short(self) -> str:
+        res = "Asli" if self.max_size == "0" else f"{self.max_size}p"
+        codec_lbl = "HW-H264" if self.codec == "h264_amlogic" else self.codec.upper()
+        buf_s = f" • Buf {self.video_buffer_ms}ms" if self.video_buffer_ms > 0 else ""
+        return f"{codec_lbl} {res} {self.bitrate} {self.max_fps}fps{buf_s} [{self.mode_label}]"
+
+
+def _sanitize_scrcpy_size(max_size: str, codec: str) -> str:
+    """Enforces hardware 16x16 alignment for Amlogic H.264 and <=768 cap for SW VP8 (max 896x896)."""
+    raw = (max_size or "512").strip()
+    if codec == "vp8":
+        if raw == "0":
+            return "768"
+        try:
+            n = int(raw)
+        except ValueError:
+            return "512"
+        if n > 768:
+            return "768"
+        if n < 320:
+            return "480"
+        return str(n)
+
+    if codec == "h264_amlogic":
+        # Snap to 16:9 widths whose height is also an exact multiple of 16 (512x288, 768x432, 1024x576, 1280x720)
+        if raw == "0":
+            return "1280"
+        try:
+            n = int(raw)
+        except ValueError:
+            return "768"
+        for step in (512, 768, 1024, 1280):
+            if n <= step + 80:
+                return str(step)
+        return "1280"
+
+    return raw
+
+
+def resolve_scrcpy_plan(
+    cfg: AppConfig,
+    status: Optional[StbStatus] = None,
+    force_safe_vp8: bool = False,
+) -> ScrcpyPlan:
+    """Intelligently resolves Scrcpy codec, resolution, FPS, bitrate, and jitter buffer based on live network & chipset."""
+    is_old_amlogic = bool(status and status.is_amlogic and (status.sdk_int == 0 or status.sdk_int <= 28))
+    via_low = (status.via_label or "").lower() if status else ""
+    latency = status.latency_ms if (status and status.latency_ms is not None) else None
+    is_relay = bool("relay" in via_low or (latency is not None and latency >= 100.0))
+    is_very_slow = bool(latency is not None and latency >= 220.0)
+
+    if force_safe_vp8:
+        return ScrcpyPlan(
+            codec="vp8",
+            max_size="480" if is_very_slow else "512",
+            bitrate="400K" if is_very_slow else "500K",
+            max_fps="10" if is_very_slow else "12",
+            video_buffer_ms=100 if is_very_slow else 80,
+            iframe_interval=5,
+            no_clipboard_autosync=True,
+            mode_label="Fallback Aman VP8",
+            is_relay=is_relay,
+        )
+
+    codec = (cfg.scrcpy_codec or "auto").strip()
+    if codec == "auto":
+        codec = "vp8" if is_old_amlogic else "h264"
+
+    preset = (getattr(cfg, "scrcpy_preset", "fast") or "fast").strip()
+    buf_ms = 80 if is_relay else 20
+    if is_very_slow:
+        buf_ms = 100
+    iframe = 5 if (is_relay or codec == "vp8") else 2
+    mode_label = "Pintar"
+
+    if preset == "relay":
+        max_size, bitrate, max_fps = "512", "500K", "12"
+        buf_ms, iframe = 90, 5
+        mode_label = "Mode Relay / Tethering"
+    elif preset == "ultra":
+        max_size, bitrate, max_fps = "480", "400K", "10"
+        buf_ms, iframe = 100, 5
+        mode_label = "Ultra Hemat"
+    elif preset == "balanced":
+        max_size, bitrate, max_fps = ("768", "1200K", "20") if codec in ("vp8", "h264_amlogic") else ("720", "1500K", "24")
+        buf_ms = 70 if is_relay else 20
+        iframe = 4 if is_relay else 3
+        mode_label = "Seimbang"
+    elif preset == "hd":
+        if codec == "vp8":
+            # Prevent SW VP8 MediaCodec crash (>896x896) and CPU melt
+            max_size, bitrate, max_fps = "768", "1500K", "24"
+        else:
+            max_size, bitrate, max_fps = "1080", "4M", "30"
+        buf_ms = 60 if is_relay else 0
+        iframe = 3 if is_relay else 2
+        mode_label = "Tajam HD"
+    elif preset == "custom":
+        max_size = cfg.scrcpy_max_size or "512"
+        bitrate = normalize_scrcpy_bitrate(cfg.scrcpy_bitrate or "550K")
+        max_fps = cfg.scrcpy_max_fps or "12"
+        buf_ms = 80 if is_relay else 0
+        iframe = 4 if is_relay else 2
+        mode_label = "Kustom"
+    else:
+        # "fast" (Pintar Adaptif — default): automatically adapts to Relay/Tethering vs Direct/LAN + chipset!
+        if codec == "vp8":
+            if is_very_slow:
+                max_size, bitrate, max_fps, buf_ms, iframe = "480", "400K", "10", 100, 5
+                mode_label = "Pintar • Relay Pelan"
+            elif is_relay:
+                max_size, bitrate, max_fps, buf_ms, iframe = "512", "550K", "12", 80, 5
+                mode_label = "Pintar • Relay"
+            else:
+                max_size, bitrate, max_fps, buf_ms, iframe = "640", "1000K", "20", 30, 3
+                mode_label = "Pintar • Direct/LAN"
+        elif codec == "h264_amlogic":
+            if is_very_slow:
+                max_size, bitrate, max_fps, buf_ms, iframe = "512", "450K", "12", 100, 4
+                mode_label = "HW Amlogic • Relay Pelan"
+            elif is_relay:
+                max_size, bitrate, max_fps, buf_ms, iframe = "512", "700K", "15", 80, 3
+                mode_label = "HW Amlogic • Relay"
+            else:
+                max_size, bitrate, max_fps, buf_ms, iframe = "768", "1500K", "24", 20, 2
+                mode_label = "HW Amlogic • Direct/LAN"
+        else:
+            if is_very_slow:
+                max_size, bitrate, max_fps, buf_ms, iframe = "540", "600K", "15", 100, 4
+                mode_label = "Pintar • Relay Pelan"
+            elif is_relay:
+                max_size, bitrate, max_fps, buf_ms, iframe = "640", "900K", "20", 80, 3
+                mode_label = "Pintar • Relay"
+            else:
+                max_size, bitrate, max_fps, buf_ms, iframe = "720", "2M", "30", 0, 2
+                mode_label = "Pintar • Direct/LAN"
+
+    max_size = _sanitize_scrcpy_size(max_size, codec)
+    return ScrcpyPlan(
+        codec=codec,
+        max_size=max_size,
+        bitrate=normalize_scrcpy_bitrate(bitrate),
+        max_fps=max_fps,
+        video_buffer_ms=buf_ms,
+        iframe_interval=iframe,
+        no_clipboard_autosync=bool(is_relay or is_old_amlogic),
+        mode_label=mode_label,
+        is_relay=is_relay,
+    )
+
+
 def resolve_scrcpy_profile(
     cfg: AppConfig,
     status: Optional[StbStatus] = None,
 ) -> tuple[str, str, str, str]:
-    """Resolves effective (codec, max_size, bitrate, max_fps) tuned for low-latency STB remote."""
-    is_old_amlogic = bool(status and status.is_amlogic and (status.sdk_int == 0 or status.sdk_int <= 28))
+    """Backwards-compatible 4-tuple wrapper around resolve_scrcpy_plan."""
+    p = resolve_scrcpy_plan(cfg, status)
+    return p.codec, p.max_size, p.bitrate, p.max_fps
 
-    preset = getattr(cfg, "scrcpy_preset", "fast") or "fast"
-    if preset == "ultra":
-        max_size, bitrate, max_fps = "480", "1M", "20"
-    elif preset == "balanced":
-        max_size, bitrate, max_fps = "720", "2M", "30"
-    elif preset == "hd":
-        max_size, bitrate, max_fps = "1080", "6M", "30"
-    elif preset == "custom":
-        max_size = cfg.scrcpy_max_size or "640"
-        bitrate = normalize_scrcpy_bitrate(cfg.scrcpy_bitrate or "1500K")
-        max_fps = cfg.scrcpy_max_fps or "24"
-    else:
-        # "fast" (Sat-Set / Ringan — default): ultra-lightweight on SW VP8 Amlogic, crisp 720p on HW encoders
-        if is_old_amlogic:
-            max_size, bitrate, max_fps = "640", "1500K", "24"
-        else:
-            max_size, bitrate, max_fps = "720", "2M", "30"
 
-    codec = cfg.scrcpy_codec or "auto"
-    if codec == "auto":
-        codec = "vp8" if is_old_amlogic else "h264"
+def diagnose_scrcpy_exit(rc: int, stderr_text: str) -> tuple[str, str]:
+    """
+    Classifies a Scrcpy exit into:
+      - ('user_closed', msg)
+      - ('encoder_error', msg) -> eligible for automatic fallback to safe SW VP8
+      - ('network_drop', msg)  -> eligible for automatic reconnect
+      - ('other_error', msg)
+    """
+    low = (stderr_text or "").lower()
+    lines = [ln.strip() for ln in (stderr_text or "").splitlines() if ln.strip()]
+    last_line = lines[-1] if lines else f"Exit {rc}"
 
-    return codec, max_size, normalize_scrcpy_bitrate(bitrate), max_fps
+    enc_markers = (
+        "codecexception",
+        "0x80001001",
+        "mediacodec",
+        "capture/encoding error",
+        "video encoder",
+        "configure failed",
+        "could not open video",
+    )
+    if any(m in low for m in enc_markers):
+        return "encoder_error", f"Encoder video STB gagal ({last_line})"
+
+    net_markers = (
+        "server connection failed",
+        "could not retrieve device information",
+        "device disconnected",
+        "connection reset",
+        "broken pipe",
+        "adb reverse",
+        "adb forward",
+        "socket",
+        "timed out",
+        "end of stream",
+        "unexpectedly",
+        "killed",
+    )
+    if rc not in (0, -15, 143) and any(m in low for m in net_markers):
+        return "network_drop", f"Koneksi jaringan/ADB terputus ({last_line})"
+
+    if rc in (0, -15, 143):
+        return "user_closed", "Sesi Scrcpy ditutup."
+
+    if rc != 0 and not lines:
+        return "network_drop", f"Sesi Scrcpy terputus mendadak (Exit {rc})"
+
+    return "other_error", last_line
+
+
+def reconnect_adb_serial(serial: str) -> bool:
+    """Re-establishes ADB TCP connection before Scrcpy auto-reconnect."""
+    adb = get_adb_bin()
+    if not adb or not serial:
+        return False
+    _run([adb, "connect", serial], timeout=5.0)
+    rc, out, _ = _run([adb, "-s", serial, "get-state"], timeout=4.0)
+    return rc == 0 and "device" in out
 
 
 def build_scrcpy_command(
@@ -630,35 +831,49 @@ def build_scrcpy_command(
     device_name: str,
     status: Optional[StbStatus] = None,
     record_path: Optional[str] = None,
+    force_safe_vp8: bool = False,
 ) -> list[str]:
     scrcpy = get_scrcpy_bin()
     if not scrcpy:
         raise RuntimeError("scrcpy belum terpasang. Jalankan ./install.sh untuk memasang dependensi.")
 
-    codec, max_size, bitrate, max_fps = resolve_scrcpy_profile(cfg, status)
+    plan = resolve_scrcpy_plan(cfg, status, force_safe_vp8=force_safe_vp8)
 
     cmd = [
         scrcpy,
         "-s", serial,
-        "--window-title", f"RIF STB Control — {device_name} ({serial})",
-        "--video-bit-rate", bitrate,
-        "--max-fps", max_fps,
-        "--video-buffer=0",
+        "--window-title", f"RIF STB Control — {device_name} [{plan.mode_label}]",
+        "--video-bit-rate", plan.bitrate,
+        "--max-fps", plan.max_fps,
+        f"--video-buffer={plan.video_buffer_ms}",
         "--no-mipmaps",
-        "--video-codec-options=i-frame-interval=2",
     ]
 
-    if codec == "vp8":
-        cmd += ["--video-codec=vp8", "--video-encoder=OMX.google.vp8.encoder"]
-    elif codec == "h264_sw":
-        cmd += ["--video-codec=h264", "--video-encoder=OMX.google.h264.encoder"]
-    elif codec == "h265":
-        cmd += ["--video-codec=h265"]
-    else:
-        cmd += ["--video-codec=h264"]
+    if plan.no_clipboard_autosync:
+        cmd.append("--no-clipboard-autosync")
 
-    if max_size and max_size != "0":
-        cmd += ["--max-size", max_size]
+    if plan.codec == "vp8":
+        cmd += [
+            "--video-codec=vp8",
+            "--video-encoder=OMX.google.vp8.encoder",
+            f"--video-codec-options=i-frame-interval={plan.iframe_interval}",
+        ]
+    elif plan.codec == "h264_amlogic":
+        # Hardware Amlogic H.264: NEVER pass profile=1 (triggers Error 0x80001001 on B860H Android 9)
+        cmd += ["--video-codec=h264", "--video-encoder=OMX.amlogic.video.encoder.avc"]
+    elif plan.codec == "h264_sw":
+        cmd += [
+            "--video-codec=h264",
+            "--video-encoder=OMX.google.h264.encoder",
+            f"--video-codec-options=i-frame-interval={plan.iframe_interval}",
+        ]
+    elif plan.codec == "h265":
+        cmd += ["--video-codec=h265", f"--video-codec-options=i-frame-interval={plan.iframe_interval}"]
+    else:
+        cmd += ["--video-codec=h264", f"--video-codec-options=i-frame-interval={plan.iframe_interval}"]
+
+    if plan.max_size and plan.max_size != "0":
+        cmd += ["--max-size", plan.max_size]
 
     # Adaptive audio: ONLY enabled if STB runs Android 11+ (SDK >= 30)
     sdk = status.sdk_int if status else 0
@@ -692,33 +907,44 @@ def build_scrcpy_app_command(
     if not scrcpy:
         raise RuntimeError("scrcpy belum terpasang. Jalankan ./install.sh untuk memasang dependensi.")
 
-    codec, max_size, bitrate, max_fps = resolve_scrcpy_profile(cfg, status)
+    plan = resolve_scrcpy_plan(cfg, status)
     mode_tag = "Mandiri" if virtual_display else "TV"
     cmd = [
         scrcpy,
         "-s", serial,
         "--window-title", f"{app_name} ({mode_tag}) — RIF STB Control",
-        "--video-bit-rate", bitrate,
-        "--max-fps", max_fps,
-        "--video-buffer=0",
+        "--video-bit-rate", plan.bitrate,
+        "--max-fps", plan.max_fps,
+        f"--video-buffer={plan.video_buffer_ms}",
         "--no-mipmaps",
-        "--video-codec-options=i-frame-interval=2",
     ]
+    if plan.no_clipboard_autosync:
+        cmd.append("--no-clipboard-autosync")
 
     if virtual_display:
         cmd += ["--new-display=960x540/160", f"--start-app={package}"]
 
-    if codec == "vp8":
-        cmd += ["--video-codec=vp8", "--video-encoder=OMX.google.vp8.encoder"]
-    elif codec == "h264_sw":
-        cmd += ["--video-codec=h264", "--video-encoder=OMX.google.h264.encoder"]
-    elif codec == "h265":
-        cmd += ["--video-codec=h265"]
+    if plan.codec == "vp8":
+        cmd += [
+            "--video-codec=vp8",
+            "--video-encoder=OMX.google.vp8.encoder",
+            f"--video-codec-options=i-frame-interval={plan.iframe_interval}",
+        ]
+    elif plan.codec == "h264_amlogic":
+        cmd += ["--video-codec=h264", "--video-encoder=OMX.amlogic.video.encoder.avc"]
+    elif plan.codec == "h264_sw":
+        cmd += [
+            "--video-codec=h264",
+            "--video-encoder=OMX.google.h264.encoder",
+            f"--video-codec-options=i-frame-interval={plan.iframe_interval}",
+        ]
+    elif plan.codec == "h265":
+        cmd += ["--video-codec=h265", f"--video-codec-options=i-frame-interval={plan.iframe_interval}"]
     else:
-        cmd += ["--video-codec=h264"]
+        cmd += ["--video-codec=h264", f"--video-codec-options=i-frame-interval={plan.iframe_interval}"]
 
-    if not virtual_display and max_size and max_size != "0":
-        cmd += ["--max-size", max_size]
+    if not virtual_display and plan.max_size and plan.max_size != "0":
+        cmd += ["--max-size", plan.max_size]
 
     sdk = status.sdk_int if status else 0
     if not (cfg.scrcpy_audio and sdk >= 30):

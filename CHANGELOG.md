@@ -2,6 +2,15 @@
 
 Catatan perubahan setiap rilis **RIF STB Control** (*Developed by Ruang Rifai*).
 
+## [7.3.0] — Scrcpy Pintar Adaptif (Relay/Tethering vs Direct/LAN) & Anti-Force Close
+- **Mesin Scrcpy Pintar Adaptif (Otomatis Bedakan Jalur & Chipset):**
+  - Mendeteksi otomatis apakah STB tersambung lewat **Tailscale Relay / Tethering HP** (ping ≥100ms / ≥220ms) atau **Direct / LAN Lokal**, lalu menyesuaikan resolusi, FPS, bitrate, keyframe interval, dan jitter buffer secara otomatis (`512p @ 12fps @ 550K + Buffer 80ms` saat Relay; `480p @ 10fps @ 400K + Buffer 100ms` saat Tethering pelan; `640p–768p @ 20–30fps` saat Direct/LAN) — memangkas beban CPU STB & kuota Relay hingga **~75%**.
+  - Menambahkan `--no-clipboard-autosync` pada Android ≤9 / Relay serta pelindung keras resolusi (`<= 768p` untuk SW VP8 agar tidak pernah melanggar batas `896x896` MediaCodec; `16x16` alignment otomatis `512/768/1024/1280` untuk HW H.264 Amlogic).
+- **Pilihan Encoder Baru `H.264 Hardware Amlogic (16x16)` + Auto-Fallback VP8:**
+  - Mendukung `OMX.amlogic.video.encoder.avc` tanpa parameter `profile=1` (bebas error `0x80001001`) dengan **auto-fallback otomatis ke VP8 Aman** bila encoder hardware STB menolak/crash.
+- **Anti-Force Close & Auto-Reconnect Otomatis (Hingga 3×):**
+  - Mendiagnosis penyebab Scrcpy tertutup (*Encoder crash* vs *Koneksi Relay/ADB kedip* vs *Ditutup normal oleh pengguna*). Jika sinyal tethering/Relay kedip, Scrcpy otomatis menjalankan `adb connect` dan menyambung ulang hingga 3× tanpa harus klik manual, serta menunggu 0.7 detik setelah `KEYCODE_WAKEUP` agar layar STB siap sebelum encode dimulai.
+
 ## [7.2.1] — Smart Sleep Power-Saving Probe & Anti-Spam Activity Log
 - **Mode Hemat Ekstra Saat STB Sleep (`-75%` Beban `system_server`):** Ketika STB sedang **Sleep / Standby**, probe otomatis melewati 3 query `dumpsys` (`window policy`, `window windows`, `activity recents`) yang tidak perlu saat layar mati.
 - **Smart Backoff 60 Detik Saat Sleep / Offline:** Interval auto-refresh otomatis melambat 3× (menjadi 60 detik) selama STB tidur atau offline, lalu langsung kembali ke 20 detik begitu layar TV menyala lagi.
