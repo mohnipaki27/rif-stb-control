@@ -2,6 +2,11 @@
 
 Catatan perubahan setiap rilis **RIF STB Control** (*Developed by Ruang Rifai*).
 
+## [7.2.1] — Smart Sleep Power-Saving Probe & Anti-Spam Activity Log
+- **Mode Hemat Ekstra Saat STB Sleep (`-75%` Beban `system_server`):** Ketika STB sedang **Sleep / Standby**, probe otomatis melewati 3 query `dumpsys` (`window policy`, `window windows`, `activity recents`) yang tidak perlu saat layar mati.
+- **Smart Backoff 60 Detik Saat Sleep / Offline:** Interval auto-refresh otomatis melambat 3× (menjadi 60 detik) selama STB tidur atau offline, lalu langsung kembali ke 20 detik begitu layar TV menyala lagi.
+- **Log Aktivitas Bersih (Anti-Spam):** Tidak lagi menumpuk baris kembar tiap 20 detik di Log Aktivitas Dashboard — log hanya ditulis saat status koneksi, mode layar, atau aplikasi aktif berubah (atau saat klik `Refresh STB`).
+
 ## [7.2.0] — Realtime Auto-Update, Redesign Cek Pembaruan & Top Bar Modern + Windows Maximized
 - **Cek Pembaruan Realtime (ETag Zero-Rate-Limit):** Memeriksa rilis baru secara otomatis setiap 90 detik memakai HTTP `If-None-Match` (`304 Not Modified`) serta langsung re-check setiap kali tab **Cek Pembaruan** dibuka — tanpa perlu klik manual.
 - **Top Bar Modern & Pill `Versi Baru Tersedia`:** Menghapus label *"Live 20 dtk • Jeda tak fokus"* yang memenuhi header, mengganti nama tombol *Perbarui* menjadi **`Refresh STB`** agar fungsinya jelas, serta memunculkan tombol pill menyala **`Versi Baru Tersedia (vX.Y.Z)`** langsung di bar atas setiap kali ada versi baru.

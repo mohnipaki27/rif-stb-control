@@ -5118,6 +5118,15 @@ class RifStbControlWindow(Adw.ApplicationWindow):
             return False
         if self.cfg.pause_when_unfocused and not self.is_active():
             return True
+        # Extra power-saving backoff when STB is Asleep/Offline: probe every 3rd tick (~60s)
+        if not self.status.connected or not self.status.screen_awake:
+            ticks = getattr(self, "_sleep_skip_ticks", 0) + 1
+            if ticks < 3:
+                self._sleep_skip_ticks = ticks
+                return True
+            self._sleep_skip_ticks = 0
+        else:
+            self._sleep_skip_ticks = 0
         self.refresh_status(manual=False)
         return True
 
@@ -5287,7 +5296,11 @@ class RifStbControlWindow(Adw.ApplicationWindow):
             self._render_fleet_list()
             self._render_billing_page()
 
-            self._log(f"Tersambung ke {dev.name} ({st.serial}, {st.via_label}, {ping_str}) — Layar: {st.foreground_name}")
+            sig = (dev.id, True, st.screen_state, st.foreground_pkg)
+            if manual or getattr(self, "_last_logged_sig", None) != sig:
+                self._last_logged_sig = sig
+                scr_note = "Mode Sleep / Standby" if is_asleep else (f"Lockscreen ({st.foreground_name})" if is_lockscr else st.foreground_name)
+                self._log(f"Tersambung ke {dev.name} ({st.serial}, {st.via_label}, {ping_str}) — Layar: {scr_note}")
             if manual:
                 self._toast(f"{dev.name} tersambung ({ping_str})")
         else:
@@ -5324,7 +5337,10 @@ class RifStbControlWindow(Adw.ApplicationWindow):
             self._refresh_device_switcher()
             self._render_fleet_list()
             self._render_billing_page()
-            self._log(f"{dev.name} offline: {st.error}")
+            sig_off = (dev.id, False, "OFFLINE", st.error)
+            if manual or getattr(self, "_last_logged_sig", None) != sig_off:
+                self._last_logged_sig = sig_off
+                self._log(f"{dev.name} offline: {st.error}")
             if manual:
                 self._toast(f"{dev.name} tidak tersambung")
 

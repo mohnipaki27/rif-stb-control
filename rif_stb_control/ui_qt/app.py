@@ -4492,6 +4492,15 @@ class RifStbControlWindow(QMainWindow):
             return
         if self.cfg.pause_when_unfocused and not self.isActiveWindow():
             return
+        # Extra power-saving backoff when STB is Asleep/Offline: probe every 3rd tick (~60s)
+        if not self.status.connected or not self.status.screen_awake:
+            ticks = getattr(self, "_sleep_skip_ticks", 0) + 1
+            if ticks < 3:
+                self._sleep_skip_ticks = ticks
+                return
+            self._sleep_skip_ticks = 0
+        else:
+            self._sleep_skip_ticks = 0
         self.refresh_status(manual=False)
 
     def refresh_status(self, manual: bool = False) -> None:
@@ -4635,7 +4644,11 @@ class RifStbControlWindow(QMainWindow):
             self._update_mode_labels()
             self._refresh_device_switcher()
             self._render_fleet_list()
-            self._log(f"Tersambung ke {dev.name} ({st.serial}, {st.via_label}, {ps}) — Layar: {st.foreground_name}")
+            sig = (dev.id, True, st.screen_state, st.foreground_pkg)
+            if manual or getattr(self, "_last_logged_sig", None) != sig:
+                self._last_logged_sig = sig
+                scr_note = "Mode Sleep / Standby" if is_asleep else (f"Lockscreen ({st.foreground_name})" if is_lockscr else st.foreground_name)
+                self._log(f"Tersambung ke {dev.name} ({st.serial}, {st.via_label}, {ps}) — Layar: {scr_note}")
             if manual:
                 self._toast(f"{dev.name} tersambung ({ps})")
         else:
@@ -4668,7 +4681,10 @@ class RifStbControlWindow(QMainWindow):
             self.gauge_disk.set_value(0.0, "—", "Offline")
             self._refresh_device_switcher()
             self._render_fleet_list()
-            self._log(f"{dev.name} offline: {st.error}")
+            sig_off = (dev.id, False, "OFFLINE", st.error)
+            if manual or getattr(self, "_last_logged_sig", None) != sig_off:
+                self._last_logged_sig = sig_off
+                self._log(f"{dev.name} offline: {st.error}")
             if manual:
                 self._toast(f"{dev.name} tidak tersambung")
 

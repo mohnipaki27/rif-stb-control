@@ -454,10 +454,16 @@ def probe_device(device: StbDevice) -> StbStatus:
         "echo MEM=$(awk '/MemTotal|MemAvailable|MemFree|Buffers|^Cached:/{printf \"%s=%s \",$1,$2}' /proc/meminfo 2>/dev/null);"
         "echo DISK=$(df -h /data 2>/dev/null | tail -n 1);"
         "echo UP=$(uptime 2>/dev/null);"
-        "echo PWR=$(dumpsys power 2>/dev/null | grep -E 'mWakefulness=|Display Power:' | head -n 3 | tr '\\n' '|');"
-        "echo KG=$(dumpsys window policy 2>/dev/null | grep -E 'mShowingLockscreen=|mDreamingLockscreen=|isStatusBarKeyguard=' | head -n 3 | tr '\\n' '|');"
-        "echo FOCUS=$(dumpsys window windows 2>/dev/null | grep -E 'mCurrentFocus|mFocusedApp' | head -n 3 | tr '\\n' '|');"
-        "echo RECENTS=$(dumpsys activity recents 2>/dev/null | grep -E 'realActivity=' | head -n 6 | tr '\\n' '|')"
+        "PWR=$(dumpsys power 2>/dev/null | grep -E 'mWakefulness=|Display Power:' | head -n 3 | tr '\\n' '|');"
+        "echo PWR=$PWR;"
+        "case \"$PWR\" in "
+        "  *Asleep*|*asleep*|*state=OFF*) "
+        "    echo KG=; echo FOCUS=; echo RECENTS= ;; "
+        "  *) "
+        "    echo KG=$(dumpsys window policy 2>/dev/null | grep -E 'mShowingLockscreen=|mDreamingLockscreen=|isStatusBarKeyguard=' | head -n 3 | tr '\\n' '|');"
+        "    echo FOCUS=$(dumpsys window windows 2>/dev/null | grep -E 'mCurrentFocus|mFocusedApp' | head -n 3 | tr '\\n' '|');"
+        "    echo RECENTS=$(dumpsys activity recents 2>/dev/null | grep -E 'realActivity=' | head -n 6 | tr '\\n' '|') ;; "
+        "esac"
     )
     rc, out, _ = _run([adb, "-s", serial, "shell", shell_script], timeout=6.0)
     if rc != 0:
