@@ -52,8 +52,8 @@ jobs:
             *Developed by **Ruang Rifai***
 
             ### 🪟 Windows 10 / 11 (64-bit) — Langsung Pakai!
-            - **`RIF-STB-Control-v6.8.0-Windows-Setup.exe`** — Installer modern (sudah **include Python, `adb.exe`, `scrcpy.exe`, dan opsi installer resmi Tailscale Windows** — tinggal klik Next → Install → Finish!).
-            - **`RIF-STB-Control-v6.8.0-Windows-Portable.zip`** — Versi portable tanpa install.
+            - **`RIF-STB-Control-v6.8.1-Windows-Setup.exe`** — Installer modern (sudah **include Python, `adb.exe`, `scrcpy.exe`, dan opsi installer resmi Tailscale Windows** — tinggal klik Next → Install → Finish! Aman langsung timpa versi lama tanpa pop-up `adb.exe` nyangkut).
+            - **`RIF-STB-Control-v6.8.1-Windows-Portable.zip`** — Versi portable tanpa install.
             - **`SHA256SUMS.txt`** — Checksum SHA-256 resmi untuk verifikasi keaslian file.
 
             ### 🐧 Linux (Arch/CachyOS, Ubuntu/Debian/Mint, Fedora, openSUSE)
@@ -67,13 +67,14 @@ jobs:
             - File `.exe` dan `.zip` ini dibangun **100% otomatis dari source code publik** oleh server GitHub Actions (bukan di-compile di komputer pribadi) dan dilengkapi **GitHub Build Provenance Attestation** serta **`SHA256SUMS.txt`**.
             - Jika Windows SmartScreen muncul saat pertama kali menjalankan `.exe` (*karena proyek open-source indie belum memakai sertifikat komersial berbayar*), klik **More info → Run anyway** — atau verifikasi hash-nya dulu di PowerShell:
               ```powershell
-              Get-FileHash RIF-STB-Control-v6.8.0-Windows-Setup.exe -Algorithm SHA256
+              Get-FileHash RIF-STB-Control-v6.8.1-Windows-Setup.exe -Algorithm SHA256
               ```
 
-            ### ✨ Yang Baru di v6.8.0
-            - **🐛 Perbaikan Bug Stuck 55% saat Setup Tailscale 1-Klik (B860H V2 / V2.1):** Memperbaiki error `Permission denied` ketika mengirim `tailscaled` ke `/data/local/tmp/rif_ts` (folder sementara kini selalu dibuat dengan izin user `shell` + timeout diperpanjang untuk Wi-Fi lambat).
-            - **🖼️ Ikon Asli Aplikasi di Daftar Aplikasi Terinstall:** Mengekstrak ikon PNG/WebP asli langsung dari APK di STB (mendukung APK modern AAPT2 yang ter-obfuscate) dan menyimpannya di cache lokal (0 ms saat dibuka lagi), lengkap dengan lencana monogram berwarna sebagai fallback instan.
-            - **📺 Tombol `Buka di TV` + `Scrcpy` Mandiri (Virtual Display):** Setiap aplikasi kini punya tombol **Buka di TV** dan tombol **Scrcpy** (pada STB **Android 10+** otomatis membuka aplikasi di layar virtual mandiri `--new-display --start-app` tanpa mengganggu orang yang sedang menonton IPTV/MeeTube di TV; pada Android 9 otomatis memberi info + opsi 1-klik Buka di TV + Scrcpy).
+            ### ✨ Yang Baru di v6.8.1 (Audit Kode Menyeluruh & Stabilitas)
+            - **🛡️ Fix `pkill -f` Self-Kill & `nohup` Hang:** Setup Tailscale 1-Klik, Timer Hitung Mundur, dan Jadwal Jam Malam kini jauh lebih stabil di semua tipe STB (termasuk STB lambat) tanpa risiko subshell mati sendiri atau menggantung.
+            - **🔄 Update Windows Mulus Tanpa Nyangkut `adb.exe`:** Installer Windows kini otomatis menutup proses latar belakang `adb.exe` sebelum menimpa file — langsung klik Next → Install tanpa pop-up *"File in use"*.
+            - **🔧 Fix Tombol `Pasang Tailscale` di Dalam Aplikasi Windows:** Memperbaiki deteksi path `tools\tailscale-setup-latest.exe` pada paket `.exe` (`PyInstaller --onedir`).
+            - **✨ Perbaikan Keandalan Lainnya:** Bersihkan file temp root sebelum `adb push` (Kunci/Jadwal/APK), escaping karakter khusus di **Ketik Teks** & **Kirim Link YouTube (`&t=`)**, penyimpanan atomik `devices.json` anti-korup, serta guard penuh pada operasi Batch & Scan LAN.
           files: |
             release_out/*.exe
             release_out/*.zip

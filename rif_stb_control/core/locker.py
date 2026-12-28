@@ -135,7 +135,10 @@ def lock_stb(
         local_list = tf.name
 
     try:
-        _run([adb, "-s", serial, "push", local_list, "/data/local/tmp/_rif_lock_pkgs.txt"], timeout=12.0)
+        _run([adb, "-s", serial, "shell", "su -c 'rm -f /data/local/tmp/_rif_lock_pkgs.txt' 2>/dev/null || rm -f /data/local/tmp/_rif_lock_pkgs.txt"], timeout=6.0)
+        rc_p, _, err_p = _run([adb, "-s", serial, "push", local_list, "/data/local/tmp/_rif_lock_pkgs.txt"], timeout=12.0)
+        if rc_p != 0:
+            return False, f"Gagal mengirim daftar paket ke STB: {err_p}"
     finally:
         Path(local_list).unlink(missing_ok=True)
 
@@ -253,6 +256,7 @@ rm -f {LOCK_DIR}/timer.pid {LOCK_DIR}/timer.desc
         local_sh = tf.name
 
     try:
+        _run([adb, "-s", serial, "shell", "su -c 'rm -f /data/local/tmp/_rif_timer.sh' 2>/dev/null || rm -f /data/local/tmp/_rif_timer.sh"], timeout=6.0)
         rc_p, _, err_p = _run([adb, "-s", serial, "push", local_sh, "/data/local/tmp/_rif_timer.sh"], timeout=12.0)
         if rc_p != 0:
             return False, f"Gagal mengirim script timer: {err_p}"
@@ -265,7 +269,7 @@ rm -f {LOCK_DIR}/timer.pid {LOCK_DIR}/timer.desc
         f"OLD=$(cat {LOCK_DIR}/timer.pid 2>/dev/null); [ -n \"$OLD\" ] && kill \"$OLD\" 2>/dev/null || true; "
         f"mv /data/local/tmp/_rif_timer.sh {LOCK_DIR}/timer.sh && chmod 755 {LOCK_DIR}/timer.sh; "
         f"echo {shlex.quote(desc)} > {LOCK_DIR}/timer.desc; "
-        f"nohup sh {LOCK_DIR}/timer.sh >/dev/null 2>&1 & echo $! > {LOCK_DIR}/timer.pid; "
+        f"nohup sh {LOCK_DIR}/timer.sh </dev/null >/dev/null 2>&1 & echo $! > {LOCK_DIR}/timer.pid; "
         f"echo TIMER_OK'"
     )
     rc, out, err = _run([adb, "-s", serial, "shell", run_cmd], timeout=12.0)
@@ -282,7 +286,7 @@ def cancel_countdown_timer(serial: str) -> tuple[bool, str]:
         f"su -c '"
         f"OLD=$(cat {LOCK_DIR}/timer.pid 2>/dev/null); "
         f"[ -n \"$OLD\" ] && kill \"$OLD\" 2>/dev/null || true; "
-        f"pkill -f \"{LOCK_DIR}/timer.sh\" 2>/dev/null || true; "
+        f"pkill -f \"[t]imer\\.sh\" 2>/dev/null || true; "
         f"rm -f {LOCK_DIR}/timer.pid {LOCK_DIR}/timer.desc {LOCK_DIR}/timer.sh; "
         f"echo CANCEL_OK'"
     )
@@ -302,8 +306,9 @@ def set_night_schedule(serial: str, enabled: bool, lock_time: str = "22:00", unl
     if not enabled:
         cmd = (
             f"su -c '"
-            f"pkill -f \"{SCHEDULE_SCRIPT}\" 2>/dev/null || true; "
-            f"rm -f {SCHEDULE_SCRIPT} {LOCK_DIR}/schedule.conf; "
+            f"SPID=$(cat {LOCK_DIR}/schedule.pid 2>/dev/null); [ -n \"$SPID\" ] && kill \"$SPID\" 2>/dev/null || true; "
+            f"pkill -f \"[r]if-schedule\\.sh\" 2>/dev/null || true; "
+            f"rm -f {SCHEDULE_SCRIPT} {LOCK_DIR}/schedule.conf {LOCK_DIR}/schedule.pid; "
             f"echo SCHED_OFF'"
         )
         rc, out, err = _run([adb, "-s", serial, "shell", cmd], timeout=10.0)
@@ -355,8 +360,11 @@ done
         local_sh = tf2.name
 
     try:
-        _run([adb, "-s", serial, "push", local_conf, "/data/local/tmp/_rif_sched.conf"], timeout=10.0)
-        _run([adb, "-s", serial, "push", local_sh, "/data/local/tmp/_rif_sched.sh"], timeout=10.0)
+        _run([adb, "-s", serial, "shell", "su -c 'rm -f /data/local/tmp/_rif_sched.conf /data/local/tmp/_rif_sched.sh' 2>/dev/null || rm -f /data/local/tmp/_rif_sched.conf /data/local/tmp/_rif_sched.sh"], timeout=6.0)
+        rc_c, _, err_c = _run([adb, "-s", serial, "push", local_conf, "/data/local/tmp/_rif_sched.conf"], timeout=10.0)
+        rc_s, _, err_s = _run([adb, "-s", serial, "push", local_sh, "/data/local/tmp/_rif_sched.sh"], timeout=10.0)
+        if rc_c != 0 or rc_s != 0:
+            return False, f"Gagal mengirim jadwal ke STB: {err_c or err_s}"
     finally:
         Path(local_conf).unlink(missing_ok=True)
         Path(local_sh).unlink(missing_ok=True)
@@ -364,11 +372,13 @@ done
     install_cmd = (
         f"su -c '"
         f"mkdir -p {LOCK_DIR} /data/adb/service.d; "
-        f"pkill -f \"{SCHEDULE_SCRIPT}\" 2>/dev/null || true; "
+        f"SPID=$(cat {LOCK_DIR}/schedule.pid 2>/dev/null); [ -n \"$SPID\" ] && kill \"$SPID\" 2>/dev/null || true; "
+        f"pkill -f \"[r]if-schedule\\.sh\" 2>/dev/null || true; "
         f"mv /data/local/tmp/_rif_sched.conf {LOCK_DIR}/schedule.conf && "
         f"mv /data/local/tmp/_rif_sched.sh {SCHEDULE_SCRIPT} && "
         f"chmod 755 {SCHEDULE_SCRIPT} && "
-        f"nohup sh {SCHEDULE_SCRIPT} >/dev/null 2>&1 & echo SCHED_OK'"
+        f"nohup sh {SCHEDULE_SCRIPT} </dev/null >/dev/null 2>&1 & echo $! > {LOCK_DIR}/schedule.pid; "
+        f"echo SCHED_OK'"
     )
     rc, out, err = _run([adb, "-s", serial, "shell", install_cmd], timeout=12.0)
     if rc == 0 and "SCHED_OK" in out:

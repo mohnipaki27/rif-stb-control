@@ -58,15 +58,13 @@ def open_local_path(path: str) -> None:
 
 
 def get_bundled_tailscale_installer() -> Optional[Path]:
-    """Returns path to bundled official Tailscale Windows installer if present."""
+    """Returns path to bundled official Tailscale Windows installer if present (handles PyInstaller onedir)."""
     if not IS_WINDOWS:
         return None
-    for candidate in (
-        app_base_dir() / "tools" / "tailscale-setup-latest.exe",
-        app_base_dir() / "tailscale-setup-latest.exe",
-    ):
-        if candidate.is_file():
-            return candidate
+    for cand in _bundled_tool_candidates(("tools/tailscale-setup-latest.exe", "tailscale-setup-latest.exe")):
+        p = Path(cand)
+        if p.is_file():
+            return p
     return None
 
 
@@ -815,6 +813,8 @@ def list_installed_apps(serial: str) -> list[InstalledApp]:
 
 def launch_app(serial: str, package: str) -> tuple[bool, str]:
     adb = get_adb_bin()
+    if not adb:
+        return False, "ADB tidak ditemukan."
     rc, _, err = _run(
         [adb, "-s", serial, "shell", f"monkey -p {shlex.quote(package)} -c android.intent.category.LEANBACK_LAUNCHER 1 || monkey -p {shlex.quote(package)} -c android.intent.category.LAUNCHER 1"],
         timeout=10.0,
@@ -824,12 +824,16 @@ def launch_app(serial: str, package: str) -> tuple[bool, str]:
 
 def force_stop_app(serial: str, package: str) -> tuple[bool, str]:
     adb = get_adb_bin()
+    if not adb:
+        return False, "ADB tidak ditemukan."
     rc, _, err = _run([adb, "-s", serial, "shell", f"am force-stop {shlex.quote(package)}"], timeout=8.0)
     return (rc == 0, f"{package} dihentikan." if rc == 0 else (err or "Gagal menghentikan aplikasi"))
 
 
 def clear_app_cache(serial: str, package: str) -> tuple[bool, str]:
     adb = get_adb_bin()
+    if not adb:
+        return False, "ADB tidak ditemukan."
     q = shlex.quote(package)
     cmd = f"su -c 'rm -rf /data/data/{q}/cache/* /data/data/{q}/code_cache/* /sdcard/Android/data/{q}/cache/*' 2>/dev/null || rm -rf /sdcard/Android/data/{q}/cache/*"
     rc, _, err = _run([adb, "-s", serial, "shell", cmd], timeout=10.0)
@@ -838,6 +842,8 @@ def clear_app_cache(serial: str, package: str) -> tuple[bool, str]:
 
 def uninstall_app(serial: str, package: str) -> tuple[bool, str]:
     adb = get_adb_bin()
+    if not adb:
+        return False, "ADB tidak ditemukan."
     rc, out, err = _run([adb, "-s", serial, "uninstall", package], timeout=25.0)
     if rc == 0 and "Success" in out:
         return True, f"Aplikasi {package} berhasil dihapus dari STB."
@@ -877,6 +883,7 @@ def install_apk_silent_streaming(
         return False, (err or out or "Install APK gagal (non-root).")
 
     remote_tmp = "/data/local/tmp/_rif_install.apk"
+    _run([adb, "-s", serial, "shell", f"su -c 'rm -f {remote_tmp}' 2>/dev/null || rm -f {remote_tmp}"], timeout=6.0)
     emit(0.05, f"Mengunggah {p.name} ke STB...")
 
     # Stream adb push progress
@@ -930,14 +937,19 @@ def install_apk_silent_streaming(
 # ------------------------------------------------------------------
 def send_keyevent(serial: str, keycode: str) -> tuple[bool, str]:
     adb = get_adb_bin()
+    if not adb:
+        return False, "ADB tidak ditemukan."
     rc, _, err = _run([adb, "-s", serial, "shell", "input", "keyevent", keycode], timeout=5.0)
     return (rc == 0, f"Tombol {keycode} dikirim." if rc == 0 else err)
 
 
 def send_text(serial: str, text: str, press_enter: bool = False) -> tuple[bool, str]:
     adb = get_adb_bin()
-    safe = text.replace(" ", "%s")
-    rc, _, err = _run([adb, "-s", serial, "shell", "input", "text", safe], timeout=6.0)
+    if not adb:
+        return False, "ADB tidak ditemukan."
+    # Properly escape Android shell metacharacters so symbols like &, (), ;, $ never break `input text`
+    escaped = re.sub(r"([\\&;|<>()$`\"'*?~#])", r"\\\1", text).replace(" ", "%s")
+    rc, _, err = _run([adb, "-s", serial, "shell", f"input text {shlex.quote(escaped)}"], timeout=6.0)
     if rc == 0 and press_enter:
         _run([adb, "-s", serial, "shell", "input", "keyevent", "KEYCODE_ENTER"], timeout=5.0)
     return (rc == 0, "Teks dikirim ke TV." if rc == 0 else err)
@@ -945,10 +957,12 @@ def send_text(serial: str, text: str, press_enter: bool = False) -> tuple[bool, 
 
 def open_url_on_tv(serial: str, url: str) -> tuple[bool, str]:
     adb = get_adb_bin()
+    if not adb:
+        return False, "ADB tidak ditemukan."
     if not re.match(r"^https?://", url, re.I):
         url = "https://" + url
     rc, _, err = _run(
-        [adb, "-s", serial, "shell", "am", "start", "-a", "android.intent.action.VIEW", "-d", url],
+        [adb, "-s", serial, "shell", f"am start -a android.intent.action.VIEW -d {shlex.quote(url)}"],
         timeout=8.0,
     )
     return (rc == 0, f"Membuka link di TV: {url}" if rc == 0 else err)
@@ -956,12 +970,16 @@ def open_url_on_tv(serial: str, url: str) -> tuple[bool, str]:
 
 def open_android_settings(serial: str) -> tuple[bool, str]:
     adb = get_adb_bin()
+    if not adb:
+        return False, "ADB tidak ditemukan."
     rc, _, err = _run([adb, "-s", serial, "shell", "am", "start", "-a", "android.settings.SETTINGS"], timeout=8.0)
     return (rc == 0, "Membuka Setelan Android TV." if rc == 0 else err)
 
 
 def take_screenshot(serial: str, device_slug: str = "stb") -> tuple[bool, str, bool]:
     adb = get_adb_bin()
+    if not adb:
+        return False, "ADB tidak ditemukan.", False
     out_dir = Path.home() / "Pictures" / "RIF-STB-Control"
     out_dir.mkdir(parents=True, exist_ok=True)
     safe_slug = re.sub(r"[^a-zA-Z0-9_-]+", "-", device_slug).strip("-") or "stb"
@@ -986,6 +1004,8 @@ def take_screenshot(serial: str, device_slug: str = "stb") -> tuple[bool, str, b
 
 def list_remote_dir(serial: str, directory: str) -> list[RemoteFileEntry]:
     adb = get_adb_bin()
+    if not adb:
+        return []
     q = shlex.quote(directory)
     rc, out, _ = _run(
         [adb, "-s", serial, "shell", f"su -c 'ls -la {q}' 2>/dev/null || ls -la {q}"],
@@ -1016,6 +1036,8 @@ def list_remote_dir(serial: str, directory: str) -> list[RemoteFileEntry]:
 
 def push_file(serial: str, local_path: str, remote_dir: str = "/sdcard/Download") -> tuple[bool, str]:
     adb = get_adb_bin()
+    if not adb:
+        return False, "ADB tidak ditemukan."
     p = Path(local_path)
     dest = f"{remote_dir.rstrip('/')}/{p.name}"
     rc, out, err = _run([adb, "-s", serial, "push", str(p), dest], timeout=120.0)
@@ -1024,6 +1046,8 @@ def push_file(serial: str, local_path: str, remote_dir: str = "/sdcard/Download"
 
 def pull_file(serial: str, remote_path: str) -> tuple[bool, str]:
     adb = get_adb_bin()
+    if not adb:
+        return False, "ADB tidak ditemukan."
     dl_dir = Path.home() / "Downloads" / "RIF-STB-Control"
     dl_dir.mkdir(parents=True, exist_ok=True)
     dest = dl_dir / Path(remote_path).name
@@ -1033,6 +1057,8 @@ def pull_file(serial: str, remote_path: str) -> tuple[bool, str]:
 
 def delete_remote_file(serial: str, remote_path: str) -> tuple[bool, str]:
     adb = get_adb_bin()
+    if not adb:
+        return False, "ADB tidak ditemukan."
     q = shlex.quote(remote_path)
     rc, _, err = _run([adb, "-s", serial, "shell", f"su -c 'rm -rf {q}' 2>/dev/null || rm -rf {q}"], timeout=12.0)
     return (rc == 0, f"Dihapus: {remote_path}" if rc == 0 else (err or "Gagal menghapus file"))
@@ -1040,6 +1066,8 @@ def delete_remote_file(serial: str, remote_path: str) -> tuple[bool, str]:
 
 def clear_ram_cache(serial: str) -> tuple[bool, str]:
     adb = get_adb_bin()
+    if not adb:
+        return False, "ADB tidak ditemukan."
     cmd = "am kill-all 2>/dev/null; su -c 'sync && echo 3 > /proc/sys/vm/drop_caches' 2>/dev/null || true"
     rc, _, err = _run([adb, "-s", serial, "shell", cmd], timeout=10.0)
     return (rc == 0, "RAM & cache kernel dibersihkan." if rc == 0 else err)
@@ -1047,16 +1075,20 @@ def clear_ram_cache(serial: str) -> tuple[bool, str]:
 
 def trim_all_caches(serial: str) -> tuple[bool, str]:
     adb = get_adb_bin()
+    if not adb:
+        return False, "ADB tidak ditemukan."
     rc, _, err = _run([adb, "-s", serial, "shell", "pm trim-caches 512M"], timeout=15.0)
     return (rc == 0, "Cache semua aplikasi dipangkas." if rc == 0 else (err or "Gagal memangkas cache"))
 
 
 def restart_tailscale_on_stb(serial: str) -> tuple[bool, str]:
     adb = get_adb_bin()
+    if not adb:
+        return False, "ADB tidak ditemukan."
     cmd = (
         "su -c 'if [ -x /data/adb/service.d/tailscale.sh ]; then "
-        "pkill -f tailscaled 2>/dev/null || true; sleep 1; "
-        "nohup sh /data/adb/service.d/tailscale.sh >/dev/null 2>&1 & echo RESTARTED; "
+        "killall tailscaled 2>/dev/null || pkill -x tailscaled 2>/dev/null || true; sleep 1; "
+        "nohup sh /data/adb/service.d/tailscale.sh </dev/null >/dev/null 2>&1 & echo RESTARTED; "
         "else echo NOT_FOUND; fi'"
     )
     rc, out, err = _run([adb, "-s", serial, "shell", cmd], timeout=12.0)
@@ -1069,6 +1101,8 @@ def restart_tailscale_on_stb(serial: str) -> tuple[bool, str]:
 
 def get_tailscale_log(serial: str) -> str:
     adb = get_adb_bin()
+    if not adb:
+        return "ADB tidak ditemukan."
     _, out, err = _run(
         [adb, "-s", serial, "shell", "su -c 'tail -n 80 /data/adb/tailscale/tailscaled.log 2>/dev/null || echo Log Tailscale tidak ditemukan.'"],
         timeout=8.0,
@@ -1078,6 +1112,8 @@ def get_tailscale_log(serial: str) -> str:
 
 def get_magisk_log(serial: str) -> str:
     adb = get_adb_bin()
+    if not adb:
+        return "ADB tidak ditemukan."
     _, out, err = _run(
         [adb, "-s", serial, "shell", "su -c 'tail -n 80 /cache/magisk.log 2>/dev/null || echo Log Magisk tidak ditemukan.'"],
         timeout=8.0,
@@ -1088,6 +1124,8 @@ def get_magisk_log(serial: str) -> str:
 def get_device_details(serial: str) -> StbDeviceDetails:
     adb = get_adb_bin()
     d = StbDeviceDetails()
+    if not adb:
+        return d
     script = (
         "echo MODEL=$(getprop ro.product.model);"
         "echo BOARD=$(getprop ro.board.platform)/$(getprop ro.hardware);"
@@ -1129,6 +1167,8 @@ def get_device_details(serial: str) -> StbDeviceDetails:
 
 def reboot_stb(serial: str, recovery: bool = False) -> tuple[bool, str]:
     adb = get_adb_bin()
+    if not adb:
+        return False, "ADB tidak ditemukan."
     args = [adb, "-s", serial, "reboot", "recovery"] if recovery else [adb, "-s", serial, "reboot"]
     rc, _, err = _run(args, timeout=10.0)
     label = "Reboot ke Recovery" if recovery else "Reboot STB"

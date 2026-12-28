@@ -2,6 +2,15 @@
 
 Catatan perubahan setiap rilis **RIF STB Control** (*Developed by Ruang Rifai*).
 
+## [6.8.1] — Audit Kode Menyeluruh & Perbaikan Stabilitas (Anti-Nyangkut & Anti-Crash)
+- **Fix `pkill -f` Self-Kill Trap (Setup Tailscale, Timer & Jadwal Malam):** Mengganti `pkill -f` yang berpotensi mematikan subshell `su -c` dirinya sendiri dengan `killall`/`pkill -x` serta file PID + pola `[t]imer\.sh`/`[r]if-schedule\.sh`.
+- **Fix `nohup` Hang di `adb shell`:** Menambahkan `</dev/null` pada seluruh daemon latar belakang (`tailscaled`, timer, dan jadwal malam) serta polling aktif soket `tailscaled.sock` hingga 15 detik agar tidak gagal atau menggantung pada STB lambat.
+- **Fix Upgrade Windows Tanpa Pop-up *"File in use: adb.exe"*:** Menambahkan hook `PrepareToInstall` di Inno Setup untuk menutup `RIF-STB-Control.exe` dan `adb.exe` latar belakang secara halus sebelum menimpa file.
+- **Fix Path Installer Tailscale di `.exe` Windows (`PyInstaller --onedir`):** Memperbaiki `get_bundled_tailscale_installer()` agar mencari di folder `tools/` sebelah `.exe` sehingga tombol **Pasang Tailscale** di dalam aplikasi Windows berjalan 100%.
+- **Fix Permission Stale `/data/local/tmp`:** Membersihkan file sementara bekas `root` di `/data/local/tmp` sebelum `adb push` pada fitur Kunci STB, Jadwal Malam, dan Install APK agar tidak kena `Permission denied` saat dipakai ulang.
+- **Fix Shell Escaping Remote TV & Kirim URL:** Mengamankan karakter khusus (`&`, `;`, `|`, tanda kutip, dll.) pada fitur **Ketik Teks** dan **Buka URL/YouTube** (link YouTube dengan `&t=...` kini terbuka sempurna).
+- **Guard `adb` Missing, Validasi Port & Penyimpanan Atomik:** Menambahkan pengecekan `if not adb` di seluruh fungsi ADB, validasi aman input port (`1–65535`), penulisan atomik (`os.replace`) pada `devices.json`, `config.json`, dan cache ikon APK, serta isolasi error per-perangkat pada operasi Batch & Scan LAN.
+
 ## [6.8.0] — Perbaikan Stuck 55% Setup Tailscale, Ikon Asli Aplikasi & Scrcpy App Mandiri
 - **Fix Bug Stuck 55% Setup Tailscale 1-Klik (`Permission denied`):** Memperbaiki hak akses `/data/local/tmp/rif_ts` agar selalu dapat ditulisi oleh `adb push` (user `shell`), memindahkan temp Magisk ke `/data/adb/tailscale/_bb`, dan menaikkan timeout push ke 240 detik untuk Wi-Fi/Hotspot lambat.
 - **Ikon Asli Aplikasi di Daftar Aplikasi:** Ekstraktor ikon APK murni Python (mendukung nama file standar maupun AAPT2 obfuscated) dengan cache disk lokal permanen + monogram berwarna modern sebagai fallback instan.

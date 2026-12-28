@@ -242,13 +242,13 @@ while [ "$i" -lt 30 ]; do
 done
 
 mkdir -p "$TS_DIR"
-pkill -f "$TS_DIR/tailscaled" 2>/dev/null || true
+killall tailscaled 2>/dev/null || pkill -x tailscaled 2>/dev/null || true
 sleep 1
 
 nohup "$TS_DIR/tailscaled" \\
   --state="$STATE" \\
   --socket="$SOCK" \\
-  {tun_flag}>"$LOG" 2>&1 &
+  {tun_flag}</dev/null >"$LOG" 2>&1 &
 
 # Wait for socket to come up
 j=0
@@ -357,14 +357,14 @@ def provision_tailscale_on_stb(
 
     install_cmd = (
         "su -c '"
-        "pkill -f /data/adb/tailscale/tailscaled 2>/dev/null || true; sleep 1; "
+        "killall tailscaled 2>/dev/null || pkill -x tailscaled 2>/dev/null || true; sleep 1; "
         "mv /data/local/tmp/rif_ts/tailscaled /data/adb/tailscale/tailscaled && "
         "mv /data/local/tmp/rif_ts/tailscale /data/adb/tailscale/tailscale && "
         "mv /data/local/tmp/rif_ts/tailscale.sh /data/adb/service.d/tailscale.sh && "
         "chmod 755 /data/adb/tailscale/tailscaled /data/adb/tailscale/tailscale /data/adb/service.d/tailscale.sh && "
         "rm -rf /data/local/tmp/rif_ts'"
     )
-    rc_i, _, err_i = _run([adb, "-s", serial, "shell", install_cmd], timeout=20.0)
+    rc_i, _, err_i = _run([adb, "-s", serial, "shell", install_cmd], timeout=25.0)
     if rc_i != 0:
         return ProvisionResult(False, f"Gagal memasang file Tailscale di STB: {err_i}")
 
@@ -376,10 +376,11 @@ def provision_tailscale_on_stb(
         "nohup /data/adb/tailscale/tailscaled "
         "--state=/data/adb/tailscale/tailscaled.state "
         "--socket=/data/adb/tailscale/tailscaled.sock "
-        f"{tun_arg}>/data/adb/tailscale/tailscaled.log 2>&1 &'"
+        f"{tun_arg}</dev/null >/data/adb/tailscale/tailscaled.log 2>&1 & "
+        "i=0; while [ $i -lt 15 ]; do [ -S /data/adb/tailscale/tailscaled.sock ] && break; sleep 1; i=$((i+1)); done; "
+        "echo TSD_STARTED'"
     )
-    _run([adb, "-s", serial, "shell", start_cmd], timeout=10.0)
-    time.sleep(2.5)
+    _run([adb, "-s", serial, "shell", start_cmd], timeout=22.0)
 
     safe_host = _sanitize_hostname(hostname or chk.model)
     emit(0.90, f"Mendaftarkan STB ke Tailscale sebagai '{safe_host}'...")
@@ -442,7 +443,7 @@ def remove_tailscale_from_stb(serial: str) -> tuple[bool, str]:
         return False, "ADB tidak ditemukan."
     cmd = (
         "su -c '"
-        "pkill -f /data/adb/tailscale/tailscaled 2>/dev/null || true; "
+        "killall tailscaled 2>/dev/null || pkill -x tailscaled 2>/dev/null || true; "
         "rm -rf /data/adb/tailscale /data/adb/service.d/tailscale.sh'"
     )
     rc, _, err = _run([adb, "-s", serial, "shell", cmd], timeout=12.0)

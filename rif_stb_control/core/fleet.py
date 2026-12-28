@@ -188,10 +188,9 @@ def _detect_local_ipv4_subnets() -> list[ipaddress.IPv4Network]:
 
     if not nets:
         try:
-            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            s.connect(("8.8.8.8", 80))
-            _add_ip(s.getsockname()[0])
-            s.close()
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+                s.connect(("8.8.8.8", 80))
+                _add_ip(s.getsockname()[0])
         except Exception:
             pass
     return nets
@@ -234,7 +233,10 @@ def scan_lan_adb_devices(
     with ThreadPoolExecutor(max_workers=64) as ex:
         futs = [ex.submit(check_ip, ip) for ip in hosts_to_check]
         for fut in as_completed(futs):
-            res = fut.result()
+            try:
+                res = fut.result()
+            except Exception:
+                continue
             if res:
                 found.append(res)
                 if on_found:
@@ -292,9 +294,15 @@ def batch_install_apk(
         return ok
 
     with ThreadPoolExecutor(max_workers=min(4, max(1, len(devices)))) as ex:
-        futs = [ex.submit(worker, d) for d in devices]
-        for fut in as_completed(futs):
-            if fut.result():
+        fut_map = {ex.submit(worker, d): d for d in devices}
+        for fut in as_completed(fut_map):
+            dev = fut_map[fut]
+            try:
+                ok = fut.result()
+            except Exception as exc:
+                on_device_update(dev, "Gagal", False, str(exc))
+                ok = False
+            if ok:
                 ok_cnt += 1
             else:
                 fail_cnt += 1
@@ -336,9 +344,15 @@ def batch_run_action(
         return ok
 
     with ThreadPoolExecutor(max_workers=min(6, max(1, len(devices)))) as ex:
-        futs = [ex.submit(worker, d) for d in devices]
-        for fut in as_completed(futs):
-            if fut.result():
+        fut_map = {ex.submit(worker, d): d for d in devices}
+        for fut in as_completed(fut_map):
+            dev = fut_map[fut]
+            try:
+                ok = fut.result()
+            except Exception as exc:
+                on_device_update(dev, False, str(exc))
+                ok = False
+            if ok:
                 ok_cnt += 1
             else:
                 fail_cnt += 1

@@ -19,6 +19,21 @@ CONFIG_FILE = CONFIG_DIR / "config.json"
 DEVICES_FILE = CONFIG_DIR / "devices.json"
 
 
+def _atomic_write_text(path: Path, text: str) -> None:
+    """Writes text atomically via temp file + os.replace so power loss never corrupts JSON."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex[:6]}.tmp")
+    try:
+        tmp.write_text(text, encoding="utf-8")
+        os.replace(tmp, path)
+    finally:
+        if tmp.exists():
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+
+
 @dataclass
 class StbDevice:
     """Represents one managed Android TV / STB device (LAN and/or Tailscale)."""
@@ -59,6 +74,12 @@ class StbDevice:
     @classmethod
     def from_dict(cls, data: dict) -> "StbDevice":
         valid = {k: v for k, v in data.items() if k in cls.__dataclass_fields__}
+        if "adb_port" in valid:
+            try:
+                port = int(valid["adb_port"])
+                valid["adb_port"] = port if 1 <= port <= 65535 else 5555
+            except (TypeError, ValueError):
+                valid["adb_port"] = 5555
         dev = cls(**valid)
         if not dev.id:
             dev.id = uuid.uuid4().hex[:10]
@@ -105,8 +126,7 @@ class AppConfig:
         return cfg
 
     def save(self) -> None:
-        CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-        CONFIG_FILE.write_text(json.dumps(asdict(self), indent=2), encoding="utf-8")
+        _atomic_write_text(CONFIG_FILE, json.dumps(asdict(self), indent=2))
 
 
 class FleetStore:
@@ -128,9 +148,8 @@ class FleetStore:
         return cls([])
 
     def save(self) -> None:
-        CONFIG_DIR.mkdir(parents=True, exist_ok=True)
         payload = {"version": 1, "devices": [asdict(d) for d in self.devices]}
-        DEVICES_FILE.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        _atomic_write_text(DEVICES_FILE, json.dumps(payload, indent=2))
 
     def get(self, device_id: str) -> Optional[StbDevice]:
         for d in self.devices:
@@ -175,12 +194,14 @@ class FleetStore:
             "format_version": 1,
             "devices": [asdict(d) for d in self.devices],
         }
-        dest_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        _atomic_write_text(dest_path, json.dumps(payload, indent=2))
 
     def import_json(self, src_path: Path) -> tuple[int, int]:
         """Imports devices from backup JSON, skipping duplicate IPs. Returns (added, skipped)."""
         raw = json.loads(src_path.read_text(encoding="utf-8"))
         items = raw.get("devices", []) if isinstance(raw, dict) else raw
+        if not isinstance(items, list):
+            raise ValueError("Format JSON tidak valid: daftar perangkat tidak ditemukan.")
         added = 0
         skipped = 0
         for item in items:

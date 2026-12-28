@@ -1555,9 +1555,16 @@ class RifStbControlWindow(Adw.ApplicationWindow):
 
         LanScanDialog(self, set(), on_pick_ip=on_pick).present()
 
+    def _safe_prov_port(self) -> int:
+        try:
+            p = int(self.prov_port_entry.get_text().strip() or "5555")
+            return max(1, min(65535, p))
+        except ValueError:
+            return 5555
+
     def _on_prov_check(self, *_) -> None:
         ip = self.prov_ip_entry.get_text().strip()
-        port = int(self.prov_port_entry.get_text().strip() or "5555")
+        port = self._safe_prov_port()
         if not ip:
             self._toast("Isi IP LAN STB terlebih dahulu.")
             return
@@ -1588,7 +1595,7 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         if self._provisioning:
             return
         ip = self.prov_ip_entry.get_text().strip()
-        port = int(self.prov_port_entry.get_text().strip() or "5555")
+        port = self._safe_prov_port()
         name = self.prov_name_entry.get_text().strip() or f"STB {ip}"
         group = self.prov_group_entry.get_text().strip() or "Klien"
         hostname = self.prov_host_entry.get_text().strip() or name
@@ -1720,7 +1727,7 @@ class RifStbControlWindow(Adw.ApplicationWindow):
 
     def _on_prov_remove_ts(self, *_) -> None:
         ip = self.prov_ip_entry.get_text().strip()
-        port = int(self.prov_port_entry.get_text().strip() or "5555")
+        port = self._safe_prov_port()
         if not ip:
             self._toast("Isi IP STB terlebih dahulu.")
             return

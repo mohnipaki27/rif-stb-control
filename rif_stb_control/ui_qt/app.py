@@ -1494,9 +1494,16 @@ class RifStbControlWindow(QMainWindow):
 
         LanScanDialog(self, set(), on_pick_ip=on_pick).exec()
 
+    def _safe_prov_port(self) -> int:
+        try:
+            p = int(self.prov_port_edit.text().strip() or "5555")
+            return max(1, min(65535, p))
+        except ValueError:
+            return 5555
+
     def _on_prov_check(self) -> None:
         ip = self.prov_ip_edit.text().strip()
-        port = int(self.prov_port_edit.text().strip() or "5555")
+        port = self._safe_prov_port()
         if not ip:
             self._toast("Isi IP lokal STB terlebih dahulu.")
             return
@@ -1519,7 +1526,7 @@ class RifStbControlWindow(QMainWindow):
         if self._provisioning:
             return
         ip = self.prov_ip_edit.text().strip()
-        port = int(self.prov_port_edit.text().strip() or "5555")
+        port = self._safe_prov_port()
         name = self.prov_name_edit.text().strip() or f"STB {ip}"
         group = self.prov_group_edit.text().strip() or "Klien"
         hostname = self.prov_host_edit.text().strip() or name
@@ -1585,7 +1592,7 @@ class RifStbControlWindow(QMainWindow):
 
     def _on_prov_remove_ts(self) -> None:
         ip = self.prov_ip_edit.text().strip()
-        port = int(self.prov_port_edit.text().strip() or "5555")
+        port = self._safe_prov_port()
         if not ip:
             self._toast("Isi IP STB terlebih dahulu.")
             return

@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 import shlex
 import struct
 import subprocess
+import uuid
 from pathlib import Path
 from typing import Optional
 
@@ -339,16 +341,21 @@ def fetch_app_icon(serial: str, pkg: str, apk_path: str = "", unzip_cmd: str = "
         return None
 
     chosen_path = _pick_best_filename_icon(listing)
+    transient_fail = False
 
     # Fallback for AAPT2-obfuscated APKs (e.g. res/9w.png): resolve via AndroidManifest.xml + resources.arsc
     if not chosen_path:
         arsc_sz = _arsc_size_from_listing(listing)
         if 0 < arsc_sz <= 6_000_000:
             axml = _adb_exec_bytes(adb, serial, f"{unzip_cmd} -p {q_apk} AndroidManifest.xml 2>/dev/null", timeout=10.0)
-            rid = _extract_icon_res_id_from_axml(axml)
+            if not axml:
+                transient_fail = True
+            rid = _extract_icon_res_id_from_axml(axml) if axml else 0
             if rid:
                 arsc = _adb_exec_bytes(adb, serial, f"{unzip_cmd} -p {q_apk} resources.arsc 2>/dev/null", timeout=22.0)
-                paths = _resolve_res_paths_from_arsc(arsc, rid)
+                if not arsc:
+                    transient_fail = True
+                paths = _resolve_res_paths_from_arsc(arsc, rid) if arsc else []
                 imgs = [p for p in paths if p.lower().endswith((".png", ".webp")) and not p.lower().endswith(".9.png")]
                 if not imgs:
                     # Try 1-hop adaptive icon XML -> foreground PNG
@@ -364,15 +371,27 @@ def fetch_app_icon(serial: str, pkg: str, apk_path: str = "", unzip_cmd: str = "
                     chosen_path = imgs[-1]
 
     if not chosen_path:
-        (ICON_CACHE_DIR / f"{stem}.none").write_bytes(b"")
+        if not transient_fail:
+            (ICON_CACHE_DIR / f"{stem}.none").write_bytes(b"")
         return None
 
     raw = _adb_exec_bytes(adb, serial, f"{unzip_cmd} -p {q_apk} {shlex.quote(chosen_path)} 2>/dev/null", timeout=12.0)
+    if not raw:
+        return None
     ext = _valid_image_ext(raw)
     if not ext:
         (ICON_CACHE_DIR / f"{stem}.none").write_bytes(b"")
         return None
 
     out_file = ICON_CACHE_DIR / f"{stem}{ext}"
-    out_file.write_bytes(raw)
+    tmp_file = ICON_CACHE_DIR / f".{stem}.{uuid.uuid4().hex[:6]}.tmp"
+    try:
+        tmp_file.write_bytes(raw)
+        os.replace(tmp_file, out_file)
+    finally:
+        if tmp_file.exists():
+            try:
+                tmp_file.unlink()
+            except OSError:
+                pass
     return out_file

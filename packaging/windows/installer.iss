@@ -4,7 +4,7 @@
 ; ==============================================================================
 
 #define MyAppName "RIF STB Control"
-#define MyAppVersion "6.8.0"
+#define MyAppVersion "6.8.1"
 #define MyAppPublisher "Ruang Rifai"
 #define MyAppURL "https://github.com/mohnipaki27/rif-stb-control"
 #define MyAppExeName "RIF-STB-Control.exe"
@@ -62,4 +62,15 @@ begin
   Result := FileExists(ExpandConstant('{commonpf64}\Tailscale\tailscale.exe'))
          or FileExists(ExpandConstant('{commonpf}\Tailscale\tailscale.exe'))
          or FileExists('C:\Program Files\Tailscale\tailscale.exe');
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  ResultCode: Integer;
+begin
+  { Silently stop running RIF-STB-Control & background adb.exe so in-place upgrades never hit "File in use" }
+  Exec('taskkill.exe', '/F /IM RIF-STB-Control.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec('taskkill.exe', '/F /IM adb.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Sleep(400);
+  Result := '';
 end;
