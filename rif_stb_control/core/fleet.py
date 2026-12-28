@@ -4,6 +4,8 @@ import ipaddress
 import json
 import re
 import socket
+import subprocess
+import sys
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from typing import Callable, Optional
@@ -19,6 +21,7 @@ from .adb_engine import (
     probe_device,
     push_file,
     reboot_stb,
+    subprocess_hidden_kwargs,
     trim_all_caches,
 )
 from .billing import evaluate_billing, format_rupiah
@@ -105,12 +108,71 @@ def get_tailscale_account_info() -> TailscaleAccountInfo:
     info.connected = (state == "Running") and bool(self_node.get("Online", False) or info.self_ip)
     if not info.connected:
         if state == "NeedsLogin":
-            info.error = "Tailscale belum login — buka Tailscale & login akun."
+            info.error = "Tailscale belum login — klik 'Login Tailscale PC' di bawah."
         elif state == "Stopped":
-            info.error = "Tailscale sedang berhenti (Stopped)."
+            info.error = "Tailscale sedang berhenti — klik 'Login Tailscale PC' untuk mengaktifkan."
         elif rc != 0:
             info.error = err or f"Status Tailscale: {state or 'Offline'}"
     return info
+
+
+def login_pc_tailscale_cli(on_auth_url: Optional[Callable[[str], None]] = None) -> tuple[bool, str]:
+    """Starts Tailscale login on the local PC (Windows/Linux) via Tailscale CLI and captures the browser auth URL."""
+    ts = get_tailscale_bin()
+    if not ts:
+        return False, "Tailscale belum terpasang di PC ini. Klik 'Pasang Tailscale PC' terlebih dahulu."
+
+    cmd = [ts, "up", "--timeout=120s"]
+    if sys.platform != "win32":
+        # On Linux, if user isn't operator, tailscale up still prints URL or asks for pkexec
+        pass
+    try:
+        proc = subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            **subprocess_hidden_kwargs(),
+        )
+    except Exception as exc:
+        return False, f"Gagal menjalankan Tailscale CLI: {exc}"
+
+    lines: list[str] = []
+    sent_url = False
+    try:
+        assert proc.stdout is not None
+        for raw_ln in proc.stdout:
+            ln = raw_ln.strip()
+            if ln:
+                lines.append(ln)
+            m_url = re.search(r"(https://login\.tailscale\.com/\S+)", ln)
+            if m_url and not sent_url:
+                sent_url = True
+                if on_auth_url:
+                    on_auth_url(m_url.group(1).rstrip(".,)"))
+        proc.wait(timeout=130)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        return False, "Login Tailscale PC melebihi batas waktu (2 menit). Coba klik lagi setelah login di browser."
+    except Exception as exc:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+        return False, f"Gagal login Tailscale PC: {exc}"
+
+    if proc.returncode == 0:
+        return True, "Tailscale PC berhasil login & aktif!"
+
+    joined = " ".join(lines[-4:])
+    low = joined.lower()
+    if "access denied" in low or "permission denied" in low or "operator" in low:
+        if sys.platform != "win32":
+            return False, "Di Linux butuh izin root sekali: jalankan 'sudo tailscale up' di terminal (atau 'sudo tailscale set --operator=$USER')."
+        return False, "Buka aplikasi Tailscale di tray Windows (pojok kanan bawah) lalu klik Sign In."
+    return False, joined or "Gagal login Tailscale PC."
 
 
 @dataclass

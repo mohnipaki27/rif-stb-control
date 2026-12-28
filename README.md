@@ -12,7 +12,7 @@
 [![UI](https://img.shields.io/badge/UI-GTK4_%7C_Qt6_PySide6-2563eb?style=for-the-badge&logo=qt&logoColor=white)](#️-tech-stack--arsitektur)
 [![Python](https://img.shields.io/badge/Python-3.10+-10b981?style=for-the-badge&logo=python&logoColor=white)](#️-tech-stack--arsitektur)
 [![Tailscale](https://img.shields.io/badge/Remote-Tailscale_P2P-14b8a6?style=for-the-badge&logo=tailscale&logoColor=white)](#-panduan-setup-tailscale-dari-nol-simpel-untuk-pemula--teknisi-10-stb)
-[![Release](https://img.shields.io/badge/Release-v8.0.0-f59e0b?style=for-the-badge&logo=github&logoColor=white)](https://github.com/mohnipaki27/rif-stb-control/releases/latest)
+[![Release](https://img.shields.io/badge/Release-v8.1.0-f59e0b?style=for-the-badge&logo=github&logoColor=white)](https://github.com/mohnipaki27/rif-stb-control/releases/latest)
 [![License](https://img.shields.io/badge/License-MIT-64748b?style=for-the-badge)](LICENSE)
 
 [🪟 Download Windows (.exe)](https://github.com/mohnipaki27/rif-stb-control/releases/latest) •
@@ -25,9 +25,9 @@
 </div>
 
 > [!IMPORTANT]
-> **🎉 Baru di v8.0.0 — RIF STB Control untuk Windows (`.exe`) & Linux!**
-> - Pengguna **Windows 10 / 11 (64-bit)** cukup unduh installer modern **`RIF-STB-Control-v8.0.0-Windows-Setup.exe`** di halaman **[GitHub Releases](https://github.com/mohnipaki27/rif-stb-control/releases/latest)** (sudah termasuk Python, `adb.exe`, `scrcpy.exe`, dan opsi installer resmi **Tailscale Windows** — aman langsung timpa versi lama tanpa pop-up `adb.exe` nyangkut!).
-> - Pembaruan besar v8.0.0: **Verifikasi Package ID & Versi APK Cerdas**, **Dialog `Kirim Pesan` Dashboard (Timer Otomatis Hilang + Upload Foto TV)**, **Upload Foto QRIS/Info di Banner Lock & Tagihan**, **Pisahkan STB Pribadi dari Daftar Sewa**, **Ikon Aplikasi Beranimasi**, **File Explorer Pro (Download ke PC + Rename + Folder Baru)**, **Highlight Uptime Detail**, & **Scrcpy Pintar Adaptif**!
+> **🎉 Baru di v8.1.0 — Setup Tailscale 1-Klik Login Browser (Tanpa Auth Key & Tanpa Edit JSON!) + Hotfix Timeout 90%!**
+> - Pengguna **Windows 10 / 11 (64-bit)** cukup unduh installer modern **`RIF-STB-Control-v8.1.0-Windows-Setup.exe`** di halaman **[GitHub Releases](https://github.com/mohnipaki27/rif-stb-control/releases/latest)** (sudah termasuk Python, `adb.exe`, `scrcpy.exe`, dan installer resmi **Tailscale + Tailscale CLI Windows** — aman langsung timpa versi lama tanpa pop-up `adb.exe` nyangkut!).
+> - Pembaruan v8.1.0: **Setup Tailscale Mode Pemula 1-Klik Login Browser (0 Auth Key, 0 Edit JSON ACL!)**, **Hotfix permanen `90% Login Tailscale gagal: Timeout`** (bundel `ca-certificates.crt` + `SSL_CERT_FILE`), **tombol 1-klik `Login Tailscale PC (CLI)`**, plus tetap mendukung **Mode Teknisi Massal (10–100+ STB)**!
 
 ---
 
@@ -61,7 +61,7 @@ Jadinya dibikin **RIF STB Control** — aplikasi desktop **native Linux** (bukan
 ### 🪟 Windows 10 / 11 (64-bit) — Langsung Pakai (`.exe`)
 Tidak perlu install **Python**, **ADB**, maupun **Scrcpy** — semuanya sudah dibungkus *all-in-one* di dalam installer!
 
-1. Unduh **`RIF-STB-Control-v8.0.0-Windows-Setup.exe`** di halaman **[Releases terbaru](https://github.com/mohnipaki27/rif-stb-control/releases/latest)** *(tersedia juga versi `Windows-Portable.zip` tanpa install)*.
+1. Unduh **`RIF-STB-Control-v8.1.0-Windows-Setup.exe`** di halaman **[Releases terbaru](https://github.com/mohnipaki27/rif-stb-control/releases/latest)** *(tersedia juga versi `Windows-Portable.zip` tanpa install)*.
 2. Jalankan installer → **Next → Install → Finish** *(jika update dari versi sebelumnya, installer otomatis menutup `adb.exe` latar belakang dan daftar STB kamu tetap aman)*.
 3. **Untuk kontrol di 1 Wi-Fi / LAN yang sama:** langsung pakai, **0 alat tambahan**.
 4. **Untuk remote STB beda Wi-Fi / beda kota:** di layar Finish installer sudah tersedia centang otomatis **"Pasang Tailscale Windows"** (installer resmi Tailscale sudah ikut dibundel, atau bisa juga diklik kapan saja lewat tombol **Pasang Tailscale** di dalam aplikasi) lalu login ke akun Tailscale kamu agar laptop Windows terhubung ke IP `100.x.x.x` STB.
@@ -144,59 +144,45 @@ flowchart LR
 
 ## 🌐 Panduan Setup Tailscale dari Nol (Simpel untuk Pemula & Teknisi 10+ STB)
 
-Kalau kamu mau kontrol STB dari **beda Wi-Fi / beda kota** (misal STB di rumah orang tua atau di rumah 20 klien), pakai **Tailscale** (gratis sampai 100 perangkat!). Ikuti 4 langkah mudah ini:
+Kalau kamu mau kontrol STB dari **beda Wi-Fi / beda kota** (misal STB di rumah orang tua atau di rumah 20 klien), pakai **Tailscale** (gratis sampai 100 perangkat!). Mulai **v8.1.0**, setup-nya jauh lebih gampang — **nggak perlu lagi bikin Auth Key atau edit JSON ACL** buat pemula!
 
 ### Langkah 1 — Pasang & Login Tailscale di Laptop / PC (Cukup Sekali)
-1. Buka **[tailscale.com](https://tailscale.com)** lalu daftar gratis (bisa langsung login pakai akun **Google / GitHub**).
-2. Hubungkan komputer kamu ke akun Tailscale tersebut:
-   - **Di Windows:** Unduh & install **[Tailscale for Windows](https://tailscale.com/download/windows)**, buka dari tray pojok kanan bawah, lalu klik **Log in**.
-   - **Di Linux:** Tailscale sudah otomatis dipasang oleh `./install.sh`, tinggal jalankan:
-     ```bash
-     sudo tailscale up
-     ```
-     Lalu buka link login yang muncul di terminal dan klik **Connect**.
+1. **Di Windows:** Centang **"Pasang Tailscale + Tailscale CLI"** saat install RIF STB Control (atau klik tombol **Pasang Tailscale** di dalam aplikasi). Setelah terpasang, klik tombol **`Login Tailscale PC (CLI)`** di sidebar aplikasi → browser terbuka → login pakai akun **Google / GitHub** → klik **Connect**.
+2. **Di Linux:** Tailscale + CLI sudah otomatis dipasang oleh `./install.sh` (dan sudah diberi izin `--operator=$USER`), tinggal klik **`Login Tailscale PC (CLI)`** di aplikasi atau jalankan `tailscale up`.
 
-### Langkah 2 — Buat Kunci Otomatis (*Reusable Auth Key*) di Web Admin Console
-> [!WARNING]
-> **Jangan bingung dengan Aplikasi Tailscale Desktop di Windows!**
-> Aplikasi Tailscale di Windows hanya menampilkan menu *Devices* & *Settings* (fungsinya cuma menyambungkan PC). Pembuatan **`tag:stb`** dan **Auth Key** dilakukan di **browser** lewat **Tailscale Web Admin Console** (bisa dibuka 1 klik lewat tombol di menu *Setup STB Baru* dalam aplikasi RIF STB Control).
+### Langkah 2 — Pilih Mode Setup STB di Menu *Setup STB Baru (1-Klik)*
 
-1. Buka **[Tailscale Web Admin Console → Access controls → JSON editor](https://login.tailscale.com/admin/acls/file)** *(di tampilan Tailscale terbaru, menu `Access controls` sudah dipecah — pilih sub-menu **`JSON editor`**)*.
-2. Tambahkan blok `tagOwners` berikut di dalam kurung `{ ... }` lalu klik **Save**:
+#### 🟢 Mode Pemula (Default — Paling Gampang, 0 Auth Key, 0 Edit JSON!)
+Cocok untuk pemakaian pribadi / 1–10 STB:
+1. Sambungkan laptop & STB ke **Wi-Fi / Hotspot HP / LAN yang sama** (ADB port `5555` aktif, STB sudah root Magisk untuk auto-start).
+2. Buka menu **Setup STB Baru (1-Klik)** → klik **Scan LAN** → pilih STB → klik **Cek Kesiapan STB**.
+3. Pastikan tab **Mode Pemula — Login Browser (1-Klik)** aktif → isi **Nama STB** (mis. `STB Ruang Tamu`) → klik **`Pasang Tailscale (Login Browser 1-Klik)`**.
+4. Tunggu ~10 detik sampai **browser terbuka otomatis** ke halaman login Tailscale *(atau klik **Salin Link** untuk dibuka lewat HP)* → klik **Connect** → selesai! IP `100.x.x.x` STB langsung masuk **Daftar STB**.
+5. *(Opsional — Agar Permanen Selamanya)* Setelah selesai, klik tombol **`Jadikan Permanen → Disable key expiry`** yang muncul di aplikasi → di halaman *Machines*, klik ikon **`•••`** di samping nama STB → pilih **`Disable key expiry`**.
+
+<details>
+<summary><b>⚡ Mode Teknisi Massal — Pakai Reusable Auth Key + <code>tag:stb</code> (Untuk Pasang 10–100+ STB Tanpa Klik Browser Tiap Unit)</b></summary>
+
+1. Buka **[Tailscale Web Admin Console → Access controls → JSON editor](https://login.tailscale.com/admin/acls/file)** lalu tambahkan blok `tagOwners` berikut di dalam `{ ... }` dan klik **Save**:
    ```json
    "tagOwners": {
      "tag:stb": ["autogroup:admin"]
    },
    ```
-   *(Selama kamu tidak menghapus aturan ACL bawaan Tailscale, PC Windows/Linux langsung bisa mengakses STB ber-`tag:stb` tanpa perlu menambah aturan izin baru.)*
-3. Buka menu **[Settings → Keys](https://login.tailscale.com/admin/settings/keys)** → klik **Generate auth key...**:
-   - Centang **Reusable** *(supaya 1 kunci bisa dipakai untuk mendaftarkan banyak STB)*
-   - Centang **Tags** → pilih **`tag:stb`**
-   - Klik **Generate key** lalu salin kunci yang muncul (`tskey-auth-...`).
-   *(Simpan kunci ini untuk diri sendiri, jangan dibagikan ke publik!)*
+2. Buka **[Settings → Keys](https://login.tailscale.com/admin/settings/keys)** → klik **Generate auth key...** → centang **Reusable** & **Tags (`tag:stb`)** → salin `tskey-auth-...`.
+3. Di menu **Setup STB Baru (1-Klik)**, pindah ke tab **Mode Teknisi Massal (Auth Key)** → tempel Auth Key → klik **Pasang Tailscale (Auth Key 1-Klik)**. Semua STB yang didaftarkan dengan `tag:stb` otomatis **permanen (`Key expiry: Never`)** tanpa perlu klik `Disable key expiry` lagi.
+   *(Batas 90 hari pada Auth Key hanya berlaku untuk pendaftaran STB baru — STB yang sudah terdaftar tetap aktif selamanya.)*
+
+</details>
 
 > [!TIP]
-> **Masa berlaku Auth Key (maks. 90 hari) ≠ STB ikut mati!**
-> Batas 90 hari itu **hanya masa berlaku kunci untuk mendaftarkan STB baru**. Semua STB yang sudah selesai didaftarkan dengan `tag:stb` akan tetap **aktif permanen (`Key expiry: Never`)** dan tidak perlu daftar ulang.
+> **Punya STB non-root?** Cukup pasang aplikasi Tailscale Android biasa di STB lalu tambahkan IP `100.x.x.x`-nya lewat menu **Daftar STB → Tambah STB**.
 
-### Langkah 3 — Pasang Tailscale di STB Klien (1 Klik di Aplikasi!)
-1. Sambungkan laptop kamu dan STB ke **jaringan lokal yang sama** — bebas pakai **Wi-Fi yang sama**, **Hotspot HP teknisi**, atau kabel LAN.
-   - Pastikan **ADB TCP port 5555** aktif di STB.
-   - Fitur **1-Klik Tailscale Auto-Start saat Boot** memerlukan STB yang sudah ter-root **Magisk** (seperti RRDroid, ATV Mod, Box Project). **Punya STB non-root?** Cukup install aplikasi Tailscale Android biasa di STB tersebut lalu tambahkan IP `100.x.x.x`-nya di menu **Daftar STB**.
-2. Buka **RIF STB Control** → masuk menu **Setup STB Baru (1-Klik)** → klik **Scan LAN** → pilih STB → klik **Cek Kesiapan STB**.
-3. Isi:
-   - **Nama di Daftar Aplikasi:** mis. `Pak Budi - Pati`
-   - **Grup / Lokasi:** mis. `Klien Pati`
-   - **Hostname Tailscale:** mis. `stb-pak-budi`
-   - **Tailscale Tag:** `tag:stb`
-   - **Auth Key:** tempel `tskey-auth-...` tadi
-4. Klik **Pasang Tailscale di STB (1-Klik)**. Tunggu ~15 detik sampai muncul IP `100.x.x.x` — STB otomatis tersimpan ke **Daftar STB**!
-
-### Langkah 4 — Cabut & Kirim ke Klien!
+### Langkah 3 — Cabut & Kirim ke Klien!
 Sekarang STB bisa dicabut dan dipasang di rumah klien di kota mana pun. Begitu klien menyalakan STB & konek ke Wi-Fi/internet mereka, Tailscale otomatis nyala saat boot dan STB langsung **Online** di **RIF STB Control** kamu!
 
 > [!IMPORTANT]
-> **Privasi & Keamanan:** Auth Key yang kamu tempel di Wizard hanya dipakai sekali di memori (RAM) saat login awal. Kunci **tidak pernah** disimpan ke file config, tidak ditulis ke script boot STB, dan tidak pernah muncul di log.
+> **Privasi & Keamanan:** Auth Key (jika memakai Mode Teknisi) hanya dipakai sekali di RAM saat login awal — **tidak pernah** disimpan ke file config, script boot STB, maupun log.
 
 ---
 
@@ -208,7 +194,7 @@ Semua rilis Windows (`.exe` dan `.zip`) di repo ini dibangun **100% otomatis dar
 
 Cara cek hash di PowerShell Windows sebelum menjalankan installer:
 ```powershell
-Get-FileHash RIF-STB-Control-v8.0.0-Windows-Setup.exe -Algorithm SHA256
+Get-FileHash RIF-STB-Control-v8.1.0-Windows-Setup.exe -Algorithm SHA256
 ```
 Cocokkan hasilnya dengan isi file `SHA256SUMS.txt` di halaman Release.
 
@@ -246,7 +232,15 @@ Folder `core/` sengaja dipisah bersih dari UI Linux supaya kode intinya bisa dip
 | **Installer & Packaging** | Universal Linux Installer, Arch `PKGBUILD`, Inno Setup `.exe` | [`install.sh`](install.sh), [`packaging/`](packaging/) |
 
 ### 🗺️ Changelog & Roadmap
-- [x] **v7.1.0 — Deteksi Sleep/Lockscreen, Fix Scrcpy 1500K, Live Refresh 20 Detik, Power Off & Auto-Updater 1-Klik (Terbaru):**
+- [x] **v8.1.0 — Setup Tailscale 1-Klik Login Browser (Tanpa Auth Key & Tanpa Edit JSON) + Hotfix Timeout 90% (Terbaru):**
+  - Mode Pemula default memakai Tailscale CLI login browser (0 Auth Key, 0 JSON ACL, auto-open browser + Salin Link untuk HP + tombol 1-klik `Disable key expiry`), hotfix permanen bug `90% Login Tailscale gagal: Timeout` (`ca-certificates.crt` + `SSL_CERT_FILE`), tombol 1-klik `Login Tailscale PC (CLI)`, plus tetap mempertahankan Mode Teknisi Massal (10–100+ STB).
+- [x] **v8.0.0 — Verifikasi APK Cerdas, Foto QRIS & Pesan Timer TV, Ikon Beranimasi, File Explorer Pro, & Uptime Detail:**
+  - Pure-Python APK Inspector (`Update APK` per baris + peringatan Package ID beda), dialog `Kirim Pesan` Dashboard (timer otomatis hilang + upload foto TV), upload QRIS/gambar di Banner Lock & Tagihan, tombol pisahkan STB Pribadi, `AnimatedAppIcon`, File Explorer Pro (Save As + Mkdir + Rename + Install APK), sinkronisasi Relay Tailscale, highlight Uptime detail, dan live refresh 0 `su -c`.
+- [x] **v7.3.0 — Scrcpy Pintar Adaptif (Relay/Tethering vs Direct/LAN) & Anti-Force Close:**
+  - Deteksi otomatis Relay/Tethering vs Direct/LAN, opsi `H.264 Hardware Amlogic (16x16)` + auto-fallback SW VP8, dan auto-reconnect otomatis hingga 3×.
+- [x] **v7.2.0 / v7.2.1 — Realtime Auto-Update, Smart Sleep Backoff & Redesign Cek Pembaruan:**
+  - Cek update realtime ETag 90 dtk, pill `Versi Baru Tersedia` di top bar, Smart Sleep backoff 60 dtk (-75% beban `system_server`), dan Windows langsung maximized.
+- [x] **v7.1.0 — Deteksi Sleep/Lockscreen, Fix Scrcpy 1500K, Live Refresh 20 Detik, Power Off & Auto-Updater 1-Klik:**
   - Fix bug bitrate Scrcpy (`1.5M` → `1500K`) + otomatis bangun saat Sleep; deteksi status layar TV (`Layar Nyala` / `Sleep Lampu Merah` / `Lockscreen`); smart Live Refresh 20 detik (jeda otomatis 0% ping saat jendela tidak fokus); tombol **Matikan STB (Power Off Total)** + konfirmasi semua aksi krusial; serta menu khusus **Cek Pembaruan** dengan **Auto-Updater 1-Klik** (Windows & Linux).
 - [x] **v7.0.0 — Tagihan & Sewa STB, Banner Jatuh Tempo TV, Redesign Kunci/Jadwal & Fitur Lengkap Teknisi:**
   - Menu baru **Tagihan & Sewa STB** (4 kartu KPI, badge telat di sidebar, 1-klik Lunas +30h & buka kunci otomatis, pengingat H-3, proteksi konfirmasi ketat per STB).

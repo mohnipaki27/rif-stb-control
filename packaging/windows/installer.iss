@@ -4,7 +4,7 @@
 ; ==============================================================================
 
 #define MyAppName "RIF STB Control"
-#define MyAppVersion "8.0.0"
+#define MyAppVersion "8.1.0"
 #define MyAppPublisher "Ruang Rifai"
 #define MyAppURL "https://github.com/mohnipaki27/rif-stb-control"
 #define MyAppExeName "RIF-STB-Control.exe"
@@ -53,7 +53,7 @@ Name: "{group}\Uninstall {#MyAppName}"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\assets\rif-stb-control.ico"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\tools\tailscale-setup-latest.exe"; Description: "Pasang Tailscale Windows (untuk remote STB beda Wi-Fi / beda kota)"; Flags: nowait postinstall shellexec skipifsilent; Check: not IsTailscaleInstalled
+Filename: "{app}\tools\tailscale-setup-latest.exe"; Description: "Pasang Tailscale + Tailscale CLI Windows (untuk remote STB beda Wi-Fi / beda kota)"; Flags: nowait postinstall shellexec skipifsilent; Check: not IsTailscaleInstalled
 Filename: "{app}\{#MyAppExeName}"; Description: "Jalankan {#MyAppName} sekarang"; Flags: nowait postinstall skipifsilent
 
 [Code]

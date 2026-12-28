@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import re
 import shlex
+import subprocess
 import tarfile
 import tempfile
 import time
@@ -11,11 +12,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
 
-from .adb_engine import _run, _tcp_reachable, get_adb_bin
+from .adb_engine import _run, _tcp_reachable, get_adb_bin, subprocess_hidden_kwargs
 from .config import CACHE_DIR
 
 TAILSCALE_STABLE_JSON = "https://pkgs.tailscale.com/stable/?mode=json"
 TAILSCALE_STABLE_BASE = "https://pkgs.tailscale.com/stable/"
+CA_BUNDLE_URL = "https://curl.se/ca/cacert.pem"
 
 
 @dataclass
@@ -46,6 +48,7 @@ class ProvisionResult:
     sdk_int: int = 0
     abi: str = ""
     is_rooted: bool = True
+    auth_mode: str = "browser"
 
 
 def _map_abi_to_ts_arch(abi: str) -> str:
@@ -215,6 +218,24 @@ def _sanitize_hostname(name: str) -> str:
     return (clean[:48] or "stb-android")
 
 
+def ensure_ca_bundle() -> Optional[Path]:
+    """Downloads & caches a fresh Mozilla CA bundle (ca-certificates.crt) once for static Go tailscaled on Android."""
+    ca_path = CACHE_DIR / "tailscale" / "ca-certificates.crt"
+    if ca_path.is_file() and ca_path.stat().st_size > 50_000:
+        return ca_path
+    ca_path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        req = urllib.request.Request(CA_BUNDLE_URL, headers={"User-Agent": "RIF-STB-Control/8.1"})
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            data = resp.read()
+        if data and b"BEGIN CERTIFICATE" in data and len(data) > 50_000:
+            ca_path.write_bytes(data)
+            return ca_path
+    except Exception:
+        pass
+    return None
+
+
 def _build_boot_script(has_tun: bool) -> str:
     tun_flag = "" if has_tun else "--tun=userspace-networking "
     return f"""#!/system/bin/sh
@@ -223,6 +244,11 @@ TS_DIR="/data/adb/tailscale"
 SOCK="$TS_DIR/tailscaled.sock"
 STATE="$TS_DIR/tailscaled.state"
 LOG="$TS_DIR/tailscaled.log"
+
+export HOME="$TS_DIR"
+export TMPDIR="$TS_DIR/tmp"
+export PATH="/system/bin:/system/xbin:$TS_DIR"
+export SSL_CERT_FILE="$TS_DIR/ca-certificates.crt"
 
 # Ensure ADB TCP 5555 stays active after reboot
 if [ "$(getprop service.adb.tcp.port)" != "5555" ]; then
@@ -241,12 +267,19 @@ while [ "$i" -lt 30 ]; do
   i=$((i + 1))
 done
 
-mkdir -p "$TS_DIR"
+mkdir -p "$TS_DIR" "$TS_DIR/tmp" "$TS_DIR/state"
+
+# Ensure CA bundle exists for Go TLS on Android
+if [ ! -s "$SSL_CERT_FILE" ] && [ -d /system/etc/security/cacerts ]; then
+  awk '/-----BEGIN CERTIFICATE-----/,/-----END CERTIFICATE-----/' /system/etc/security/cacerts/* > "$SSL_CERT_FILE" 2>/dev/null || true
+fi
+
 for pid in $(pidof tailscaled 2>/dev/null); do kill "$pid" 2>/dev/null || true; done
 sleep 1
 for pid in $(pidof tailscaled 2>/dev/null); do kill -9 "$pid" 2>/dev/null || true; done
 
 nohup "$TS_DIR/tailscaled" \\
+  --statedir="$TS_DIR/state" \\
   --state="$STATE" \\
   --socket="$SOCK" \\
   {tun_flag}</dev/null >"$LOG" 2>&1 &
@@ -264,19 +297,69 @@ done
 """
 
 
+def _diagnose_tailscale_failure(adb: str, serial: str, raw_err: str, auth_key: str, cleaned_tags: str) -> str:
+    """Reads tailscaled.log from STB and translates common Tailscale login failures into clear Indonesian advice."""
+    safe_err = (raw_err or "Gagal login Tailscale.").replace(auth_key, "***REDACTED***") if auth_key else (raw_err or "Gagal login Tailscale.")
+    _, log_tail, _ = _run(
+        [adb, "-s", serial, "shell", "su -c 'tail -n 10 /data/adb/tailscale/tailscaled.log 2>/dev/null'"],
+        timeout=6.0,
+    )
+    combined_low = (safe_err + "\n" + (log_tail or "")).lower()
+
+    if "tag" in combined_low and ("invalid" in combined_low or "not permitted" in combined_low or "not allowed" in combined_low):
+        return (
+            f"Tag '{cleaned_tags}' ditolak oleh Tailscale! Pastikan tag tersebut sudah didaftarkan di Web Admin Console "
+            f"(Access controls → JSON editor → tagOwners), atau gunakan Mode Pemula (Login Browser 1-Klik) tanpa tag.\n\nDetail: {safe_err}"
+        )
+    if "invalid key" in combined_low or "expired" in combined_low or "unauthorized" in combined_low:
+        return (
+            "Auth Key Tailscale ditolak / sudah kedaluwarsa / tidak Reusable. "
+            "Coba pakai Mode Pemula (Login Browser 1-Klik) yang tanpa Auth Key, atau buat Reusable Auth Key baru.\n\n"
+            f"Detail: {safe_err}"
+        )
+    if "certificate has expired" in combined_low or "not yet valid" in combined_low:
+        return (
+            "Tanggal / jam di STB tidak sesuai (mis. masih tahun 1970/2018) sehingga verifikasi HTTPS Tailscale ditolak. "
+            "Buka Settings TV → Date & Time → aktifkan Jam Otomatis Jaringan, lalu coba lagi."
+        )
+    if "x509" in combined_low or "unknown authority" in combined_low:
+        return (
+            "Verifikasi sertifikat SSL/TLS di STB gagal. Pastikan jam STB benar dan STB tersambung internet normal.\n\n"
+            f"Detail log: {(log_tail or safe_err)[-220:]}"
+        )
+    if "no such host" in combined_low or "network is unreachable" in combined_low or "i/o timeout" in combined_low:
+        return (
+            "STB tidak dapat menghubungi server Tailscale (controlplane.tailscale.com). "
+            "Pastikan STB memiliki akses INTERNET aktif (bukan cuma LAN lokal tanpa internet) dan DNS berjalan normal.\n\n"
+            f"Detail: {(log_tail or safe_err)[-220:]}"
+        )
+    if "timeout" in combined_low:
+        hint = f"\n\nLog STB terakhir:\n{log_tail[-240:]}" if log_tail else ""
+        return (
+            "Login Tailscale kehabisan waktu (Timeout). Pastikan STB terhubung ke INTERNET aktif, jam/tanggal STB benar, "
+            "dan jika memakai Mode Browser segera klik tombol 'Connect' di browser." + hint
+        )
+    return f"Login Tailscale gagal: {safe_err}"
+
+
 def provision_tailscale_on_stb(
     target_ip: str,
     port: int,
     hostname: str,
-    auth_key: str,
+    auth_key: str = "",
     tags: str = "",
     on_progress: Optional[Callable[[float, str], None]] = None,
+    *,
+    auth_mode: str = "browser",  # "browser" (1-Click CLI Browser Login, 0 Auth Key!) | "authkey"
+    on_auth_url: Optional[Callable[[str], None]] = None,
 ) -> ProvisionResult:
     """
     1-Click Safe Tailscale + Magisk Boot-Service Provisioner for any rooted Android STB.
+    - Supports 'browser' mode (Tailscale CLI interactive 1-click browser login — ZERO Auth Key & ZERO JSON ACL!)
+      and 'authkey' mode (bulk Reusable Auth Key for 10-100+ STBs).
+    - Automatically installs fresh CA root certificates (/data/adb/tailscale/ca-certificates.crt) + SSL_CERT_FILE
+      so Go static tailscaled never hits x509/Timeout on Android 9/10!
     - ZERO /system modifications (100% anti-bootloop).
-    - Auth key is NEVER saved to disk or written into scripts or logs.
-    - Automatically repairs missing /data/adb/magisk/ helpers on modern Magisk APKs.
     """
 
     def emit(frac: float, msg: str) -> None:
@@ -287,9 +370,13 @@ def provision_tailscale_on_stb(
     if not adb:
         return ProvisionResult(False, "ADB tidak ditemukan di sistem.")
 
-    auth_key = auth_key.strip()
-    if not auth_key or not auth_key.startswith("tskey-"):
-        return ProvisionResult(False, "Tailscale Auth Key tidak valid (harus diawali 'tskey-auth-...').")
+    mode = "authkey" if auth_mode == "authkey" else "browser"
+    auth_key = (auth_key or "").strip()
+    if mode == "authkey" and (not auth_key or not auth_key.startswith("tskey-")):
+        return ProvisionResult(
+            False,
+            "Tailscale Auth Key tidak valid (harus diawali 'tskey-auth-...'). Atau pindah ke Mode Pemula (Login Browser 1-Klik) tanpa Auth Key!",
+        )
 
     emit(0.05, f"Memeriksa kesiapan STB di {target_ip}:{port}...")
     chk = inspect_stb_for_provisioning(target_ip, port)
@@ -302,20 +389,19 @@ def provision_tailscale_on_stb(
             "Tailscale daemon auto-start memerlukan Root Magisk agar bisa berjalan di latar belakang tanpa membuka aplikasi.",
         )
 
-    # 1. Ensure cached static binaries for this STB architecture
+    # 1. Ensure cached static binaries + fresh CA root certificates bundle
     ok_bin, ts_bin, tsd_bin, err_bin = ensure_tailscale_binaries(chk.ts_arch, on_progress=emit)
     if not ok_bin:
         return ProvisionResult(False, err_bin)
+    ca_bundle = ensure_ca_bundle()
 
     serial = chk.serial
     emit(0.45, f"Menyiapkan direktori aman /data/adb/tailscale di {chk.model} ({chk.abi})...")
 
     # 2. Prepare /data/adb/tailscale & /data/adb/service.d + Magisk helper self-check
-    # NOTE: Keep root-owned temp work inside /data/adb/tailscale/_tmp so /data/local/tmp/rif_ts
-    # is ALWAYS created & owned by `shell` (UID 2000), preventing `adb push: Permission denied`!
     prep_cmd = (
         "su -c '"
-        "mkdir -p /data/adb/tailscale /data/adb/service.d; "
+        "mkdir -p /data/adb/tailscale /data/adb/tailscale/tmp /data/adb/tailscale/state /data/adb/service.d; "
         "rm -rf /data/local/tmp/rif_ts; "
         "if [ ! -x /data/adb/magisk/busybox ]; then "
         "  APK=$(pm path com.topjohnwu.magisk 2>/dev/null | head -n 1 | cut -d: -f2); "
@@ -333,18 +419,23 @@ def provision_tailscale_on_stb(
     if rc_prep != 0:
         return ProvisionResult(False, f"Gagal menyiapkan folder sementara di STB: {err_prep}")
 
-    # 3. Push binaries safely to shell-writable /data/local/tmp/rif_ts then move via root
+    # 3. Push binaries + CA bundle safely to shell-writable /data/local/tmp/rif_ts then move via root
     emit(0.55, "Mengirim binary tailscaled ke STB (~38 MB, harap tunggu)...")
     rc1, _, err1 = _run([adb, "-s", serial, "push", str(tsd_bin), "/data/local/tmp/rif_ts/tailscaled"], timeout=240.0)
     if rc1 != 0:
         return ProvisionResult(False, f"Gagal mengirim tailscaled: {err1}")
 
-    emit(0.68, "Mengirim binary tailscale CLI ke STB...")
+    emit(0.68, "Mengirim binary tailscale CLI & sertifikat SSL ke STB...")
     rc2, _, err2 = _run([adb, "-s", serial, "push", str(ts_bin), "/data/local/tmp/rif_ts/tailscale"], timeout=240.0)
     if rc2 != 0:
         return ProvisionResult(False, f"Gagal mengirim tailscale CLI: {err2}")
 
-    emit(0.76, "Memasang binary dan script auto-start boot (tanpa sentuh /system)...")
+    has_pushed_ca = False
+    if ca_bundle and ca_bundle.is_file():
+        rc_ca, _, _ = _run([adb, "-s", serial, "push", str(ca_bundle), "/data/local/tmp/rif_ts/ca-certificates.crt"], timeout=30.0)
+        has_pushed_ca = rc_ca == 0
+
+    emit(0.76, "Memasang binary, SSL CA bundle & script auto-start boot (tanpa sentuh /system)...")
     boot_script = _build_boot_script(chk.has_tun)
     with tempfile.NamedTemporaryFile("w", delete=False, encoding="utf-8", newline="\n") as tf:
         tf.write(boot_script)
@@ -356,6 +447,13 @@ def provision_tailscale_on_stb(
     finally:
         Path(local_boot_path).unlink(missing_ok=True)
 
+    ca_install_part = (
+        "mv /data/local/tmp/rif_ts/ca-certificates.crt /data/adb/tailscale/ca-certificates.crt && "
+        "chmod 644 /data/adb/tailscale/ca-certificates.crt && "
+        if has_pushed_ca
+        else "awk '/-----BEGIN CERTIFICATE-----/,/-----END CERTIFICATE-----/' /system/etc/security/cacerts/* > /data/adb/tailscale/ca-certificates.crt 2>/dev/null; chmod 644 /data/adb/tailscale/ca-certificates.crt 2>/dev/null; "
+    )
+
     install_cmd = (
         "su -c '"
         "for pid in $(pidof tailscaled 2>/dev/null); do kill \"$pid\" 2>/dev/null || true; done; sleep 1; "
@@ -364,20 +462,46 @@ def provision_tailscale_on_stb(
         "mv /data/local/tmp/rif_ts/tailscaled /data/adb/tailscale/tailscaled && "
         "mv /data/local/tmp/rif_ts/tailscale /data/adb/tailscale/tailscale && "
         "mv /data/local/tmp/rif_ts/tailscale.sh /data/adb/service.d/tailscale.sh && "
-        "chmod 755 /data/adb/tailscale/tailscaled /data/adb/tailscale/tailscale /data/adb/service.d/tailscale.sh && "
+        + ca_install_part
+        + "chmod 755 /data/adb/tailscale/tailscaled /data/adb/tailscale/tailscale /data/adb/service.d/tailscale.sh && "
         "rm -rf /data/local/tmp/rif_ts && echo INSTALL_OK'"
     )
     rc_i, out_i, err_i = _run([adb, "-s", serial, "shell", install_cmd], timeout=25.0)
     if rc_i != 0 or "INSTALL_OK" not in out_i:
         return ProvisionResult(False, f"Gagal memasang file Tailscale di STB: {err_i or out_i}")
 
-    # 4. Start tailscaled & authenticate (auth key ONLY in transient memory, never logged)
-    emit(0.84, "Menyalakan daemon Tailscale di STB...")
+    # Quick pre-check on STB system clock & default route before starting daemon
+    _, chk_net_out, _ = _run(
+        [adb, "-s", serial, "shell", "echo YR=$(date +%Y 2>/dev/null); echo GW=$(ip route 2>/dev/null | grep -c default)"],
+        timeout=6.0,
+    )
+    yr_m = re.search(r"YR=(\d{4})", chk_net_out or "")
+    gw_m = re.search(r"GW=(\d+)", chk_net_out or "")
+    if gw_m and int(gw_m.group(1)) == 0:
+        return ProvisionResult(
+            False,
+            "STB tidak memiliki jalur internet (default route tidak ditemukan). "
+            "Sambungkan STB ke Wi-Fi / Hotspot / Router yang ada internetnya lalu klik ulang Pasang Tailscale.",
+        )
+    if yr_m and int(yr_m.group(1)) < 2023:
+        return ProvisionResult(
+            False,
+            f"Jam sistem di STB masih tahun {yr_m.group(1)}! Koneksi HTTPS Tailscale akan gagal jika tanggal STB salah. "
+            "Aktifkan 'Tanggal & Waktu Otomatis' di Settings TV lalu coba lagi.",
+        )
+
+    # 4. Start tailscaled with full Android SSL_CERT_FILE + HOME + TMPDIR environment
+    emit(0.84, "Menyalakan daemon Tailscale di STB (dengan sertifikat SSL aktif)...")
     tun_arg = "" if chk.has_tun else "--tun=userspace-networking "
     start_cmd = (
         "su -c '"
+        "export HOME=/data/adb/tailscale TMPDIR=/data/adb/tailscale/tmp "
+        "PATH=/system/bin:/system/xbin:/data/adb/tailscale "
+        "SSL_CERT_FILE=/data/adb/tailscale/ca-certificates.crt; "
+        "mkdir -p /data/adb/tailscale/tmp /data/adb/tailscale/state; "
         "rm -f /data/adb/tailscale/tailscaled.sock; "
         "nohup /data/adb/tailscale/tailscaled "
+        "--statedir=/data/adb/tailscale/state "
         "--state=/data/adb/tailscale/tailscaled.state "
         "--socket=/data/adb/tailscale/tailscaled.sock "
         f"{tun_arg}</dev/null >/data/adb/tailscale/tailscaled.log 2>&1 & "
@@ -391,39 +515,81 @@ def provision_tailscale_on_stb(
         return ProvisionResult(False, f"Daemon Tailscale gagal menyala di STB: {detail}")
 
     safe_host = _sanitize_hostname(hostname or chk.model)
-    emit(0.90, f"Mendaftarkan STB ke Tailscale sebagai '{safe_host}'...")
     tag_arg = ""
     cleaned_tags = ",".join(
         t.strip() if t.strip().startswith("tag:") else f"tag:{t.strip()}"
         for t in tags.split(",")
         if t.strip()
     )
-    if cleaned_tags:
+    if cleaned_tags and mode == "authkey":
         tag_arg = f"--advertise-tags={shlex.quote(cleaned_tags)} "
 
-    up_cmd = (
-        "su -c '/data/adb/tailscale/tailscale "
-        "--socket=/data/adb/tailscale/tailscaled.sock up "
-        f"--authkey={shlex.quote(auth_key)} "
-        f"--hostname={shlex.quote(safe_host)} "
-        f"{tag_arg}--accept-dns=false --reset'"
+    env_prefix = (
+        "export HOME=/data/adb/tailscale TMPDIR=/data/adb/tailscale/tmp "
+        "SSL_CERT_FILE=/data/adb/tailscale/ca-certificates.crt; "
     )
-    rc_up, out_up, err_up = _run([adb, "-s", serial, "shell", up_cmd], timeout=45.0)
-    if rc_up != 0:
-        # Redact auth_key in any error output just in case
-        safe_err = (err_up or out_up or "Gagal login Tailscale.").replace(auth_key, "***REDACTED***")
-        low_err = safe_err.lower()
-        if "tag" in low_err and ("invalid" in low_err or "not permitted" in low_err or "not allowed" in low_err):
+
+    if mode == "browser":
+        emit(0.90, f"Membuat link login 1-klik Tailscale untuk '{safe_host}'...")
+        up_cmd = (
+            f"su -c '{env_prefix}/data/adb/tailscale/tailscale "
+            "--socket=/data/adb/tailscale/tailscaled.sock up "
+            f"--hostname={shlex.quote(safe_host)} "
+            "--accept-dns=false --reset --timeout=180s'"
+        )
+        try:
+            proc = subprocess.Popen(
+                [adb, "-s", serial, "shell", up_cmd],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                **subprocess_hidden_kwargs(),
+            )
+        except Exception as exc:
+            return ProvisionResult(False, f"Gagal menjalankan Tailscale CLI: {exc}")
+
+        out_lines: list[str] = []
+        sent_url = False
+        try:
+            assert proc.stdout is not None
+            for raw_ln in proc.stdout:
+                ln = raw_ln.strip()
+                if ln:
+                    out_lines.append(ln)
+                m_url = re.search(r"(https://login\.tailscale\.com/\S+)", ln)
+                if m_url and not sent_url:
+                    sent_url = True
+                    auth_url = m_url.group(1).rstrip(".,)")
+                    emit(0.93, "Browser login dibuka! Silakan klik tombol 'Connect' di browser Anda (menunggu konfirmasi)...")
+                    if on_auth_url:
+                        on_auth_url(auth_url)
+            proc.wait(timeout=185)
+        except subprocess.TimeoutExpired:
+            proc.kill()
             return ProvisionResult(
                 False,
-                f"Tag '{cleaned_tags}' ditolak oleh Tailscale! Pastikan tag tersebut sudah didaftarkan di Web Admin Console (Access controls → JSON editor → tagOwners), atau kosongkan kolom Tag jika Auth Key tidak memakai tag.\n\nDetail: {safe_err}",
+                _diagnose_tailscale_failure(adb, serial, "Timeout (menunggu klik Connect di browser > 3 menit)", "", ""),
             )
-        if "invalid key" in low_err or "expired" in low_err or "unauthorized" in low_err:
+        if proc.returncode != 0:
+            raw_err = "\n".join(out_lines[-6:]) or f"Exit {proc.returncode}"
+            return ProvisionResult(False, _diagnose_tailscale_failure(adb, serial, raw_err, "", ""))
+    else:
+        emit(0.90, f"Mendaftarkan STB ke Tailscale sebagai '{safe_host}' (via Auth Key)...")
+        up_cmd = (
+            f"su -c '{env_prefix}/data/adb/tailscale/tailscale "
+            "--socket=/data/adb/tailscale/tailscaled.sock up "
+            f"--authkey={shlex.quote(auth_key)} "
+            f"--hostname={shlex.quote(safe_host)} "
+            f"{tag_arg}--accept-dns=false --reset --timeout=50s'"
+        )
+        rc_up, out_up, err_up = _run([adb, "-s", serial, "shell", up_cmd], timeout=65.0)
+        if rc_up != 0:
             return ProvisionResult(
                 False,
-                f"Auth Key Tailscale ditolak / sudah kedaluwarsa / tidak Reusable. Buat Auth Key baru (centang Reusable) di Settings → Keys lalu coba lagi.\n\nDetail: {safe_err}",
+                _diagnose_tailscale_failure(adb, serial, err_up or out_up or "Timeout", auth_key, cleaned_tags),
             )
-        return ProvisionResult(False, f"Login Tailscale gagal: {safe_err}")
 
     # 5. Fetch newly assigned Tailscale IPv4
     emit(0.96, "Membaca IP Tailscale baru & memverifikasi koneksi...")
@@ -445,13 +611,14 @@ def provision_tailscale_on_stb(
     emit(1.0, f"Berhasil! STB terdaftar di Tailscale dengan IP {ts_ip} (auto-start saat boot aktif).")
     return ProvisionResult(
         ok=True,
-        message=f"Tailscale berhasil dipasang & aktif permanen di {chk.model} ({ts_ip}).",
+        message=f"Tailscale berhasil dipasang & aktif di {chk.model} ({ts_ip})!",
         tailscale_ip=ts_ip,
         model=chk.model,
         android_ver=chk.android_ver,
         sdk_int=chk.sdk_int,
         abi=chk.abi,
         is_rooted=True,
+        auth_mode=mode,
     )
 
 

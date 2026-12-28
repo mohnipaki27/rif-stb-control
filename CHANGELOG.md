@@ -2,6 +2,18 @@
 
 Catatan perubahan setiap rilis **RIF STB Control** (*Developed by Ruang Rifai*).
 
+## [8.1.0] — Setup Tailscale 1-Klik Login Browser (Tanpa Auth Key & Tanpa Edit JSON) + Hotfix Timeout 90%
+- **Mode Pemula (Default): Setup Tailscale STB 1-Klik via Tailscale CLI — 0 Auth Key, 0 Edit JSON!**
+  - Cukup isi nama STB lalu klik **`Pasang Tailscale (Login Browser 1-Klik)`** — aplikasi menjalankan `tailscale up` CLI di STB, menangkap link login resmi (`https://login.tailscale.com/a/...`), dan langsung membuka browser (lengkap dengan tombol **Salin Link** untuk dibuka di HP). Tinggal klik **Connect**, IP `100.x.x.x` langsung tersimpan!
+  - Setelah tersambung, muncul tombol pintasan 1-klik **`Jadikan Permanen → Disable key expiry`** yang langsung membuka halaman *Machines* Tailscale.
+  - Mode **Teknisi Massal (Reusable Auth Key + `tag:stb`)** tetap tersedia di tab sebelah untuk pasang 10–100+ STB secara massal.
+- **Hotfix Permanen Bug Komunitas `90% — Login Tailscale gagal: Timeout`:**
+  - Memasang bundel sertifikat TLS **`ca-certificates.crt`** ke `/data/adb/tailscale/ca-certificates.crt` (dengan fallback otomatis membangun PEM dari `/system/etc/security/cacerts/*` di STB) dan mengekspor `SSL_CERT_FILE`, `HOME`, `TMPDIR`, serta `--statedir` di daemon maupun script boot Magisk (`99-tailscale.sh`) agar tidak pernah lagi mentok x509 / timeout di Android 9 (B860H / HG680P / Akari).
+  - Menambahkan pra-cek koneksi internet (default route) & jam sistem STB sebelum login, serta diagnosis error Tailscale otomatis dalam bahasa Indonesia yang jelas.
+- **Login Tailscale PC 1-Klik (Tailscale CLI) & Bundel Siap Pakai:**
+  - Tombol baru **`Login Tailscale PC (CLI)`** di Kartu Tailscale sidebar & Wizard Setup saat Tailscale PC belum login (`tailscale up` otomatis membuka browser).
+  - Tailscale + Tailscale CLI otomatis disertakan di installer Windows (`tailscale-setup-latest.exe`) dan Linux (`install.sh` sekaligus mengaktifkan `--operator=$USER`).
+
 ## [8.0.0] — Verifikasi APK Cerdas, Foto QRIS & Pesan Timer TV, Ikon Beranimasi, File Explorer Pro, & Uptime Detail
 - **Verifikasi Package ID & Versi APK Cerdas (Pure Python, Tanpa Alat Eksternal):**
   - Tombol **`Update APK`** langsung di setiap baris aplikasi pihak ketiga pada menu **Aplikasi Terinstall** — otomatis membaca `AndroidManifest.xml` (Package ID, Version Name, Version Code) dan membandingkannya dengan aplikasi di STB (menandai **UPDATE**, **VERSI SAMA**, **DOWNGRADE**, atau **PERINGATAN MERAH jika Package ID berbeda / salah APK mod!**).

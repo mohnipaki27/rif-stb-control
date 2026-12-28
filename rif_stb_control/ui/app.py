@@ -77,6 +77,7 @@ from ..core.fleet import (
     batch_run_action,
     batch_send_tv_banner,
     get_tailscale_account_info,
+    login_pc_tailscale_cli,
     probe_fleet_parallel,
 )
 from ..core.locker import (
@@ -182,6 +183,8 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         self._dir_entries_cache: list[RemoteFileEntry] = []
         self._apk_queue_paths: list[str] = []
         self._quick_msg_image: str = ""
+        self._prov_auth_mode: str = "browser"
+        self._prov_last_auth_url: str = ""
         self._current_page_key: str = "dashboard"
         self._latest_update_url: str = ""
         self._latest_update_result: Optional[UpdateCheckResult] = None
@@ -501,6 +504,11 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         self.ts_install_btn.set_visible(False)
         self.ts_install_btn.connect("clicked", self._on_install_tailscale_pc)
         self.ts_card.append(self.ts_install_btn)
+
+        self.ts_login_btn = self._make_btn("Login Tailscale PC (CLI)", "web-browser-symbolic", primary=True)
+        self.ts_login_btn.set_visible(False)
+        self.ts_login_btn.connect("clicked", self._on_login_tailscale_pc)
+        self.ts_card.append(self.ts_login_btn)
         rail.append(self.ts_card)
 
         # Sidebar Connection Footer
@@ -566,6 +574,7 @@ class RifStbControlWindow(Adw.ApplicationWindow):
             self._sync_tailscale_relay_label()
             self.ts_hint_lbl.set_visible(False)
             self.ts_install_btn.set_visible(False)
+            self.ts_login_btn.set_visible(False)
             if manual:
                 self._toast(f"Tailscale aktif ({info.login_name or info.self_ip})")
         elif info.installed:
@@ -578,9 +587,10 @@ class RifStbControlWindow(Adw.ApplicationWindow):
             self.ts_host_val.set_label(info.hostname or "—")
             self.ts_peers_val.set_label(f"{info.peers_online}/{info.peers_total}")
             self.ts_relay_val.set_label(f"v{info.version}" if info.version else "—")
-            self.ts_hint_lbl.set_label(info.error or "Aktifkan Tailscale untuk remote lintas kota.")
+            self.ts_hint_lbl.set_label(info.error or "Klik tombol di bawah untuk login Tailscale di PC.")
             self.ts_hint_lbl.set_visible(True)
             self.ts_install_btn.set_visible(False)
+            self.ts_login_btn.set_visible(True)
             if manual:
                 self._toast(info.error or "Tailscale belum aktif.")
         else:
@@ -596,8 +606,24 @@ class RifStbControlWindow(Adw.ApplicationWindow):
             self.ts_hint_lbl.set_label("Pasang Tailscale di PC jika ingin remote STB beda kota.")
             self.ts_hint_lbl.set_visible(True)
             self.ts_install_btn.set_visible(True)
+            self.ts_login_btn.set_visible(False)
             if manual:
                 self._toast("Tailscale belum terpasang di komputer ini.")
+
+    def _on_login_tailscale_pc(self, *_) -> None:
+        self._toast("Membuka login Tailscale PC via CLI...")
+
+        def on_url(u: str) -> None:
+            GLib.idle_add(self._open_web_url, u)
+
+        def worker() -> None:
+            ok, msg = login_pc_tailscale_cli(on_auth_url=on_url)
+            GLib.idle_add(self._toast, msg)
+            GLib.idle_add(self._log, msg)
+            if ok:
+                GLib.idle_add(self._refresh_tailscale_account, False)
+
+        threading.Thread(target=worker, daemon=True).start()
 
     def _on_install_tailscale_pc(self, *_) -> None:
         ok, msg = launch_tailscale_installer()
@@ -2183,22 +2209,19 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         step0.append(s0_desc)
 
         s0_btns = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        b_ts_inst = self._make_btn("0. Pasang Tailscale PC", "network-vpn-symbolic")
+        b_ts_inst = self._make_btn("Pasang Tailscale PC", "network-vpn-symbolic")
         b_ts_inst.connect("clicked", self._on_install_tailscale_pc)
-        b_acl = self._make_btn("1. Buka Web JSON Editor", "web-browser-symbolic")
-        b_acl.connect("clicked", lambda *_: self._open_web_url("https://login.tailscale.com/admin/acls/file"))
-        b_copy_tag = self._make_btn("2. Salin JSON tag:stb", "edit-copy-symbolic", primary=True)
-        b_copy_tag.connect("clicked", self._on_copy_tag_json)
-        b_keys = self._make_btn("3. Buka Web Buat Auth Key", "dialog-password-symbolic", emerald=True)
-        b_keys.connect("clicked", lambda *_: self._open_web_url("https://login.tailscale.com/admin/settings/keys"))
+        b_ts_login = self._make_btn("Login Tailscale PC (CLI)", "web-browser-symbolic", emerald=True)
+        b_ts_login.connect("clicked", self._on_login_tailscale_pc)
+        b_machines = self._make_btn("Buka Daftar Mesin Tailscale", "network-server-symbolic")
+        b_machines.connect("clicked", lambda *_: self._open_web_url("https://login.tailscale.com/admin/machines"))
         s0_btns.append(b_ts_inst)
-        s0_btns.append(b_acl)
-        s0_btns.append(b_copy_tag)
-        s0_btns.append(b_keys)
+        s0_btns.append(b_ts_login)
+        s0_btns.append(b_machines)
         step0.append(s0_btns)
 
         s0_note = Gtk.Label(
-            label="Info: Auth Key maksimal berlaku 90 hari hanya untuk mendaftarkan STB baru — STB yang sudah terdaftar dengan tag:stb tetap aktif permanen (Key expiry: Never). STB non-root bisa pakai aplikasi Tailscale Android biasa.",
+            label="Alur Super Simpel (Mode Pemula): 1) Pastikan Tailscale PC aktif & login • 2) Scan/pilih STB di Wi-Fi/LAN yang sama • 3) Klik 'Pasang Tailscale (Login Browser 1-Klik)' → klik 'Connect' di browser → SELESAI! Tanpa bikin Auth Key & tanpa edit JSON.",
             xalign=0,
             wrap=True,
         )
@@ -2252,22 +2275,44 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         step1.append(self.prov_check_loading)
         root.append(step1)
 
-        # Step 2: Client Identity & Tailscale Auth Key
+        # Step 2: Client Identity & Tailscale Mode (Pemula Browser CLI vs Teknisi Auth Key)
         step2 = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         step2.add_css_class("surface-card")
         s2_top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
-        s2_top.append(self._make_icon_badge("dialog-password-symbolic", "ico-amber", small=True))
-        s2_k = Gtk.Label(label="LANGKAH 2 — IDENTITAS KLIEN & KUNCI TAILSCALE", xalign=0)
+        s2_top.append(self._make_icon_badge("network-vpn-symbolic", "ico-emerald", small=True))
+        s2_k = Gtk.Label(label="LANGKAH 2 — IDENTITAS STB & METODE LOGIN TAILSCALE", xalign=0)
         s2_k.add_css_class("card-kicker")
+        s2_top.append(s2_k)
         step2.append(s2_top)
+
+        mode_sw = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.prov_mode_browser_btn = Gtk.Button(label="Mode Pemula — Login Browser 1-Klik (0 Auth Key)")
+        self.prov_mode_browser_btn.add_css_class("mode-pill")
+        self.prov_mode_browser_btn.add_css_class("mode-pill-active")
+        self.prov_mode_browser_btn.connect("clicked", lambda *_: self._set_prov_auth_mode("browser"))
+
+        self.prov_mode_key_btn = Gtk.Button(label="Mode Teknisi Massal — Pakai Auth Key (10–100+ STB)")
+        self.prov_mode_key_btn.add_css_class("mode-pill")
+        self.prov_mode_key_btn.connect("clicked", lambda *_: self._set_prov_auth_mode("authkey"))
+        mode_sw.append(self.prov_mode_browser_btn)
+        mode_sw.append(self.prov_mode_key_btn)
+        step2.append(mode_sw)
+
+        self.prov_mode_hint = Gtk.Label(
+            label="Disarankan untuk semua pengguna: tidak perlu buat Auth Key atau edit JSON! Cukup klik Pasang di bawah, browser otomatis terbuka, lalu klik 'Connect'.",
+            xalign=0,
+            wrap=True,
+        )
+        self.prov_mode_hint.add_css_class("card-muted")
+        step2.append(self.prov_mode_hint)
 
         grid = Gtk.Grid(row_spacing=10, column_spacing=12)
         grid.set_column_homogeneous(True)
 
         self.prov_name_entry = Gtk.Entry()
-        self.prov_name_entry.set_placeholder_text("Nama Klien / Label (mis. Pak Budi - Pati)")
+        self.prov_name_entry.set_placeholder_text("Nama Klien / Label (mis. STB Ruang Tamu / Pak Budi)")
         self.prov_group_entry = Gtk.Entry()
-        self.prov_group_entry.set_placeholder_text("Grup (mis. Klien Pati)")
+        self.prov_group_entry.set_placeholder_text("Grup (mis. Rumah / Klien)")
         self.prov_group_entry.set_text("Klien")
         self.prov_host_entry = Gtk.Entry()
         self.prov_host_entry.set_placeholder_text("Hostname Tailscale (mis. stb-pak-budi)")
@@ -2278,7 +2323,6 @@ class RifStbControlWindow(Adw.ApplicationWindow):
             ("Nama di Daftar Aplikasi", self.prov_name_entry),
             ("Grup / Lokasi", self.prov_group_entry),
             ("Hostname Tailscale", self.prov_host_entry),
-            ("Tailscale Tag (Opsional)", self.prov_tags_entry),
         ]):
             box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
             kl = Gtk.Label(label=lbl, xalign=0)
@@ -2288,22 +2332,43 @@ class RifStbControlWindow(Adw.ApplicationWindow):
             grid.attach(box, idx % 2, idx // 2, 1, 1)
         step2.append(grid)
 
-        key_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        # Auth Key + Tag section (shown ONLY in Mode Teknisi Massal!)
+        self.prov_authkey_wrap = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        self.prov_authkey_wrap.add_css_class("sub-panel")
+        self.prov_authkey_wrap.set_visible(False)
+
+        ak_tools = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        b_acl = self._make_btn("1. Buka Web JSON Editor", "web-browser-symbolic")
+        b_acl.connect("clicked", lambda *_: self._open_web_url("https://login.tailscale.com/admin/acls/file"))
+        b_copy_tag = self._make_btn("2. Salin JSON tag:stb", "edit-copy-symbolic", primary=True)
+        b_copy_tag.connect("clicked", self._on_copy_tag_json)
+        b_keys = self._make_btn("3. Buat Auth Key di Web", "dialog-password-symbolic", emerald=True)
+        b_keys.connect("clicked", lambda *_: self._open_web_url("https://login.tailscale.com/admin/settings/keys"))
+        ak_tools.append(b_acl)
+        ak_tools.append(b_copy_tag)
+        ak_tools.append(b_keys)
+        self.prov_authkey_wrap.append(ak_tools)
+
+        tk_l = Gtk.Label(label="Tailscale Tag (Opsional — mis. tag:stb agar otomatis bebas expiry):", xalign=0)
+        tk_l.add_css_class("kv-key")
+        self.prov_authkey_wrap.append(tk_l)
+        self.prov_authkey_wrap.append(self.prov_tags_entry)
+
         key_lbl = Gtk.Label(
-            label="Tailscale Reusable Auth Key (rahasia — hanya dipakai sekali di RAM, tidak pernah disimpan ke disk)",
+            label="Tailscale Reusable Auth Key (rahasia — hanya dipakai sekali di RAM, tidak pernah disimpan ke disk):",
             xalign=0,
         )
         key_lbl.add_css_class("kv-key")
         self.prov_key_entry = Gtk.PasswordEntry()
         self.prov_key_entry.set_show_peek_icon(True)
         self.prov_key_entry.set_property("placeholder-text", "tskey-auth-...")
-        key_box.append(key_lbl)
-        key_box.append(self.prov_key_entry)
-        step2.append(key_box)
+        self.prov_authkey_wrap.append(key_lbl)
+        self.prov_authkey_wrap.append(self.prov_key_entry)
+        step2.append(self.prov_authkey_wrap)
 
         act_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
         act_row.set_margin_top(6)
-        self.prov_run_btn = self._make_btn("Pasang Tailscale di STB (1-Klik)", "network-vpn-symbolic", emerald=True)
+        self.prov_run_btn = self._make_btn("Pasang Tailscale (Login Browser 1-Klik)", "network-vpn-symbolic", emerald=True)
         self.prov_run_btn.connect("clicked", self._on_prov_run)
         act_row.append(self.prov_run_btn)
 
@@ -2313,7 +2378,7 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         step2.append(act_row)
         root.append(step2)
 
-        # Progress Card
+        # Progress Card + Interactive Browser Auth Box
         self.prov_prog_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         self.prov_prog_card.add_css_class("surface-card")
         self.prov_prog_card.set_visible(False)
@@ -2334,9 +2399,38 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         self.prov_bar.add_css_class("progress-clean")
         self.prov_prog_card.append(self.prov_bar)
 
+        self.prov_auth_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        self.prov_auth_box.add_css_class("update-banner")
+        self.prov_auth_box.set_visible(False)
+        pa_t = Gtk.Label(label="Klik tombol 'Connect' pada halaman Tailscale yang baru terbuka di browser Anda!", xalign=0, wrap=True)
+        pa_t.add_css_class("card-title")
+        self.prov_auth_url_lbl = Gtk.Label(label="", xalign=0, wrap=True)
+        self.prov_auth_url_lbl.add_css_class("mono-chip")
+        self.prov_auth_url_lbl.set_selectable(True)
+        pa_btns = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        b_open_auth = self._make_btn("Buka Link di Browser", "web-browser-symbolic", primary=True)
+        b_open_auth.connect("clicked", lambda *_: self._prov_last_auth_url and self._open_web_url(self._prov_last_auth_url))
+        b_copy_auth = self._make_btn("Salin Link (untuk HP)", "edit-copy-symbolic")
+        b_copy_auth.connect("clicked", self._on_copy_prov_auth_url)
+        pa_btns.append(b_open_auth)
+        pa_btns.append(b_copy_auth)
+        self.prov_auth_box.append(pa_t)
+        self.prov_auth_box.append(self.prov_auth_url_lbl)
+        self.prov_auth_box.append(pa_btns)
+        self.prov_prog_card.append(self.prov_auth_box)
+
         self.prov_result_lbl = Gtk.Label(label="", xalign=0, wrap=True)
         self.prov_result_lbl.set_visible(False)
         self.prov_prog_card.append(self.prov_result_lbl)
+
+        self.prov_expiry_btn = self._make_btn(
+            "Jadikan Permanen (Buka Web Tailscale → klik ⋯ → Disable key expiry)",
+            "emblem-ok-symbolic",
+            primary=True,
+        )
+        self.prov_expiry_btn.set_visible(False)
+        self.prov_expiry_btn.connect("clicked", lambda *_: self._open_web_url("https://login.tailscale.com/admin/machines"))
+        self.prov_prog_card.append(self.prov_expiry_btn)
         root.append(self.prov_prog_card)
 
         scrolled.set_child(root)
@@ -2390,6 +2484,44 @@ class RifStbControlWindow(Adw.ApplicationWindow):
             f"Siap: {chk.model} • {chk.android_ver} (SDK {chk.sdk_int}) • Arch: {chk.abi} ({chk.ts_arch}) • {root_s} • {tun_s} • {ts_s}"
         )
 
+    def _set_prov_auth_mode(self, mode: str) -> None:
+        self._prov_auth_mode = "authkey" if mode == "authkey" else "browser"
+        is_key = self._prov_auth_mode == "authkey"
+        self.prov_authkey_wrap.set_visible(is_key)
+        if is_key:
+            self.prov_mode_key_btn.add_css_class("mode-pill-active")
+            self.prov_mode_browser_btn.remove_css_class("mode-pill-active")
+            self.prov_mode_hint.set_label(
+                "Mode Teknisi Massal: pakai Reusable Auth Key (+ opsional tag:stb) agar bisa pasang 10–100+ STB tanpa klik browser berulang kali."
+            )
+        else:
+            self.prov_mode_browser_btn.add_css_class("mode-pill-active")
+            self.prov_mode_key_btn.remove_css_class("mode-pill-active")
+            self.prov_mode_hint.set_label(
+                "Disarankan untuk semua pengguna: tidak perlu buat Auth Key atau edit JSON! Cukup klik Pasang di bawah, browser otomatis terbuka, lalu klik 'Connect'."
+            )
+        b_ch = self.prov_run_btn.get_child()
+        if isinstance(b_ch, Gtk.Box):
+            lbl = b_ch.get_last_child()
+            if isinstance(lbl, Gtk.Label):
+                lbl.set_label("Pasang Tailscale (Auth Key 1-Klik)" if is_key else "Pasang Tailscale (Login Browser 1-Klik)")
+
+    def _on_copy_prov_auth_url(self, *_) -> None:
+        if not self._prov_last_auth_url:
+            return
+        try:
+            Gdk.Display.get_default().get_clipboard().set(self._prov_last_auth_url)
+            self._toast("Link login Tailscale disalin! Tempel di browser HP/PC lalu klik Connect.")
+        except Exception:
+            pass
+
+    def _on_prov_auth_url(self, url: str) -> None:
+        self._prov_last_auth_url = url
+        self.prov_auth_url_lbl.set_label(url)
+        self.prov_auth_box.set_visible(True)
+        self._log(f"Link login Tailscale STB siap: {url}")
+        self._open_web_url(url)
+
     def _on_prov_run(self, *_) -> None:
         if self._provisioning:
             return
@@ -2398,27 +2530,43 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         name = self.prov_name_entry.get_text().strip() or f"STB {ip}"
         group = self.prov_group_entry.get_text().strip() or "Klien"
         hostname = self.prov_host_entry.get_text().strip() or name
-        tags = self.prov_tags_entry.get_text().strip()
-        auth_key = self.prov_key_entry.get_text().strip()
+        mode = self._prov_auth_mode
+        tags = self.prov_tags_entry.get_text().strip() if mode == "authkey" else ""
+        auth_key = self.prov_key_entry.get_text().strip() if mode == "authkey" else ""
 
         if not ip:
             self._toast("Isi IP LAN STB terlebih dahulu.")
             return
-        if not auth_key.startswith("tskey-"):
-            self._toast("Masukkan Tailscale Auth Key yang valid (diawali tskey-auth-...).")
+        if mode == "authkey" and not auth_key.startswith("tskey-"):
+            self._toast("Masukkan Tailscale Auth Key yang valid (tskey-auth-...), atau pindah ke Mode Pemula tanpa Auth Key!")
             return
 
         self._provisioning = True
+        self._prov_last_auth_url = ""
         self.prov_run_btn.set_sensitive(False)
         self.prov_prog_card.set_visible(True)
+        self.prov_auth_box.set_visible(False)
         self.prov_result_lbl.set_visible(False)
+        self.prov_expiry_btn.set_visible(False)
         self.prov_spinner.start()
 
         def worker() -> None:
             def on_p(frac: float, stage: str) -> None:
                 GLib.idle_add(self._update_prov_progress, frac, stage)
 
-            res = provision_tailscale_on_stb(ip, port, hostname, auth_key, tags=tags, on_progress=on_p)
+            def on_u(u: str) -> None:
+                GLib.idle_add(self._on_prov_auth_url, u)
+
+            res = provision_tailscale_on_stb(
+                ip,
+                port,
+                hostname,
+                auth_key,
+                tags=tags,
+                on_progress=on_p,
+                auth_mode=mode,
+                on_auth_url=on_u,
+            )
             GLib.idle_add(self._on_prov_finished, res, ip, port, name, group)
 
         threading.Thread(target=worker, daemon=True).start()
@@ -2432,13 +2580,20 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         self._provisioning = False
         self.prov_run_btn.set_sensitive(True)
         self.prov_spinner.stop()
+        self.prov_auth_box.set_visible(False)
         self.prov_result_lbl.remove_css_class("result-ok")
         self.prov_result_lbl.remove_css_class("result-err")
         if res.ok:
             self.prov_result_lbl.add_css_class("result-ok")
-            self.prov_result_lbl.set_label(
-                f"{res.message}\nSTB otomatis disimpan ke Daftar STB (Tailscale: {res.tailscale_ip}, LAN: {lan_ip})."
+            exp_note = (
+                "\nTips agar permanen seumur hidup (bebas batas 6 bulan): klik tombol di bawah lalu pilih '⋯ → Disable key expiry' pada STB ini."
+                if res.auth_mode == "browser"
+                else ""
             )
+            self.prov_result_lbl.set_label(
+                f"{res.message}\nSTB otomatis disimpan ke Daftar STB (Tailscale: {res.tailscale_ip}, LAN: {lan_ip}).{exp_note}"
+            )
+            self.prov_expiry_btn.set_visible(res.auth_mode == "browser")
             # Clear secret from input field immediately after success
             self.prov_key_entry.set_text("")
             existing = self.fleet.find_by_ip(res.tailscale_ip) or self.fleet.find_by_ip(lan_ip)

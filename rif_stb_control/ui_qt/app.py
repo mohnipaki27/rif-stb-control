@@ -103,6 +103,7 @@ from ..core.fleet import (
     batch_run_action,
     batch_send_tv_banner,
     get_tailscale_account_info,
+    login_pc_tailscale_cli,
     probe_fleet_parallel,
 )
 from ..core.locker import (
@@ -205,7 +206,10 @@ class UiBridge(QObject):
     apk_finished = Signal(int, int, str)
     prov_check_done = Signal(object)
     prov_progress = Signal(float, str)
+    prov_auth_url = Signal(str)
     prov_finished = Signal(object, str, int, str, str)
+    pc_ts_auth_url = Signal(str)
+    pc_ts_login_done = Signal(bool, str)
     dir_loaded = Signal(str, object)
     details_loaded = Signal(object)
     lock_state_loaded = Signal(object)
@@ -281,6 +285,8 @@ class RifStbControlWindow(QMainWindow):
         self._apk_queue_paths: list[str] = []
         self._recent_icon_btns: dict[str, QPushButton] = {}
         self._dash_icon_fetching: set[str] = set()
+        self._prov_auth_mode: str = "browser"
+        self._prov_last_auth_url: str = ""
         self._latest_update_url: str = ""
         self._latest_update_result: Optional[UpdateCheckResult] = None
         self._updating_app: bool = False
@@ -357,7 +363,10 @@ class RifStbControlWindow(QMainWindow):
         b.apk_finished.connect(self._finish_apk_batch)
         b.prov_check_done.connect(self._on_prov_check_done)
         b.prov_progress.connect(self._update_prov_progress)
+        b.prov_auth_url.connect(self._on_prov_auth_url)
         b.prov_finished.connect(self._on_prov_finished)
+        b.pc_ts_auth_url.connect(self._open_web_url)
+        b.pc_ts_login_done.connect(self._on_pc_ts_login_done)
         b.dir_loaded.connect(self._render_remote_dir)
         b.details_loaded.connect(self._render_device_details)
         b.lock_state_loaded.connect(self._render_lock_state)
@@ -712,6 +721,11 @@ class RifStbControlWindow(QMainWindow):
         self.ts_install_btn.hide()
         self.ts_install_btn.clicked.connect(self._on_install_tailscale_pc)
         tsl.addWidget(self.ts_install_btn)
+
+        self.ts_login_btn = _make_btn("Login Tailscale PC (CLI)", "primary")
+        self.ts_login_btn.hide()
+        self.ts_login_btn.clicked.connect(self._on_login_tailscale_pc)
+        tsl.addWidget(self.ts_login_btn)
         lay.addWidget(self.ts_card)
 
         # Connection Footer
@@ -774,6 +788,7 @@ class RifStbControlWindow(QMainWindow):
             self._sync_tailscale_relay_label()
             self.ts_hint_lbl.hide()
             self.ts_install_btn.hide()
+            self.ts_login_btn.hide()
             if manual:
                 self._toast(f"Tailscale aktif ({info.login_name or info.self_ip})")
         elif info.installed:
@@ -786,9 +801,10 @@ class RifStbControlWindow(QMainWindow):
             self.ts_host_val.setText(info.hostname or "—")
             self.ts_peers_val.setText(f"{info.peers_online}/{info.peers_total}")
             self.ts_relay_val.setText(f"v{info.version}" if info.version else "—")
-            self.ts_hint_lbl.setText(info.error or "Aktifkan Tailscale untuk remote lintas kota.")
+            self.ts_hint_lbl.setText(info.error or "Klik tombol di bawah untuk login Tailscale di PC.")
             self.ts_hint_lbl.show()
             self.ts_install_btn.hide()
+            self.ts_login_btn.show()
             if manual:
                 self._toast(info.error or "Tailscale belum aktif.")
         else:
@@ -804,10 +820,26 @@ class RifStbControlWindow(QMainWindow):
             self.ts_hint_lbl.setText("Pasang Tailscale di PC jika ingin remote STB beda kota.")
             self.ts_hint_lbl.show()
             self.ts_install_btn.show()
+            self.ts_login_btn.hide()
             if manual:
                 self._toast("Tailscale belum terpasang di komputer ini.")
         _repolish(self.ts_card)
         _repolish(self.ts_status_pill)
+
+    def _on_login_tailscale_pc(self) -> None:
+        self._toast("Membuka login Tailscale PC via CLI...")
+
+        def worker() -> None:
+            ok, msg = login_pc_tailscale_cli(on_auth_url=lambda u: self.bridge.pc_ts_auth_url.emit(u))
+            self.bridge.pc_ts_login_done.emit(ok, msg)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_pc_ts_login_done(self, ok: bool, msg: str) -> None:
+        self._toast(msg)
+        self._log(msg)
+        if ok:
+            self._refresh_tailscale_account(manual=False)
 
     def _on_install_tailscale_pc(self) -> None:
         ok, msg = launch_tailscale_installer()
@@ -2005,25 +2037,22 @@ class RifStbControlWindow(QMainWindow):
 
         s0_row = QHBoxLayout()
         s0_row.setSpacing(8)
-        b_ts_pc = _make_btn("0. Pasang Tailscale PC", "secondary")
+        b_ts_pc = _make_btn("Pasang Tailscale PC", "secondary")
         b_ts_pc.clicked.connect(self._on_install_tailscale_pc)
-        b_acl = _make_btn("1. Buka Web JSON Editor", "secondary")
-        b_acl.clicked.connect(lambda: self._open_web_url("https://login.tailscale.com/admin/acls/file"))
-        b_copy = _make_btn("2. Salin JSON tag:stb", "primary")
-        b_copy.clicked.connect(self._on_copy_tag_json)
-        b_keys = _make_btn("3. Buka Web Buat Auth Key", "emerald")
-        b_keys.clicked.connect(lambda: self._open_web_url("https://login.tailscale.com/admin/settings/keys"))
+        b_ts_login = _make_btn("Login Tailscale PC (CLI)", "emerald")
+        b_ts_login.clicked.connect(self._on_login_tailscale_pc)
+        b_mach = _make_btn("Buka Daftar Mesin Tailscale", "secondary")
+        b_mach.clicked.connect(lambda: self._open_web_url("https://login.tailscale.com/admin/machines"))
         s0_row.addWidget(b_ts_pc)
-        s0_row.addWidget(b_acl)
-        s0_row.addWidget(b_copy)
-        s0_row.addWidget(b_keys)
+        s0_row.addWidget(b_ts_login)
+        s0_row.addWidget(b_mach)
         s0_row.addStretch(1)
         s0l.addLayout(s0_row)
 
         s0_note = QLabel(
-            "Info: Auth Key maksimal 90 hari hanya untuk mendaftarkan STB baru — STB yang sudah terdaftar dengan tag:stb tetap aktif permanen (Key expiry: Never). Untuk STB non-root, pasang aplikasi Tailscale Android biasa di STB."
+            "Alur Super Simpel (Mode Pemula): 1) Pasang & login Tailscale di PC • 2) Scan/pilih STB di Wi-Fi/LAN yang sama • 3) Klik 'Pasang Tailscale (Login Browser 1-Klik)' → klik 'Connect' di browser → SELESAI! Tanpa bikin Auth Key & tanpa edit JSON."
         )
-        s0_note.setStyleSheet("font-size: 11px; color: #64748b;")
+        s0_note.setStyleSheet("font-size: 11px; color: #94a3b8;")
         s0_note.setWordWrap(True)
         s0l.addWidget(s0_note)
         root.addWidget(s0)
@@ -2069,23 +2098,48 @@ class RifStbControlWindow(QMainWindow):
         s1l.addWidget(self.prov_check_loading)
         root.addWidget(s1)
 
-        # Step 2
+        # Step 2 (Pemula Login Browser 1-Klik vs Teknisi Massal Auth Key)
         s2 = QFrame()
         s2.setProperty("card", "surface")
         s2l = QVBoxLayout(s2)
         s2l.setContentsMargins(16, 14, 16, 14)
         s2l.setSpacing(10)
         s2h = QHBoxLayout()
-        s2h.addWidget(IconBadge("key", "amber", small=True))
-        k2 = QLabel("LANGKAH 2 — IDENTITAS KLIEN & KUNCI TAILSCALE")
+        s2h.addWidget(IconBadge("vpn", "emerald", small=True))
+        k2 = QLabel("LANGKAH 2 — IDENTITAS STB & METODE LOGIN TAILSCALE")
         k2.setProperty("role", "kicker")
         s2h.addWidget(k2, 1)
         s2l.addLayout(s2h)
 
+        msw = QHBoxLayout()
+        msw.setSpacing(8)
+        self.prov_mode_browser_btn = QPushButton("Mode Pemula — Login Browser 1-Klik (0 Auth Key)")
+        self.prov_mode_browser_btn.setProperty("modePill", True)
+        self.prov_mode_browser_btn.setProperty("active", True)
+        self.prov_mode_browser_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.prov_mode_browser_btn.clicked.connect(lambda: self._set_prov_auth_mode("browser"))
+
+        self.prov_mode_key_btn = QPushButton("Mode Teknisi Massal — Pakai Auth Key (10–100+ STB)")
+        self.prov_mode_key_btn.setProperty("modePill", True)
+        self.prov_mode_key_btn.setProperty("active", False)
+        self.prov_mode_key_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.prov_mode_key_btn.clicked.connect(lambda: self._set_prov_auth_mode("authkey"))
+        msw.addWidget(self.prov_mode_browser_btn)
+        msw.addWidget(self.prov_mode_key_btn)
+        msw.addStretch(1)
+        s2l.addLayout(msw)
+
+        self.prov_mode_hint = QLabel(
+            "Disarankan untuk semua pengguna: tidak perlu buat Auth Key atau edit JSON! Cukup klik Pasang di bawah, browser otomatis terbuka, lalu klik 'Connect'."
+        )
+        self.prov_mode_hint.setProperty("role", "muted")
+        self.prov_mode_hint.setWordWrap(True)
+        s2l.addWidget(self.prov_mode_hint)
+
         grid = QGridLayout()
         grid.setSpacing(10)
         self.prov_name_edit = QLineEdit()
-        self.prov_name_edit.setPlaceholderText("Nama Klien (mis. Pak Budi - Pati)")
+        self.prov_name_edit.setPlaceholderText("Nama Klien (mis. STB Ruang Tamu / Pak Budi)")
         self.prov_group_edit = QLineEdit("Klien")
         self.prov_host_edit = QLineEdit()
         self.prov_host_edit.setPlaceholderText("Hostname Tailscale (mis. stb-pak-budi)")
@@ -2096,7 +2150,6 @@ class RifStbControlWindow(QMainWindow):
             ("Nama di Daftar Aplikasi", self.prov_name_edit),
             ("Grup / Lokasi", self.prov_group_edit),
             ("Hostname Tailscale", self.prov_host_edit),
-            ("Tailscale Tag (Opsional)", self.prov_tags_edit),
         ]):
             box = QVBoxLayout()
             box.setSpacing(4)
@@ -2107,16 +2160,39 @@ class RifStbControlWindow(QMainWindow):
             grid.addLayout(box, idx // 2, idx % 2)
         s2l.addLayout(grid)
 
-        kl_key = QLabel("Tailscale Reusable Auth Key (rahasia — hanya dipakai sekali di RAM, tidak pernah disimpan ke disk)")
+        self.prov_authkey_wrap = QFrame()
+        self.prov_authkey_wrap.setProperty("card", "subPanel")
+        self.prov_authkey_wrap.hide()
+        akl = QVBoxLayout(self.prov_authkey_wrap)
+        akl.setContentsMargins(12, 10, 12, 10)
+        akl.setSpacing(8)
+        ak_btns = QHBoxLayout()
+        b_acl = _make_btn("1. Buka Web JSON Editor", "secondary")
+        b_acl.clicked.connect(lambda: self._open_web_url("https://login.tailscale.com/admin/acls/file"))
+        b_copy = _make_btn("2. Salin JSON tag:stb", "primary")
+        b_copy.clicked.connect(self._on_copy_tag_json)
+        b_keys = _make_btn("3. Buat Auth Key di Web", "emerald")
+        b_keys.clicked.connect(lambda: self._open_web_url("https://login.tailscale.com/admin/settings/keys"))
+        ak_btns.addWidget(b_acl)
+        ak_btns.addWidget(b_copy)
+        ak_btns.addWidget(b_keys)
+        ak_btns.addStretch(1)
+        akl.addLayout(ak_btns)
+        kl_tag = QLabel("Tailscale Tag (Opsional — mis. tag:stb agar otomatis bebas expiry):")
+        kl_tag.setProperty("role", "kvKey")
+        akl.addWidget(kl_tag)
+        akl.addWidget(self.prov_tags_edit)
+        kl_key = QLabel("Tailscale Reusable Auth Key (rahasia — hanya dipakai sekali di RAM, tidak pernah disimpan ke disk):")
         kl_key.setProperty("role", "kvKey")
-        s2l.addWidget(kl_key)
+        akl.addWidget(kl_key)
         self.prov_key_edit = QLineEdit()
         self.prov_key_edit.setEchoMode(QLineEdit.EchoMode.Password)
         self.prov_key_edit.setPlaceholderText("tskey-auth-...")
-        s2l.addWidget(self.prov_key_edit)
+        akl.addWidget(self.prov_key_edit)
+        s2l.addWidget(self.prov_authkey_wrap)
 
         ar = QHBoxLayout()
-        self.prov_run_btn = _make_btn("Pasang Tailscale di STB (1-Klik)", "emerald")
+        self.prov_run_btn = _make_btn("Pasang Tailscale (Login Browser 1-Klik)", "emerald")
         self.prov_run_btn.clicked.connect(self._on_prov_run)
         b_rm = _make_btn("Hapus Tailscale dari STB", "danger")
         b_rm.clicked.connect(self._on_prov_remove_ts)
@@ -2126,7 +2202,7 @@ class RifStbControlWindow(QMainWindow):
         s2l.addLayout(ar)
         root.addWidget(s2)
 
-        # Progress Card
+        # Progress Card + Interactive Browser Login Card
         self.prov_prog_card = QFrame()
         self.prov_prog_card.setProperty("card", "surface")
         self.prov_prog_card.hide()
@@ -2145,10 +2221,41 @@ class RifStbControlWindow(QMainWindow):
         self.prov_bar = QProgressBar()
         self.prov_bar.setRange(0, 100)
         pl.addWidget(self.prov_bar)
+
+        self.prov_auth_box = QFrame()
+        self.prov_auth_box.setProperty("card", "updateHeroAvail")
+        self.prov_auth_box.hide()
+        pal = QVBoxLayout(self.prov_auth_box)
+        pal.setContentsMargins(12, 10, 12, 10)
+        pal.setSpacing(6)
+        pa_t = QLabel("Klik tombol 'Connect' pada halaman Tailscale yang baru terbuka di browser Anda!")
+        pa_t.setProperty("role", "cardTitle")
+        pa_t.setWordWrap(True)
+        self.prov_auth_url_lbl = QLabel("")
+        self.prov_auth_url_lbl.setProperty("role", "monoChip")
+        self.prov_auth_url_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        pa_r = QHBoxLayout()
+        b_oa = _make_btn("Buka Link di Browser", "primary")
+        b_oa.clicked.connect(lambda: self._prov_last_auth_url and self._open_web_url(self._prov_last_auth_url))
+        b_ca = _make_btn("Salin Link (untuk HP)", "secondary")
+        b_ca.clicked.connect(self._on_copy_prov_auth_url)
+        pa_r.addWidget(b_oa)
+        pa_r.addWidget(b_ca)
+        pa_r.addStretch(1)
+        pal.addWidget(pa_t)
+        pal.addWidget(self.prov_auth_url_lbl)
+        pal.addLayout(pa_r)
+        pl.addWidget(self.prov_auth_box)
+
         self.prov_result_lbl = QLabel("")
         self.prov_result_lbl.setWordWrap(True)
         self.prov_result_lbl.hide()
         pl.addWidget(self.prov_result_lbl)
+
+        self.prov_expiry_btn = _make_btn("Jadikan Permanen (Buka Web Tailscale → klik ⋯ → Disable key expiry)", "primary")
+        self.prov_expiry_btn.hide()
+        self.prov_expiry_btn.clicked.connect(lambda: self._open_web_url("https://login.tailscale.com/admin/machines"))
+        pl.addWidget(self.prov_expiry_btn)
         root.addWidget(self.prov_prog_card)
 
         root.addStretch(1)
@@ -2251,6 +2358,38 @@ class RifStbControlWindow(QMainWindow):
             f"Siap: {chk.model} • {chk.android_ver} (SDK {chk.sdk_int}) • Arch: {chk.abi} ({chk.ts_arch}) • {root_s} • {ts_s}"
         )
 
+    def _set_prov_auth_mode(self, mode: str) -> None:
+        self._prov_auth_mode = "authkey" if mode == "authkey" else "browser"
+        is_key = self._prov_auth_mode == "authkey"
+        self.prov_authkey_wrap.setVisible(is_key)
+        self.prov_mode_browser_btn.setProperty("active", not is_key)
+        self.prov_mode_key_btn.setProperty("active", is_key)
+        _repolish(self.prov_mode_browser_btn)
+        _repolish(self.prov_mode_key_btn)
+        if is_key:
+            self.prov_mode_hint.setText(
+                "Mode Teknisi Massal: pakai Reusable Auth Key (+ opsional tag:stb) agar bisa pasang 10–100+ STB tanpa klik browser berulang kali."
+            )
+            self.prov_run_btn.setText("Pasang Tailscale (Auth Key 1-Klik)")
+        else:
+            self.prov_mode_hint.setText(
+                "Disarankan untuk semua pengguna: tidak perlu buat Auth Key atau edit JSON! Cukup klik Pasang di bawah, browser otomatis terbuka, lalu klik 'Connect'."
+            )
+            self.prov_run_btn.setText("Pasang Tailscale (Login Browser 1-Klik)")
+
+    def _on_copy_prov_auth_url(self) -> None:
+        if not self._prov_last_auth_url:
+            return
+        QApplication.clipboard().setText(self._prov_last_auth_url)
+        self._toast("Link login Tailscale disalin! Tempel di browser HP/PC lalu klik Connect.")
+
+    def _on_prov_auth_url(self, url: str) -> None:
+        self._prov_last_auth_url = url
+        self.prov_auth_url_lbl.setText(url)
+        self.prov_auth_box.show()
+        self._log(f"Link login Tailscale STB siap: {url}")
+        self._open_web_url(url)
+
     def _on_prov_run(self) -> None:
         if self._provisioning:
             return
@@ -2259,22 +2398,33 @@ class RifStbControlWindow(QMainWindow):
         name = self.prov_name_edit.text().strip() or f"STB {ip}"
         group = self.prov_group_edit.text().strip() or "Klien"
         hostname = self.prov_host_edit.text().strip() or name
-        tags = self.prov_tags_edit.text().strip()
-        auth_key = self.prov_key_edit.text().strip()
+        mode = self._prov_auth_mode
+        tags = self.prov_tags_edit.text().strip() if mode == "authkey" else ""
+        auth_key = self.prov_key_edit.text().strip() if mode == "authkey" else ""
         if not ip:
             self._toast("Isi IP lokal STB terlebih dahulu.")
             return
-        if not auth_key.startswith("tskey-"):
-            self._toast("Masukkan Tailscale Auth Key yang valid (tskey-auth-...).")
+        if mode == "authkey" and not auth_key.startswith("tskey-"):
+            self._toast("Masukkan Tailscale Auth Key yang valid (tskey-auth-...), atau pindah ke Mode Pemula tanpa Auth Key!")
             return
         self._provisioning = True
+        self._prov_last_auth_url = ""
         self.prov_run_btn.setEnabled(False)
         self.prov_prog_card.show()
+        self.prov_auth_box.hide()
         self.prov_result_lbl.hide()
+        self.prov_expiry_btn.hide()
 
         def worker() -> None:
             res = provision_tailscale_on_stb(
-                ip, port, hostname, auth_key, tags=tags, on_progress=lambda f, s: self.bridge.prov_progress.emit(f, s)
+                ip,
+                port,
+                hostname,
+                auth_key,
+                tags=tags,
+                on_progress=lambda f, s: self.bridge.prov_progress.emit(f, s),
+                auth_mode=mode,
+                on_auth_url=lambda u: self.bridge.prov_auth_url.emit(u),
             )
             self.bridge.prov_finished.emit(res, ip, port, name, group)
 
@@ -2289,12 +2439,21 @@ class RifStbControlWindow(QMainWindow):
     def _on_prov_finished(self, res: ProvisionResult, lan_ip: str, port: int, name: str, group: str) -> None:
         self._provisioning = False
         self.prov_run_btn.setEnabled(True)
+        self.prov_auth_box.hide()
         self.prov_result_lbl.show()
         if res.ok:
             self.prov_result_lbl.setStyleSheet(
                 "background: rgba(16,185,129,0.14); border: 1px solid rgba(16,185,129,0.40); border-radius: 10px; padding: 10px; color: #34d399; font-weight: 600;"
             )
-            self.prov_result_lbl.setText(f"{res.message}\nSTB otomatis disimpan ke Daftar STB (Tailscale: {res.tailscale_ip}, LAN: {lan_ip}).")
+            exp_note = (
+                "\nTips agar permanen seumur hidup (bebas batas 6 bulan): klik tombol di bawah lalu pilih '⋯ → Disable key expiry' pada STB ini."
+                if res.auth_mode == "browser"
+                else ""
+            )
+            self.prov_result_lbl.setText(
+                f"{res.message}\nSTB otomatis disimpan ke Daftar STB (Tailscale: {res.tailscale_ip}, LAN: {lan_ip}).{exp_note}"
+            )
+            self.prov_expiry_btn.setVisible(res.auth_mode == "browser")
             self.prov_key_edit.clear()
             dev = self.fleet.find_by_ip(res.tailscale_ip) or self.fleet.find_by_ip(lan_ip) or StbDevice()
             dev.name = name

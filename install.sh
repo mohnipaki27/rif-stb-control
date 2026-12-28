@@ -8,7 +8,7 @@ set -euo pipefail
 
 APP_SLUG="rif-stb-control"
 APP_NAME="RIF STB Control"
-APP_VER="8.0.0"
+APP_VER="8.1.0"
 SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 INSTALL_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/$APP_SLUG"
 BIN_DIR="$HOME/.local/bin"
@@ -136,6 +136,7 @@ else
         sudo pacman -Sy --needed ${AUTO_YES:+--noconfirm} "${PKGS[@]}"
         if [[ "$IS_WSL" -eq 0 ]] && systemctl list-unit-files tailscaled.service >/dev/null 2>&1; then
           sudo systemctl enable --now tailscaled >/dev/null 2>&1 || true
+          sudo tailscale set --operator="$USER" >/dev/null 2>&1 || true
         fi
         ;;
       apt)
@@ -144,9 +145,10 @@ else
         sudo apt-get update
         sudo DEBIAN_FRONTEND=noninteractive apt-get install -y "${PKGS[@]}"
         if ! has_ts; then
-          ui_info "Memasang Tailscale resmi dari tailscale.com..."
+          ui_info "Memasang Tailscale + Tailscale CLI resmi dari tailscale.com..."
           curl -fsSL https://tailscale.com/install.sh | sh
         fi
+        [[ "$IS_WSL" -eq 0 ]] && sudo tailscale set --operator="$USER" >/dev/null 2>&1 || true
         ;;
       dnf)
         PKGS=(python3 python3-gobject python3-cairo gtk4 libadwaita android-tools curl tar)
@@ -156,15 +158,17 @@ else
           sudo dnf install -y scrcpy || ui_warn "scrcpy belum tersedia di repo default Fedora (opsional: aktifkan RPMFusion / COPR zeno/scrcpy)."
         fi
         if ! has_ts; then
-          ui_info "Memasang Tailscale resmi dari tailscale.com..."
+          ui_info "Memasang Tailscale + Tailscale CLI resmi dari tailscale.com..."
           curl -fsSL https://tailscale.com/install.sh | sh
         fi
+        [[ "$IS_WSL" -eq 0 ]] && sudo tailscale set --operator="$USER" >/dev/null 2>&1 || true
         ;;
       zypper)
         PKGS=(python3 python3-gobject python3-gobject-cairo gtk4 typelib-1_0-Gtk-4_0 typelib-1_0-Adw-1 android-tools scrcpy tailscale curl tar)
         has_terminal || PKGS+=(kitty)
         sudo zypper --non-interactive install "${PKGS[@]}" || true
         [[ "$IS_WSL" -eq 0 ]] && sudo systemctl enable --now tailscaled >/dev/null 2>&1 || true
+        [[ "$IS_WSL" -eq 0 ]] && sudo tailscale set --operator="$USER" >/dev/null 2>&1 || true
         ;;
       *)
         ui_warn "Package manager '${PKG_MGR}' tidak dikenali. Pasang manual: python3, gtk4, libadwaita, pygobject, pycairo, adb, scrcpy, tailscale."
@@ -249,7 +253,7 @@ check_row() {
 check_row "GTK 4 + Libadwaita + Cairo" "1"
 check_row "ADB (Platform Tools)"       "$(has_adb && echo 1 || echo 0)"
 check_row "Scrcpy (Remote Layar)"      "$(has_scrcpy && echo 1 || echo 0)"
-check_row "Tailscale (Remote Jauh)"    "$(has_ts && echo 1 || echo 0)"
+check_row "Tailscale + CLI (Remote Jauh)" "$(has_ts && echo 1 || echo 0)"
 check_row "Terminal Emulator"          "$(has_terminal && echo 1 || echo 0)"
 
 printf '\n%s╭──────────────────────────────────────────────────────────────╮%s\n' "$GRN" "$RST"

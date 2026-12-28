@@ -52,8 +52,8 @@ jobs:
             *Developed by **Ruang Rifai***
 
             ### 🪟 Windows 10 / 11 (64-bit) — Langsung Pakai!
-            - **`RIF-STB-Control-v8.0.0-Windows-Setup.exe`** — Installer modern (sudah **include Python, `adb.exe`, `scrcpy.exe`, dan opsi installer resmi Tailscale Windows** — aman langsung timpa versi lama tanpa pop-up `adb.exe` nyangkut).
-            - **`RIF-STB-Control-v8.0.0-Windows-Portable.zip`** — Versi portable tanpa install.
+            - **`RIF-STB-Control-v8.1.0-Windows-Setup.exe`** — Installer modern (sudah **include Python, `adb.exe`, `scrcpy.exe`, dan installer resmi Tailscale + Tailscale CLI Windows** — aman langsung timpa versi lama tanpa pop-up `adb.exe` nyangkut).
+            - **`RIF-STB-Control-v8.1.0-Windows-Portable.zip`** — Versi portable tanpa install.
             - **`SHA256SUMS.txt`** — Checksum SHA-256 resmi untuk verifikasi keaslian file.
 
             ### 🐧 Linux (Arch/CachyOS, Ubuntu/Debian/Mint, Fedora, openSUSE)
@@ -67,14 +67,14 @@ jobs:
             - File `.exe` dan `.zip` ini dibangun **100% otomatis dari source code publik** oleh server GitHub Actions (bukan di-compile di komputer pribadi) dan dilengkapi **GitHub Build Provenance Attestation** serta **`SHA256SUMS.txt`**.
             - Jika Windows SmartScreen muncul saat pertama kali menjalankan `.exe` (*karena proyek open-source indie belum memakai sertifikat komersial berbayar*), klik **More info → Run anyway** — atau verifikasi hash-nya dulu di PowerShell:
               ```powershell
-              Get-FileHash RIF-STB-Control-v8.0.0-Windows-Setup.exe -Algorithm SHA256
+              Get-FileHash RIF-STB-Control-v8.1.0-Windows-Setup.exe -Algorithm SHA256
               ```
 
-            ### ✨ Yang Baru di v8.0.0
-            - **Verifikasi Package ID & Versi APK Cerdas:** Upload `.apk` langsung dari baris aplikasi di menu Aplikasi Terinstall maupun Install/Update APK — otomatis mendeteksi Update, Versi Sama, Downgrade, Install Baru, atau Peringatan Merah jika salah download / Package ID mod berbeda.
-            - **Dialog `Kirim Pesan` Dashboard (Timer Otomatis Hilang + Upload Foto):** Kirim pesan izin kontrol atau pengumuman langsung ke layar TV lengkap dengan durasi detik/menit (otomatis hilang sendiri) dan lampiran foto.
-            - **Upload Foto QRIS & Gambar Kustom di Banner Lock / Tagihan + Pisahkan STB Pribadi:** Tambahkan foto QRIS/rekening di Banner Jatuh Tempo, gambar perbaikan di Kunci STB, serta tombol 1-klik keluarkan STB pribadi dari daftar sewa.
-            - **Ikon Aplikasi Beranimasi, File Explorer Pro (Download ke PC), Highlight Uptime & Refresh Ultra-Ringan:** Ikon asli beranimasi di kartu Aktif di TV & Terakhir Dibuka, File Explorer cepat dengan Save As + Rename + Folder Baru + Install APK, sinkronisasi indikator Relay Tailscale, chip Uptime detail, dan live refresh 0 `su -c`.
+            ### ✨ Yang Baru di v8.1.0
+            - **Setup Tailscale Mode Pemula (1-Klik Login Browser — Tanpa Auth Key & Tanpa Edit JSON!):** Cukup isi nama STB lalu klik Pasang Tailscale — aplikasi otomatis menangkap link login dari Tailscale CLI dan membuka browser (plus tombol Salin Link untuk HP), tinggal klik Connect dan STB langsung tersambung + tersimpan otomatis!
+            - **Hotfix Permanen Bug `90% Login Tailscale gagal: Timeout`:** Kini memasang bundel sertifikat TLS `ca-certificates.crt` + `SSL_CERT_FILE` di daemon & script boot Magisk STB (serta pra-cek internet & jam STB) sehingga tidak lagi gagal TLS/timeout di STB Android 9 (B860H/HG680P).
+            - **Tombol 1-Klik `Login Tailscale PC (CLI)` & `Disable Key Expiry`:** Login Tailscale di PC langsung dari Sidebar/Wizard lewat Tailscale CLI tanpa buka terminal, plus pintasan 1-klik ke halaman Machines untuk menjadikan koneksi STB permanen.
+            - **Mode Teknisi Massal (10–100+ STB) Tetap Tersedia:** Cukup pindah tab ke Mode Teknisi Massal bila ingin mendaftarkan puluhan STB pakai Reusable Auth Key + `tag:stb`.
           files: |
             release_out/*.exe
             release_out/*.zip
