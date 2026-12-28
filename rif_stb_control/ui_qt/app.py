@@ -121,6 +121,7 @@ from ..core.stb_tools import (
     UpdateCheckResult,
     backup_app_data,
     check_app_update,
+    download_and_install_update,
     get_boot_app,
     get_display_info,
     get_recent_logcat,
@@ -201,6 +202,8 @@ class UiBridge(QObject):
     bg_finished = Signal(bool, str, object)
     ts_account_loaded = Signal(object, bool)
     update_checked = Signal(object, bool)
+    update_install_prog = Signal(float, str)
+    update_install_done = Signal(bool, str, bool)
     net_disp_loaded = Signal(object, object, str)
     billing_refresh = Signal()
     show_text = Signal(str, str)
@@ -259,6 +262,8 @@ class RifStbControlWindow(QMainWindow):
         self._lock_selected_pkgs: set[str] = set()
         self._lock_use_selective: bool = False
         self._latest_update_url: str = ""
+        self._latest_update_result: Optional[UpdateCheckResult] = None
+        self._updating_app: bool = False
         self._boot_app_pkg: str = ""
 
         if self.fleet.devices and not self.fleet.get(self.cfg.active_device_id):
@@ -325,6 +330,8 @@ class RifStbControlWindow(QMainWindow):
         b.bg_finished.connect(self._on_bg_finished)
         b.ts_account_loaded.connect(self._on_tailscale_account_loaded)
         b.update_checked.connect(self._on_update_checked)
+        b.update_install_prog.connect(self._on_update_install_progress)
+        b.update_install_done.connect(self._on_update_install_done)
         b.net_disp_loaded.connect(self._render_network_and_display_info)
         b.billing_refresh.connect(self._render_billing_page)
         b.billing_refresh.connect(self._render_fleet_list)
@@ -403,8 +410,8 @@ class RifStbControlWindow(QMainWindow):
         self.update_banner_lbl.setProperty("role", "cardTitle")
         self.update_banner_lbl.setWordWrap(True)
         ubl.addWidget(self.update_banner_lbl, 1)
-        b_uo = _make_btn("Unduh Update", "primary")
-        b_uo.clicked.connect(lambda: self._latest_update_url and webbrowser.open(self._latest_update_url))
+        b_uo = _make_btn("Lihat & Pasang Otomatis", "primary")
+        b_uo.clicked.connect(lambda: self._switch_page("updates"))
         b_uc = _make_btn("✕", "secondary")
         b_uc.setFixedWidth(34)
         b_uc.clicked.connect(lambda: self.update_banner.hide())
@@ -426,6 +433,7 @@ class RifStbControlWindow(QMainWindow):
             ("remote", self._build_remote_page()),
             ("lock", self._build_lock_page()),
             ("files", self._build_files_system_page()),
+            ("updates", self._build_updates_page()),
             ("settings", self._build_settings_page()),
         ]
         for key, widget in pages:
@@ -593,6 +601,28 @@ class RifStbControlWindow(QMainWindow):
         add_nav("files", "File, Jaringan & Sistem", is_ctrl=True)
 
         add_sec("APLIKASI")
+        upd_btn = QPushButton()
+        upd_btn.setProperty("navBtn", True)
+        upd_btn.setProperty("active", False)
+        upd_btn.setMinimumHeight(36)
+        upd_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        ubl_nav = QHBoxLayout(upd_btn)
+        ubl_nav.setContentsMargins(12, 0, 10, 0)
+        ubl_nav.setSpacing(6)
+        ul_lbl = QLabel("Cek Pembaruan")
+        ul_lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        ul_lbl.setStyleSheet("font-size: 13px; font-weight: 600; color: #94a3b8; background: transparent;")
+        self.sidebar_update_badge = QLabel("NEW")
+        self.sidebar_update_badge.setProperty("navPill", "ready")
+        self.sidebar_update_badge.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.sidebar_update_badge.hide()
+        ubl_nav.addWidget(ul_lbl, 1)
+        ubl_nav.addWidget(self.sidebar_update_badge)
+        upd_btn.clicked.connect(lambda: self._switch_page("updates"))
+        self._nav_buttons["updates"] = upd_btn
+        self._updates_nav_lbl = ul_lbl
+        lay.addWidget(upd_btn)
+
         add_nav("settings", "Pengaturan")
 
         lay.addStretch(1)
@@ -780,6 +810,7 @@ class RifStbControlWindow(QMainWindow):
             "remote": "Remote TV & Pesan Layar",
             "lock": "Kunci STB & Jadwal (Sewa / Parental)",
             "files": "File, Jaringan & Sistem STB",
+            "updates": "Cek Pembaruan Aplikasi",
             "settings": "Pengaturan",
         }
         self._active_page_key = page_key
@@ -796,6 +827,9 @@ class RifStbControlWindow(QMainWindow):
         if hasattr(self, "_billing_nav_lbl"):
             bc = "#ffffff" if page_key == "billing" else "#94a3b8"
             self._billing_nav_lbl.setStyleSheet(f"font-size: 13px; font-weight: 600; color: {bc}; background: transparent;")
+        if hasattr(self, "_updates_nav_lbl"):
+            uc = "#ffffff" if page_key == "updates" else "#94a3b8"
+            self._updates_nav_lbl.setStyleSheet(f"font-size: 13px; font-weight: 600; color: {uc}; background: transparent;")
         if page_key == "billing":
             self._render_billing_page()
         elif page_key == "apps" and not self._installed_apps and self.status.connected:
@@ -806,6 +840,8 @@ class RifStbControlWindow(QMainWindow):
                 self._load_lock_state()
         elif page_key == "files" and self.status.connected:
             self._load_network_and_display_info()
+        elif page_key == "updates" and self._latest_update_result is None:
+            self._check_for_updates(manual=False)
 
     def _device_dropdown_entry(self, dev: StbDevice) -> tuple[QIcon, str]:
         ip = dev.preferred_ip() or "-"
@@ -2382,7 +2418,7 @@ class RifStbControlWindow(QMainWindow):
         self.btn_home_now = QPushButton("Ke Home TV")
         self.btn_home_now.setProperty("dock", "home")
         self.btn_home_now.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_home_now.clicked.connect(lambda: self._send_key("KEYCODE_HOME"))
+        self.btn_home_now.clicked.connect(self._on_home_or_wake_now)
         self.btn_stop_now = QPushButton("Hentikan App")
         self.btn_stop_now.setProperty("dock", "stop")
         self.btn_stop_now.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -2477,8 +2513,12 @@ class RifStbControlWindow(QMainWindow):
             ("Kirim File", "Upload ke STB", "upload", "sky", lambda: self._on_push_file(), False),
             ("Settings TV", "Setelan Android", "gear", "blue", self._on_open_tv_settings, False),
             ("Restart Tailscale", "Segarkan VPN STB", "vpn", "amber", self._on_restart_tailscale, False),
-            ("Sleep / Wake", "Standby layar TV", "moon", "amber", lambda: self._send_key("KEYCODE_POWER"), False),
+            ("Sleep / Wake", "Tidurkan / bangunkan TV", "moon", "amber", self._on_toggle_sleep_wake, False),
             ("Reboot STB", "Restart perangkat", "reboot", "coral", self._on_reboot_stb, True),
+            ("Matikan STB", "Power Off total", "reboot", "coral", self._on_shutdown_stb, True),
+            ("Kunci STB", "Banner tagihan / sleep", "key", "coral", lambda: self._switch_page("lock"), False),
+            ("Pesan ke TV", "Tampil banner di layar", "tv", "emerald", lambda: self._switch_page("remote"), False),
+            ("Cek Pembaruan", "Update otomatis 1-klik", "vpn", "sky", lambda: (self._switch_page("updates"), self._check_for_updates(manual=True)), False),
         ]
         for idx, (title, sub, glyph, tone, cb, danger) in enumerate(tiles):
             tb = TileButton(title, sub, glyph, tone, danger=danger)
@@ -3584,8 +3624,14 @@ class RifStbControlWindow(QMainWindow):
 
     def _on_shutdown_stb(self) -> None:
         serial = self._require_connected()
-        if serial and QMessageBox.question(self, "Matikan STB Total (Shutdown)?", "STB akan mati total hingga power dinyalakan kembali.") == QMessageBox.StandardButton.Yes:
-            self._run_bg(lambda: shutdown_stb(serial), "Mematikan STB...")
+        dev = self._active_device()
+        nm = dev.name if dev else serial
+        if serial and QMessageBox.question(
+            self,
+            f"Matikan Total (Power Off) {nm}?",
+            f"Target STB: {nm} ({serial})\n\nSTB akan dimatikan TOTAL (Power Off — bukan Sleep). STB tidak dapat diakses lewat jaringan sampai tombol power / adaptor listrik dinyalakan kembali di lokasi.",
+        ) == QMessageBox.StandardButton.Yes:
+            self._run_bg(lambda: shutdown_stb(serial), f"Mematikan total {nm}...")
 
     def _on_start_timer(self) -> None:
         serial = self._require_connected()
@@ -3910,6 +3956,149 @@ class RifStbControlWindow(QMainWindow):
         ).start()
 
     # ------------------------------------------------------------------
+    # PAGE 6B: CEK PEMBARUAN & 1-KLIK AUTO-UPDATER
+    # ------------------------------------------------------------------
+    def _build_updates_page(self) -> QWidget:
+        sc = QScrollArea()
+        sc.setWidgetResizable(True)
+        host = QWidget()
+        root = QVBoxLayout(host)
+        root.setContentsMargins(22, 18, 22, 24)
+        root.setSpacing(14)
+
+        hero = QFrame()
+        hero.setProperty("card", "surface")
+        hl = QHBoxLayout(hero)
+        hl.setContentsMargins(18, 16, 18, 16)
+        hl.setSpacing(14)
+        if self._icon_png.exists():
+            pic = QLabel()
+            pic.setPixmap(QPixmap(str(self._icon_png)).scaled(48, 48, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
+            hl.addWidget(pic)
+        else:
+            hl.addWidget(IconBadge("vpn", "sky"))
+
+        ht = QVBoxLayout()
+        ht.setSpacing(4)
+        hl1 = QHBoxLayout()
+        hl1.setSpacing(10)
+        t1 = QLabel(f"{__app_name__} v{__version__}")
+        t1.setProperty("role", "pageTitle")
+        self.upd_status_badge = QLabel("Belum Dicek")
+        self.upd_status_badge.setProperty("badge", "neutral")
+        hl1.addWidget(t1)
+        hl1.addWidget(self.upd_status_badge)
+        hl1.addStretch(1)
+        ht.addLayout(hl1)
+        self.upd_sub_lbl = QLabel("Periksa rilis terbaru langsung dari GitHub Releases. Jika ada pembaruan, kamu bisa memasangnya otomatis dalam 1 klik tanpa repot.")
+        self.upd_sub_lbl.setProperty("role", "pageSub")
+        self.upd_sub_lbl.setWordWrap(True)
+        ht.addWidget(self.upd_sub_lbl)
+        hl.addLayout(ht, 1)
+
+        self.upd_check_btn = _make_btn("Cek Pembaruan", "primary")
+        self.upd_check_btn.clicked.connect(lambda: self._check_for_updates(manual=True))
+        hl.addWidget(self.upd_check_btn)
+        root.addWidget(hero)
+
+        self.upd_loading = ModernLoadingBannerWidget(
+            "Memeriksa Pembaruan dari GitHub Releases...",
+            "Mengecek versi terbaru RIF STB Control...",
+        )
+        root.addWidget(self.upd_loading)
+
+        dc = QFrame()
+        dc.setProperty("card", "surface")
+        dl = QVBoxLayout(dc)
+        dl.setContentsMargins(16, 14, 16, 14)
+        dl.setSpacing(12)
+
+        dh = QHBoxLayout()
+        dh.addWidget(IconBadge("apk", "emerald", small=True))
+        self.upd_detail_title = QLabel("STATUS VERSI & CATATAN RILIS")
+        self.upd_detail_title.setProperty("role", "kicker")
+        self.upd_date_lbl = QLabel("")
+        self.upd_date_lbl.setProperty("role", "muted")
+        dh.addWidget(self.upd_detail_title, 1)
+        dh.addWidget(self.upd_date_lbl)
+        dl.addLayout(dh)
+
+        self.upd_prog_box = QFrame()
+        self.upd_prog_box.setProperty("card", "subPanel")
+        self.upd_prog_box.hide()
+        pl = QVBoxLayout(self.upd_prog_box)
+        pl.setContentsMargins(12, 10, 12, 10)
+        pl.setSpacing(6)
+        self.upd_prog_stage = QLabel("Menyiapkan...")
+        self.upd_prog_stage.setProperty("role", "cardTitle")
+        self.upd_prog_stage.setWordWrap(True)
+        self.upd_prog_bar = QProgressBar()
+        self.upd_prog_bar.setRange(0, 100)
+        pl.addWidget(self.upd_prog_stage)
+        pl.addWidget(self.upd_prog_bar)
+        dl.addWidget(self.upd_prog_box)
+
+        ar = QHBoxLayout()
+        ar.setSpacing(8)
+        self.upd_install_btn = _make_btn("Unduh & Pasang Otomatis (1-Klik)", "emerald")
+        self.upd_install_btn.setEnabled(False)
+        self.upd_install_btn.clicked.connect(self._on_install_app_update)
+        self.upd_browser_btn = _make_btn("Lihat di GitHub", "secondary")
+        self.upd_browser_btn.clicked.connect(lambda: webbrowser.open(self._latest_update_url or "https://github.com/mohnipaki27/rif-stb-control/releases/latest"))
+        ar.addWidget(self.upd_install_btn)
+        ar.addWidget(self.upd_browser_btn)
+        ar.addStretch(1)
+        dl.addLayout(ar)
+
+        self.upd_changelog_view = QPlainTextEdit()
+        self.upd_changelog_view.setReadOnly(True)
+        self.upd_changelog_view.setMinimumHeight(220)
+        self.upd_changelog_view.setPlainText("Klik 'Cek Pembaruan' untuk melihat catatan rilis terbaru dari GitHub.")
+        dl.addWidget(self.upd_changelog_view, 1)
+
+        root.addWidget(dc, 1)
+        sc.setWidget(host)
+        return sc
+
+    def _on_install_app_update(self) -> None:
+        if self._updating_app or not self._latest_update_result or not self._latest_update_result.has_update:
+            return
+        res = self._latest_update_result
+        self._updating_app = True
+        self.upd_install_btn.setEnabled(False)
+        self.upd_check_btn.setEnabled(False)
+        self.upd_prog_box.show()
+        self.upd_prog_bar.setValue(5)
+        self.upd_prog_stage.setText(f"Memulai unduhan RIF STB Control v{res.latest_version}...")
+
+        def worker() -> None:
+            ok, msg, need_exit = download_and_install_update(
+                res,
+                on_progress=lambda frac, stage: self.bridge.update_install_prog.emit(frac, stage),
+            )
+            self.bridge.update_install_done.emit(ok, msg, need_exit)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_update_install_progress(self, frac: float, stage: str) -> None:
+        self.upd_prog_bar.setValue(int(max(0.0, min(1.0, frac)) * 100))
+        self.upd_prog_stage.setText(stage)
+
+    def _on_update_install_done(self, ok: bool, msg: str, need_exit: bool) -> None:
+        self._updating_app = False
+        self.upd_check_btn.setEnabled(True)
+        self.upd_prog_stage.setText(msg)
+        self._toast(msg)
+        self._log(("OK: " if ok else "ERROR: ") + msg)
+        if ok and need_exit:
+            self.upd_prog_bar.setValue(100)
+            # On Windows, Inno Setup /SILENT is already running and will replace files + relaunch!
+            if sys.platform == "win32":
+                QTimer.singleShot(1400, lambda: QApplication.quit())
+        else:
+            self.upd_install_btn.setEnabled(bool(self._latest_update_result and self._latest_update_result.has_update))
+
+    # ------------------------------------------------------------------
     # PAGE 7: SETTINGS
     # ------------------------------------------------------------------
     def _build_settings_page(self) -> QWidget:
@@ -3978,7 +4167,7 @@ class RifStbControlWindow(QMainWindow):
         self.res_combo = QComboBox()
         self.res_combo.addItems(["480p (Paling ringan)", "540p", "640p (Ringan)", "720p", "1080p", "Asli (Original)"])
         self.res_combo.currentIndexChanged.connect(self._on_settings_changed)
-        self.bitrate_keys = ["1M", "1.5M", "2M", "4M", "8M", "12M"]
+        self.bitrate_keys = ["1M", "1500K", "2M", "4M", "8M", "12M"]
         self.bitrate_combo = QComboBox()
         self.bitrate_combo.addItems(["1 Mbps", "1.5 Mbps", "2 Mbps", "4 Mbps", "8 Mbps", "12 Mbps"])
         self.bitrate_combo.currentIndexChanged.connect(self._on_settings_changed)
@@ -4134,23 +4323,61 @@ class RifStbControlWindow(QMainWindow):
     def _check_for_updates(self, manual: bool = False) -> None:
         if manual:
             self._toast("Memeriksa versi terbaru di GitHub...")
+        if hasattr(self, "upd_loading"):
+            self.upd_loading.set_loading(True)
         threading.Thread(
             target=lambda: self.bridge.update_checked.emit(check_app_update(__version__), manual),
             daemon=True,
         ).start()
 
     def _on_update_checked(self, res: UpdateCheckResult, manual: bool) -> None:
-        if res.has_update:
+        self._latest_update_result = res
+        if hasattr(self, "upd_loading"):
+            self.upd_loading.set_loading(False)
+        if res.release_url:
             self._latest_update_url = res.release_url
+
+        if hasattr(self, "upd_status_badge"):
+            if res.has_update:
+                self.upd_status_badge.setText(f"Update Tersedia: v{res.latest_version}")
+                self.upd_status_badge.setProperty("badge", "amber")
+                self.upd_sub_lbl.setText(
+                    f"Versi baru RIF STB Control v{res.latest_version} tersedia (kamu memakai v{__version__}). Klik 'Unduh & Pasang Otomatis' di bawah!"
+                )
+                self.upd_detail_title.setText(f"PEMBARUAN TERSEDIA — v{res.latest_version}")
+                self.upd_date_lbl.setText(f"Dirilis {res.published_at}" if res.published_at else "")
+                self.upd_install_btn.setEnabled(True)
+                self.upd_changelog_view.setPlainText(res.changelog or res.summary or f"Rilis terbaru v{res.latest_version}.")
+            elif res.checked:
+                self.upd_status_badge.setText("Versi Terbaru (Latest)")
+                self.upd_status_badge.setProperty("badge", "online")
+                self.upd_sub_lbl.setText(
+                    f"Kamu sudah menggunakan versi paling baru (v{__version__} • Latest Release: v{res.latest_version or __version__})."
+                )
+                self.upd_detail_title.setText(f"CATATAN RILIS SAAT INI — v{res.latest_version or __version__}")
+                self.upd_date_lbl.setText(f"Dirilis {res.published_at}" if res.published_at else "")
+                self.upd_install_btn.setEnabled(False)
+                self.upd_changelog_view.setPlainText(res.changelog or "Aplikasi sudah versi terbaru.")
+            else:
+                self.upd_status_badge.setText("Gagal Cek")
+                self.upd_status_badge.setProperty("badge", "offline")
+                self.upd_sub_lbl.setText(f"Tidak dapat menghubungi GitHub Releases ({res.error or 'cek internet'}).")
+                self.upd_install_btn.setEnabled(False)
+            _repolish(self.upd_status_badge)
+
+        if hasattr(self, "sidebar_update_badge"):
+            self.sidebar_update_badge.setVisible(bool(res.has_update))
+
+        if res.has_update:
             self.update_banner_lbl.setText(
                 f"Versi baru RIF STB Control v{res.latest_version} tersedia! (Terpasang: v{__version__})"
             )
             self.update_banner.show()
             if manual:
-                self._toast(f"Update tersedia: v{res.latest_version}!")
+                self._toast(f"Update tersedia: v{res.latest_version}! Klik Pasang Otomatis.")
         elif manual:
             if res.checked:
-                self._toast(f"RIF STB Control v{__version__} sudah versi terbaru!")
+                self._toast(f"RIF STB Control v{__version__} sudah versi terbaru (Latest)!")
             else:
                 self._toast("Gagal mengecek update (cek koneksi internet).")
 
@@ -4187,7 +4414,11 @@ class RifStbControlWindow(QMainWindow):
         self._schedule_auto_refresh()
 
     def _update_mode_labels(self) -> None:
-        self.header_mode_badge.setText(f"Auto {self.cfg.refresh_interval} dtk" if self.cfg.auto_refresh else "On-Demand • 0% Loop")
+        if self.cfg.auto_refresh:
+            pause_s = " • Jeda tak fokus" if self.cfg.pause_when_unfocused else ""
+            self.header_mode_badge.setText(f"Live {self.cfg.refresh_interval} dtk{pause_s}")
+        else:
+            self.header_mode_badge.setText("On-Demand • 0% Loop")
         codec, max_sz, br, fps = resolve_scrcpy_profile(self.cfg, self.status)
         res = "Asli" if max_sz == "0" else f"{max_sz}p"
         freq = f"{self.status.cpu_freq_mhz} MHz ({self.status.cpu_gov})" if self.status.cpu_freq_mhz else "—"
@@ -4217,7 +4448,8 @@ class RifStbControlWindow(QMainWindow):
         self._probing = True
         if hasattr(self, "dash_loading_bar"):
             self.dash_loading_bar.show()
-        self._set_status_state("checking", "Memeriksa...")
+        if manual or not self.status.connected:
+            self._set_status_state("checking", "Memeriksa...")
 
         def worker() -> None:
             st = probe_device(dev)
@@ -4242,38 +4474,72 @@ class RifStbControlWindow(QMainWindow):
             dev.last_rooted = st.is_rooted
             self.fleet.save()
 
-            self._set_status_state("online", "Tersambung")
+            is_asleep = not st.screen_awake
+            is_lockscr = st.screen_state == "LOCKSCREEN"
+            if is_asleep:
+                self._set_status_state("sleep", "Tersambung • Mode Sleep")
+            elif is_lockscr:
+                self._set_status_state("sleep", "Tersambung • Lockscreen")
+            else:
+                self._set_status_state("online", "Tersambung • Layar Nyala")
             root_tag = "Root Magisk" if st.is_rooted else "Non-Root"
-            self.hero_subtitle.setText(f"{st.model} • {st.android_ver} (SDK {st.sdk_int}) • {st.abi} • {root_tag}")
+            scr_tag = "Sleep / Standby" if is_asleep else ("Lockscreen" if is_lockscr else "Layar Nyala")
+            self.hero_subtitle.setText(f"{st.model} • {st.android_ver} (SDK {st.sdk_int}) • {st.abi} • {root_tag} • {scr_tag}")
             self.chip_ip.setText(st.serial)
             self.chip_route.setText(st.via_label)
             ps = f"{st.latency_ms:.0f} ms" if st.latency_ms is not None else "—"
             self.chip_ping.setText(f"Ping {ps}")
             self.chip_uptime.setText(f"Uptime {st.uptime_str}")
             self.side_ip_lbl.setText(f"{dev.name} • {st.active_ip}")
-            self.side_meta_lbl.setText(f"Ping {ps} • {st.via_label}")
+            self.side_meta_lbl.setText(f"{scr_tag} • Ping {ps}")
+            self.btn_home_now.setText("Bangunkan TV" if is_asleep else "Ke Home TV")
 
-            self.now_app_lbl.setText(st.foreground_name or "Home / Launcher")
-            act = f" ({st.foreground_activity})" if st.foreground_activity else ""
-            self.now_pkg_lbl.setText(f"{st.foreground_pkg or '—'}{act}")
-            self.btn_stop_now.setEnabled(bool(st.foreground_pkg) and "launcher" not in st.foreground_pkg.lower())
-
-            if st.foreground_is_video:
+            if is_asleep:
+                self.now_app_lbl.setText("Layar TV Sedang Sleep / Standby")
+                self.now_pkg_lbl.setText(f"Status Power: {st.wakefulness} • App terakhir: {st.foreground_name or 'Launcher'}")
+                self.btn_stop_now.setEnabled(False)
+                self.live_bars.set_mode("offline")
+                self.now_showcase.setProperty("card", "nowShowcaseVideo")
+                self.now_icon_badge.set_tone("amber")
+                self.now_mode_badge.setText("Sleep / Lampu Merah")
+                self.now_mode_badge.setProperty("badge", "amber")
+                self.now_hint_lbl.setText("STB online (Tailscale aktif), tetapi layar TV sedang tidur/standby (lampu merah). Klik 'Bangunkan TV' jika ingin menyalakan layar.")
+                self.now_hint_box.show()
+            elif is_lockscr:
+                self.now_app_lbl.setText("Layar TV di Lockscreen")
+                self.now_pkg_lbl.setText(f"Keyguard aktif • App latar: {st.foreground_name or 'Launcher'}")
+                self.btn_stop_now.setEnabled(False)
+                self.live_bars.set_mode("offline")
+                self.now_showcase.setProperty("card", "nowShowcaseVideo")
+                self.now_icon_badge.set_tone("amber")
+                self.now_mode_badge.setText("Lockscreen")
+                self.now_mode_badge.setProperty("badge", "amber")
+                self.now_hint_lbl.setText("STB berada di layar kunci (Lockscreen). Klik 'Ke Home TV' atau tekan OK di Remote untuk membuka.")
+                self.now_hint_box.show()
+            elif st.foreground_is_video:
+                self.now_app_lbl.setText(st.foreground_name or "Home / Launcher")
+                act = f" ({st.foreground_activity})" if st.foreground_activity else ""
+                self.now_pkg_lbl.setText(f"{st.foreground_pkg or '—'}{act}")
+                self.btn_stop_now.setEnabled(bool(st.foreground_pkg) and "launcher" not in st.foreground_pkg.lower())
                 self.live_bars.set_mode("video")
                 self.now_showcase.setProperty("card", "nowShowcaseVideo")
                 self.now_icon_badge.set_tone("amber")
                 self.now_mode_badge.setText("Video Hardware")
-                self.now_mode_badge.setProperty("badge", "checking")
+                self.now_mode_badge.setProperty("badge", "amber")
                 if st.is_amlogic:
                     self.now_hint_lbl.setText("Video fullscreen Amlogic (/dev/amvideo) tampil hitam di Scrcpy/Screenshot. Klik 'Ke Home TV' untuk menampilkan menu.")
                     self.now_hint_box.show()
                 else:
                     self.now_hint_box.hide()
             else:
+                self.now_app_lbl.setText(st.foreground_name or "Home / Launcher")
+                act = f" ({st.foreground_activity})" if st.foreground_activity else ""
+                self.now_pkg_lbl.setText(f"{st.foreground_pkg or '—'}{act}")
+                self.btn_stop_now.setEnabled(bool(st.foreground_pkg) and "launcher" not in st.foreground_pkg.lower())
                 self.live_bars.set_mode("ui")
                 self.now_showcase.setProperty("card", "nowShowcaseUi")
                 self.now_icon_badge.set_tone("emerald")
-                self.now_mode_badge.setText("UI Aktif")
+                self.now_mode_badge.setText("Layar Nyala • UI Aktif")
                 self.now_mode_badge.setProperty("badge", "online")
                 self.now_hint_box.hide()
             _repolish(self.now_showcase)
@@ -4352,17 +4618,20 @@ class RifStbControlWindow(QMainWindow):
     def _set_status_state(self, state: str, label: str) -> None:
         self._nav_state = state
         self.status_badge.setText(label)
-        self.status_badge.setProperty("badge", state)
+        self.status_badge.setProperty("badge", "amber" if state == "sleep" else state)
         _repolish(self.status_badge)
-        self.hero_wave.set_state(state)
-        col = "#34d399" if state == "online" else ("#fbbf24" if state == "checking" else "#fb7185")
+        self.hero_wave.set_state("online" if state == "sleep" else state)
+        col = "#34d399" if state == "online" else ("#fbbf24" if state in ("checking", "sleep") else "#fb7185")
         self.side_status_lbl.setText(f"● {label}")
         self.side_status_lbl.setStyleSheet(f"font-size: 12.5px; font-weight: 700; color: {col};")
 
-        # Sidebar Control Section live pill (Siap / Offline / Cek...) & per-item dots
+        # Sidebar Control Section live pill (Siap / Sleep / Offline / Cek...) & per-item dots
         if state == "online":
             self.sidebar_ctrl_pill.setText("● Siap")
             self.sidebar_ctrl_pill.setProperty("navPill", "ready")
+        elif state == "sleep":
+            self.sidebar_ctrl_pill.setText("● Sleep")
+            self.sidebar_ctrl_pill.setProperty("navPill", "checking")
         elif state == "checking":
             self.sidebar_ctrl_pill.setText("● Cek...")
             self.sidebar_ctrl_pill.setProperty("navPill", "checking")
@@ -4384,7 +4653,7 @@ class RifStbControlWindow(QMainWindow):
                 lbl.setStyleSheet(f"font-size: 13px; font-weight: 600; color: {tc}; background: transparent;")
 
         # Hero offline highlight + Offline banner + Disable/Enable Dashboard control buttons
-        is_online = state == "online"
+        is_online = state in ("online", "sleep")
         if hasattr(self, "hero_frame"):
             self.hero_frame.setProperty("card", "heroOffline" if state == "offline" else "hero")
             _repolish(self.hero_frame)
@@ -4483,7 +4752,11 @@ class RifStbControlWindow(QMainWindow):
         except Exception as exc:
             self._toast(str(exc))
             return
-        self._toast(f"Membuka Scrcpy untuk {dev.name}...")
+        if not self.status.screen_awake:
+            self._toast(f"{dev.name} sedang mode Sleep — membangunkan layar lalu membuka Scrcpy...")
+            threading.Thread(target=lambda: send_keyevent(serial, "KEYCODE_WAKEUP"), daemon=True).start()
+        else:
+            self._toast(f"Membuka Scrcpy untuk {dev.name}...")
 
         def run_sc() -> None:
             try:
@@ -4650,20 +4923,62 @@ class RifStbControlWindow(QMainWindow):
         if serial:
             self._run_bg(lambda: trim_all_caches(serial), "Memangkas cache semua app...", on_done=lambda ok, _: self.refresh_status(False) if ok else None)
 
+    def _on_home_or_wake_now(self) -> None:
+        if self.status.connected and not self.status.screen_awake:
+            self._run_bg(
+                lambda: send_keyevent(self._active_serial(), "KEYCODE_WAKEUP"),
+                "Membangunkan layar TV...",
+                on_done=lambda ok, _: QTimer.singleShot(1200, lambda: self.refresh_status(False)) if ok else None,
+            )
+        else:
+            self._send_key("KEYCODE_HOME")
+
+    def _on_toggle_sleep_wake(self) -> None:
+        serial = self._require_connected()
+        if not serial:
+            return
+        if not self.status.screen_awake:
+            self._run_bg(
+                lambda: send_keyevent(serial, "KEYCODE_WAKEUP"),
+                "Membangunkan layar TV...",
+                on_done=lambda ok, _: QTimer.singleShot(1200, lambda: self.refresh_status(False)) if ok else None,
+            )
+        else:
+            self._run_bg(
+                lambda: send_keyevent(serial, "KEYCODE_SLEEP"),
+                "Menidurkan layar TV (Sleep)...",
+                on_done=lambda ok, _: QTimer.singleShot(1200, lambda: self.refresh_status(False)) if ok else None,
+            )
+
     def _on_restart_tailscale(self) -> None:
         serial = self._require_connected()
-        if serial:
+        dev = self._active_device()
+        if serial and dev and QMessageBox.question(
+            self,
+            f"Restart Tailscale di {dev.name}?",
+            f"Target: {dev.name} ({serial})\n\nLayanan Tailscale di STB akan di-restart. Koneksi remote akan terputus 5–10 detik lalu tersambung lagi otomatis.",
+        ) == QMessageBox.StandardButton.Yes:
             self._run_bg(lambda: restart_tailscale_on_stb(serial), "Me-restart Tailscale di STB...")
 
     def _on_reboot_stb(self) -> None:
         serial = self._require_connected()
         dev = self._active_device()
-        if serial and dev and QMessageBox.question(self, f"Reboot {dev.name}?", "STB akan restart dan kembali online otomatis.") == QMessageBox.StandardButton.Yes:
+        if serial and dev and QMessageBox.question(
+            self,
+            f"Reboot {dev.name}?",
+            f"Target: {dev.name} ({serial})\n\nSTB akan di-restart ulang dan kembali online otomatis setelah booting selesai.",
+        ) == QMessageBox.StandardButton.Yes:
             self._run_bg(lambda: reboot_stb(serial, recovery=False), f"Mengirim reboot ke {dev.name}...")
 
     def _on_reboot_recovery(self) -> None:
         serial = self._require_connected()
-        if serial and QMessageBox.question(self, "Reboot ke Recovery?", "STB akan masuk ke mode Recovery.") == QMessageBox.StandardButton.Yes:
+        dev = self._active_device()
+        nm = dev.name if dev else serial
+        if serial and QMessageBox.question(
+            self,
+            f"Reboot {nm} ke Recovery?",
+            f"Target: {nm} ({serial})\n\nSTB akan masuk ke mode Recovery (remote ADB tidak aktif saat di Recovery).",
+        ) == QMessageBox.StandardButton.Yes:
             self._run_bg(lambda: reboot_stb(serial, recovery=True), "Reboot ke Recovery...")
 
     def _on_file_go_up(self) -> None:

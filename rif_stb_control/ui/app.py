@@ -95,10 +95,12 @@ from ..core.stb_tools import (
     UpdateCheckResult,
     backup_app_data,
     check_app_update,
+    download_and_install_update,
     get_boot_app,
     get_display_info,
     get_recent_logcat,
     get_stb_network_info,
+    relaunch_linux_app,
     restore_app_data,
     run_stb_ping_test,
     set_boot_app,
@@ -166,6 +168,8 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         self._lock_use_selective: bool = False
         self._current_page_key: str = "dashboard"
         self._latest_update_url: str = ""
+        self._latest_update_result: Optional[UpdateCheckResult] = None
+        self._updating_app: bool = False
         self._boot_app_pkg: str = ""
 
         self.connect("close-request", self._on_close_request)
@@ -266,8 +270,8 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         self.update_banner_lbl.add_css_class("card-title")
         self.update_banner_lbl.set_hexpand(True)
         self.update_banner.append(self.update_banner_lbl)
-        b_upd_open = self._make_btn("Unduh Update", "web-browser-symbolic", primary=True)
-        b_upd_open.connect("clicked", lambda *_: self._latest_update_url and webbrowser.open(self._latest_update_url))
+        b_upd_open = self._make_btn("Lihat & Pasang Otomatis", "software-update-available-symbolic", primary=True)
+        b_upd_open.connect("clicked", lambda *_: self._switch_page("updates"))
         self.update_banner.append(b_upd_open)
         b_upd_close = Gtk.Button(icon_name="window-close-symbolic")
         b_upd_close.add_css_class("flat")
@@ -290,6 +294,7 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         self.page_stack.add_named(self._build_remote_page(), "remote")
         self.page_stack.add_named(self._build_lock_page(), "lock")
         self.page_stack.add_named(self._build_files_system_page(), "files")
+        self.page_stack.add_named(self._build_updates_page(), "updates")
         self.page_stack.add_named(self._build_settings_page(), "settings")
 
         content_col.append(self.page_stack)
@@ -396,6 +401,13 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         s2 = Gtk.Label(label="APLIKASI", xalign=0)
         s2.add_css_class("sidebar-section-label")
         rail.append(s2)
+        upd_btn = self._make_nav_button("updates", "Cek Pembaruan", "software-update-available-symbolic")
+        self.sidebar_update_badge = Gtk.Label(label="NEW")
+        self.sidebar_update_badge.add_css_class("nav-pill-ready")
+        self.sidebar_update_badge.set_valign(Gtk.Align.CENTER)
+        self.sidebar_update_badge.set_visible(False)
+        upd_btn.get_child().append(self.sidebar_update_badge)
+        rail.append(upd_btn)
         rail.append(self._make_nav_button("settings", "Pengaturan", "emblem-system-symbolic"))
 
         spacer = Gtk.Box()
@@ -601,6 +613,7 @@ class RifStbControlWindow(Adw.ApplicationWindow):
             "remote": "Remote TV & Pesan Layar",
             "lock": "Kunci STB & Jadwal (Sewa / Parental)",
             "files": "File, Jaringan & Sistem STB",
+            "updates": "Cek Pembaruan Aplikasi",
             "settings": "Pengaturan",
         }
         self._current_page_key = page_key
@@ -621,6 +634,8 @@ class RifStbControlWindow(Adw.ApplicationWindow):
                 self._load_lock_state()
         elif page_key == "files" and self.status.connected:
             self._load_network_and_display_info()
+        elif page_key == "updates" and self._latest_update_result is None:
+            self._check_for_updates(manual=False)
 
     def _make_switcher_factory(self, is_popup: bool) -> Gtk.SignalListItemFactory:
         factory = Gtk.SignalListItemFactory()
@@ -2628,7 +2643,7 @@ class RifStbControlWindow(Adw.ApplicationWindow):
             return b
 
         self.btn_home_now = _make_dock_btn("Ke Home TV", "go-home-symbolic", "now-dock-home")
-        self.btn_home_now.connect("clicked", lambda *_: self._send_key("KEYCODE_HOME"))
+        self.btn_home_now.connect("clicked", self._on_home_or_wake_now)
         self.btn_stop_now = _make_dock_btn("Hentikan App", "process-stop-symbolic", "now-dock-stop")
         self.btn_stop_now.connect("clicked", self._on_stop_foreground_app)
         self.record_btn = _make_dock_btn("Rekam Layar", "media-record-symbolic", "now-dock-rec")
@@ -2727,8 +2742,12 @@ class RifStbControlWindow(Adw.ApplicationWindow):
             ("Kirim File", "Upload ke STB", "document-send-symbolic", "ico-sky", self._on_push_file, False),
             ("Settings TV", "Setelan Android", "emblem-system-symbolic", "ico-blue", self._on_open_tv_settings, False),
             ("Restart Tailscale", "Segarkan VPN STB", "network-transmit-receive-symbolic", "ico-amber", self._on_restart_tailscale, False),
-            ("Sleep / Wake", "Standby layar TV", "weather-clear-night-symbolic", "ico-amber", lambda *_: self._send_key("KEYCODE_POWER"), False),
+            ("Sleep / Wake", "Tidurkan / bangunkan TV", "weather-clear-night-symbolic", "ico-amber", self._on_toggle_sleep_wake, False),
             ("Reboot STB", "Restart perangkat", "system-reboot-symbolic", "ico-coral", self._on_reboot_stb, True),
+            ("Matikan STB", "Power Off total", "system-shutdown-symbolic", "ico-coral", self._on_shutdown_stb, True),
+            ("Kunci STB", "Banner tagihan / sleep", "changes-prevent-symbolic", "ico-coral", lambda *_: self._switch_page("lock"), False),
+            ("Pesan ke TV", "Tampil banner di layar", "mail-send-symbolic", "ico-emerald", lambda *_: self._switch_page("remote"), False),
+            ("Cek Pembaruan", "Update otomatis 1-klik", "software-update-available-symbolic", "ico-sky", lambda *_: (self._switch_page("updates"), self._check_for_updates(manual=True)), False),
         ]:
             btn = self._make_tile_btn(title, sub, icon, badge_cls, danger=danger)
             btn.connect("clicked", cb)
@@ -4074,19 +4093,25 @@ class RifStbControlWindow(Adw.ApplicationWindow):
 
     def _on_shutdown_stb(self, *_) -> None:
         serial = self._require_connected()
+        dev = self._active_device()
         if not serial:
             return
+        nm = dev.name if dev else serial
         dlg = Adw.AlertDialog(
-            heading="Matikan STB Total (Shutdown)?",
-            body="STB akan mati total dan baru menyala lagi jika tombol power / adaptor dihidupkan kembali.",
+            heading=f"Matikan Total (Power Off) {nm}?",
+            body=(
+                f"Target STB: {nm} ({serial})\n\n"
+                "STB akan dimatikan TOTAL (Power Off — bukan Sleep). "
+                "STB tidak akan bisa diakses lewat jaringan sampai tombol power / adaptor listrik dinyalakan kembali di lokasi."
+            ),
         )
         dlg.add_response("cancel", "Batal")
-        dlg.add_response("off", "Matikan STB")
+        dlg.add_response("off", "Matikan Total (Power Off)")
         dlg.set_response_appearance("off", Adw.ResponseAppearance.DESTRUCTIVE)
 
         def on_resp(d: Adw.AlertDialog, res: Gio.AsyncResult) -> None:
             if d.choose_finish(res) == "off":
-                self._run_bg(lambda: shutdown_stb(serial), "Mematikan STB...")
+                self._run_bg(lambda: shutdown_stb(serial), f"Mematikan total {nm}...")
 
         dlg.choose(self, None, on_resp)
 
@@ -4432,6 +4457,165 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         ).start()
 
     # ------------------------------------------------------------------
+    # PAGE 6B: CEK PEMBARUAN & 1-KLIK AUTO-UPDATER
+    # ------------------------------------------------------------------
+    def _build_updates_page(self) -> Gtk.Widget:
+        scrolled = Gtk.ScrolledWindow()
+        scrolled.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+
+        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+        root.set_margin_top(18)
+        root.set_margin_bottom(24)
+        root.set_margin_start(22)
+        root.set_margin_end(22)
+
+        # Version Hero Card
+        hero = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=16)
+        hero.add_css_class("surface-card")
+        if ICON_PNG.exists():
+            pic = Gtk.Image.new_from_file(str(ICON_PNG))
+            pic.set_pixel_size(52)
+            hero.append(pic)
+        else:
+            hero.append(self._make_icon_badge("software-update-available-symbolic", "ico-sky"))
+
+        ht = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        ht.set_hexpand(True)
+        h_l1 = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        t1 = Gtk.Label(label=f"{__app_name__} v{__version__}", xalign=0)
+        t1.add_css_class("page-title")
+        h_l1.append(t1)
+        self.upd_status_badge = Gtk.Label(label="Belum Dicek")
+        self.upd_status_badge.add_css_class("badge-neutral")
+        self.upd_status_badge.set_valign(Gtk.Align.CENTER)
+        h_l1.append(self.upd_status_badge)
+        ht.append(h_l1)
+
+        self.upd_sub_lbl = Gtk.Label(
+            label="Periksa rilis terbaru langsung dari GitHub Releases. Jika ada pembaruan, kamu bisa memasangnya otomatis dalam 1 klik tanpa repot.",
+            xalign=0,
+            wrap=True,
+        )
+        self.upd_sub_lbl.add_css_class("page-subtitle")
+        ht.append(self.upd_sub_lbl)
+        hero.append(ht)
+
+        self.upd_check_btn = self._make_btn("Cek Pembaruan", "view-refresh-symbolic", primary=True)
+        self.upd_check_btn.set_valign(Gtk.Align.CENTER)
+        self.upd_check_btn.connect("clicked", lambda *_: self._check_for_updates(manual=True))
+        hero.append(self.upd_check_btn)
+        root.append(hero)
+
+        self.upd_loading = ModernLoadingBanner(
+            "Memeriksa Pembaruan dari GitHub Releases...",
+            "Mengecek versi terbaru RIF STB Control...",
+        )
+        root.append(self.upd_loading)
+
+        # Update Details & 1-Click Auto-Install Card
+        self.upd_detail_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        self.upd_detail_card.add_css_class("surface-card")
+
+        dh = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        dh.append(self._make_icon_badge("software-update-available-symbolic", "ico-emerald", small=True))
+        self.upd_detail_title = Gtk.Label(label="STATUS VERSI & CATATAN RILIS", xalign=0)
+        self.upd_detail_title.add_css_class("card-kicker")
+        self.upd_detail_title.set_hexpand(True)
+        dh.append(self.upd_detail_title)
+        self.upd_date_lbl = Gtk.Label(label="")
+        self.upd_date_lbl.add_css_class("card-muted")
+        dh.append(self.upd_date_lbl)
+        self.upd_detail_card.append(dh)
+
+        self.upd_prog_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        self.upd_prog_box.add_css_class("sub-panel")
+        self.upd_prog_box.set_visible(False)
+        self.upd_prog_stage = Gtk.Label(label="Menyiapkan...", xalign=0, wrap=True)
+        self.upd_prog_stage.add_css_class("card-title")
+        self.upd_prog_bar = Gtk.ProgressBar()
+        self.upd_prog_bar.add_css_class("progress-clean")
+        self.upd_prog_box.append(self.upd_prog_stage)
+        self.upd_prog_box.append(self.upd_prog_bar)
+        self.upd_detail_card.append(self.upd_prog_box)
+
+        act_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.upd_install_btn = self._make_btn("Unduh & Pasang Otomatis (1-Klik)", "emblem-ok-symbolic", emerald=True)
+        self.upd_install_btn.set_sensitive(False)
+        self.upd_install_btn.connect("clicked", self._on_install_app_update)
+        act_row.append(self.upd_install_btn)
+
+        self.upd_relaunch_btn = self._make_btn("Buka Ulang Aplikasi Sekarang", "system-reboot-symbolic", primary=True)
+        self.upd_relaunch_btn.set_visible(False)
+        self.upd_relaunch_btn.connect("clicked", self._on_relaunch_app)
+        act_row.append(self.upd_relaunch_btn)
+
+        self.upd_browser_btn = self._make_btn("Lihat di GitHub", "web-browser-symbolic")
+        self.upd_browser_btn.connect("clicked", lambda *_: webbrowser.open(self._latest_update_url or "https://github.com/mohnipaki27/rif-stb-control/releases/latest"))
+        act_row.append(self.upd_browser_btn)
+        self.upd_detail_card.append(act_row)
+
+        cl_scroll = Gtk.ScrolledWindow()
+        cl_scroll.set_min_content_height(220)
+        cl_scroll.set_vexpand(True)
+        self.upd_changelog_view = Gtk.TextView()
+        self.upd_changelog_view.set_editable(False)
+        self.upd_changelog_view.set_cursor_visible(False)
+        self.upd_changelog_view.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
+        self.upd_changelog_view.add_css_class("log-box")
+        self.upd_changelog_buf = self.upd_changelog_view.get_buffer()
+        self.upd_changelog_buf.set_text("Klik 'Cek Pembaruan' untuk melihat catatan rilis terbaru dari GitHub.")
+        cl_scroll.set_child(self.upd_changelog_view)
+        self.upd_detail_card.append(cl_scroll)
+
+        root.append(self.upd_detail_card)
+        scrolled.set_child(root)
+        return scrolled
+
+    def _on_install_app_update(self, *_) -> None:
+        if self._updating_app or not self._latest_update_result or not self._latest_update_result.has_update:
+            return
+        res = self._latest_update_result
+        self._updating_app = True
+        self.upd_install_btn.set_sensitive(False)
+        self.upd_check_btn.set_sensitive(False)
+        self.upd_prog_box.set_visible(True)
+        self.upd_prog_bar.set_fraction(0.05)
+        self.upd_prog_stage.set_label(f"Memulai unduhan RIF STB Control v{res.latest_version}...")
+
+        def worker() -> None:
+            ok, msg, need_restart = download_and_install_update(
+                res,
+                on_progress=lambda frac, stage: GLib.idle_add(self._on_update_install_progress, frac, stage),
+            )
+            GLib.idle_add(self._on_update_install_done, ok, msg, need_restart)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_update_install_progress(self, frac: float, stage: str) -> None:
+        self.upd_prog_bar.set_fraction(max(0.0, min(1.0, frac)))
+        self.upd_prog_stage.set_label(stage)
+
+    def _on_update_install_done(self, ok: bool, msg: str, need_restart: bool) -> None:
+        self._updating_app = False
+        self.upd_check_btn.set_sensitive(True)
+        self.upd_prog_stage.set_label(msg)
+        self._toast(msg)
+        self._log(("OK: " if ok else "ERROR: ") + msg)
+        if ok and need_restart:
+            self.upd_prog_bar.set_fraction(1.0)
+            self.upd_relaunch_btn.set_visible(True)
+            self.upd_status_badge.set_label("Siap Buka Ulang")
+        else:
+            self.upd_install_btn.set_sensitive(bool(self._latest_update_result and self._latest_update_result.has_update))
+
+    def _on_relaunch_app(self, *_) -> None:
+        try:
+            relaunch_linux_app()
+            self.close()
+        except Exception as exc:
+            self._toast(f"Silakan tutup lalu buka ulang aplikasi secara manual ({exc}).")
+
+    # ------------------------------------------------------------------
     # PAGE 7: SETTINGS (ADAPTIVE ANDROID + SYSTEM DEPENDENCY CHECK + ABOUT)
     # ------------------------------------------------------------------
     def _build_settings_page(self) -> Gtk.Widget:
@@ -4512,7 +4696,7 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         self.res_row.connect("notify::selected", self._on_settings_changed)
         scrcpy_group.add(self.res_row)
 
-        self.bitrate_keys = ["1M", "1.5M", "2M", "4M", "8M", "12M"]
+        self.bitrate_keys = ["1M", "1500K", "2M", "4M", "8M", "12M"]
         self.bitrate_row = Adw.ComboRow(title="Bitrate Video (Mode Custom)")
         self.bitrate_row.set_model(Gtk.StringList.new(["1 Mbps", "1.5 Mbps", "2 Mbps", "4 Mbps", "8 Mbps", "12 Mbps"]))
         self.bitrate_row.connect("notify::selected", self._on_settings_changed)
@@ -4754,6 +4938,8 @@ class RifStbControlWindow(Adw.ApplicationWindow):
     def _check_for_updates(self, manual: bool = False) -> None:
         if manual:
             self._toast("Memeriksa versi terbaru di GitHub...")
+        if hasattr(self, "upd_loading"):
+            self.upd_loading.set_loading(True)
 
         def worker() -> None:
             res = check_app_update(__version__)
@@ -4762,17 +4948,54 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         threading.Thread(target=worker, daemon=True).start()
 
     def _on_update_checked(self, res: UpdateCheckResult, manual: bool) -> None:
-        if res.has_update:
+        self._latest_update_result = res
+        if hasattr(self, "upd_loading"):
+            self.upd_loading.set_loading(False)
+        if res.release_url:
             self._latest_update_url = res.release_url
+
+        if hasattr(self, "upd_status_badge"):
+            for cls in ("badge-online", "badge-offline", "badge-amber", "badge-neutral"):
+                self.upd_status_badge.remove_css_class(cls)
+            if res.has_update:
+                self.upd_status_badge.set_label(f"Update Tersedia: v{res.latest_version}")
+                self.upd_status_badge.add_css_class("badge-amber")
+                self.upd_sub_lbl.set_label(
+                    f"Versi baru RIF STB Control v{res.latest_version} tersedia (kamu memakai v{__version__}). Klik 'Unduh & Pasang Otomatis' di bawah untuk update langsung!"
+                )
+                self.upd_detail_title.set_label(f"PEMBARUAN TERSEDIA — v{res.latest_version}")
+                self.upd_date_lbl.set_label(f"Dirilis {res.published_at}" if res.published_at else "")
+                self.upd_install_btn.set_sensitive(True)
+                self.upd_changelog_buf.set_text(res.changelog or res.summary or f"Rilis terbaru v{res.latest_version}.")
+            elif res.checked:
+                self.upd_status_badge.set_label("Versi Terbaru (Latest)")
+                self.upd_status_badge.add_css_class("badge-online")
+                self.upd_sub_lbl.set_label(
+                    f"Kamu sudah menggunakan versi paling baru (v{__version__} • Latest Release: v{res.latest_version or __version__})."
+                )
+                self.upd_detail_title.set_label(f"CATATAN RILIS SAAT INI — v{res.latest_version or __version__}")
+                self.upd_date_lbl.set_label(f"Dirilis {res.published_at}" if res.published_at else "")
+                self.upd_install_btn.set_sensitive(False)
+                self.upd_changelog_buf.set_text(res.changelog or "Aplikasi sudah versi terbaru.")
+            else:
+                self.upd_status_badge.set_label("Gagal Cek")
+                self.upd_status_badge.add_css_class("badge-offline")
+                self.upd_sub_lbl.set_label(f"Tidak dapat menghubungi GitHub Releases ({res.error or 'cek internet'}).")
+                self.upd_install_btn.set_sensitive(False)
+
+        if hasattr(self, "sidebar_update_badge"):
+            self.sidebar_update_badge.set_visible(bool(res.has_update))
+
+        if res.has_update:
             self.update_banner_lbl.set_label(
                 f"Versi baru RIF STB Control v{res.latest_version} tersedia! (Terpasang: v{__version__})"
             )
             self.update_banner.set_visible(True)
             if manual:
-                self._toast(f"Update tersedia: v{res.latest_version}!")
+                self._toast(f"Update tersedia: v{res.latest_version}! Klik Pasang Otomatis.")
         elif manual:
             if res.checked:
-                self._toast(f"RIF STB Control v{__version__} sudah versi terbaru!")
+                self._toast(f"RIF STB Control v{__version__} sudah versi terbaru (Latest)!")
             else:
                 self._toast("Gagal mengecek update (cek koneksi internet).")
 
@@ -4814,7 +5037,8 @@ class RifStbControlWindow(Adw.ApplicationWindow):
 
     def _update_mode_labels(self) -> None:
         if self.cfg.auto_refresh:
-            self.header_mode_badge.set_label(f"Auto {self.cfg.refresh_interval} dtk")
+            pause_s = " • Jeda tak fokus" if self.cfg.pause_when_unfocused else ""
+            self.header_mode_badge.set_label(f"Live {self.cfg.refresh_interval} dtk{pause_s}")
         else:
             self.header_mode_badge.set_label("On-Demand • 0% Loop")
         codec, max_sz, br, fps = resolve_scrcpy_profile(self.cfg, self.status)
@@ -4850,7 +5074,9 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         self.header_spinner.start()
         if hasattr(self, "dash_loading_bar"):
             self.dash_loading_bar.set_visible(True)
-        self._set_status_state("checking", "Memeriksa...")
+        # Keep controls interactive during silent 20s refresh if already connected
+        if manual or not self.status.connected:
+            self._set_status_state("checking", "Memeriksa...")
 
         def worker() -> None:
             st = probe_device(dev)
@@ -4876,9 +5102,17 @@ class RifStbControlWindow(Adw.ApplicationWindow):
             dev.last_rooted = st.is_rooted
             self.fleet.save()
 
-            self._set_status_state("online", "Tersambung")
+            is_asleep = not st.screen_awake
+            is_lockscr = st.screen_state == "LOCKSCREEN"
+            if is_asleep:
+                self._set_status_state("sleep", "Tersambung • Mode Sleep")
+            elif is_lockscr:
+                self._set_status_state("sleep", "Tersambung • Lockscreen")
+            else:
+                self._set_status_state("online", "Tersambung • Layar Nyala")
             root_tag = "Root Magisk" if st.is_rooted else "Non-Root"
-            self.hero_subtitle.set_label(f"{st.model} • {st.android_ver} (SDK {st.sdk_int}) • {st.abi} • {root_tag}")
+            scr_tag = "Sleep / Standby" if is_asleep else ("Lockscreen" if is_lockscr else "Layar Nyala")
+            self.hero_subtitle.set_label(f"{st.model} • {st.android_ver} (SDK {st.sdk_int}) • {st.abi} • {root_tag} • {scr_tag}")
             self.chip_ip.set_label(st.serial)
             self.chip_route.set_label(st.via_label)
             ping_str = f"{st.latency_ms:.0f} ms" if st.latency_ms is not None else "—"
@@ -4886,25 +5120,55 @@ class RifStbControlWindow(Adw.ApplicationWindow):
             self.chip_uptime.set_label(f"Uptime {st.uptime_str}")
 
             self.side_ip_lbl.set_label(f"{dev.name} • {st.active_ip}")
-            self.side_meta_lbl.set_label(f"Ping {ping_str} • {st.via_label}")
+            self.side_meta_lbl.set_label(f"{scr_tag} • Ping {ping_str}")
 
-            self.now_app_lbl.set_label(st.foreground_name or "Home / Launcher")
-            act = f" ({st.foreground_activity})" if st.foreground_activity else ""
-            self.now_pkg_lbl.set_label(f"{st.foreground_pkg or '—'}{act}")
-            self.btn_stop_now.set_sensitive(bool(st.foreground_pkg) and "launcher" not in st.foreground_pkg.lower())
+            # Update Home / Wake button label dynamically
+            hb_home = self.btn_home_now.get_child()
+            if hb_home is not None:
+                lbl_c = hb_home.get_last_child()
+                if isinstance(lbl_c, Gtk.Label):
+                    lbl_c.set_label("Bangunkan TV" if is_asleep else "Ke Home TV")
 
             for sc_cls in ("now-showcase-ui", "now-showcase-video", "now-showcase-offline"):
                 self.now_showcase.remove_css_class(sc_cls)
+            for c in ("ico-sky", "ico-emerald", "ico-amber", "ico-coral"):
+                self.now_icon_badge.remove_css_class(c)
+            for c in ("badge-online", "badge-amber", "badge-offline", "badge-neutral"):
+                self.now_mode_badge.remove_css_class(c)
 
-            if st.foreground_is_video:
+            if is_asleep:
+                self.now_app_lbl.set_label("Layar TV Sedang Sleep / Standby")
+                self.now_pkg_lbl.set_label(f"Status Power: {st.wakefulness} • App terakhir: {st.foreground_name or 'Launcher'}")
+                self.btn_stop_now.set_sensitive(False)
+                self.live_bars.set_mode("idle")
+                self.now_showcase.add_css_class("now-showcase-video")
+                self.now_icon_badge.add_css_class("ico-amber")
+                self.now_mode_badge.set_label("Sleep / Lampu Merah")
+                self.now_mode_badge.add_css_class("badge-amber")
+                self.now_hint_lbl.set_label(
+                    "STB online (Tailscale aktif), tetapi layar TV sedang tidur/standby (lampu merah). Klik 'Bangunkan TV' jika ingin menyalakan layar."
+                )
+                self.now_hint_box.set_visible(True)
+            elif is_lockscr:
+                self.now_app_lbl.set_label("Layar TV di Lockscreen")
+                self.now_pkg_lbl.set_label(f"Keyguard aktif • App latar: {st.foreground_name or 'Launcher'}")
+                self.btn_stop_now.set_sensitive(False)
+                self.live_bars.set_mode("idle")
+                self.now_showcase.add_css_class("now-showcase-video")
+                self.now_icon_badge.add_css_class("ico-amber")
+                self.now_mode_badge.set_label("Lockscreen")
+                self.now_mode_badge.add_css_class("badge-amber")
+                self.now_hint_lbl.set_label("STB berada di layar kunci (Lockscreen). Klik 'Ke Home TV' atau tekan OK di Remote untuk membuka.")
+                self.now_hint_box.set_visible(True)
+            elif st.foreground_is_video:
+                self.now_app_lbl.set_label(st.foreground_name or "Home / Launcher")
+                act = f" ({st.foreground_activity})" if st.foreground_activity else ""
+                self.now_pkg_lbl.set_label(f"{st.foreground_pkg or '—'}{act}")
+                self.btn_stop_now.set_sensitive(bool(st.foreground_pkg) and "launcher" not in st.foreground_pkg.lower())
                 self.live_bars.set_mode("video")
                 self.now_showcase.add_css_class("now-showcase-video")
-                for c in ("ico-sky", "ico-emerald", "ico-amber"):
-                    self.now_icon_badge.remove_css_class(c)
                 self.now_icon_badge.add_css_class("ico-amber")
                 self.now_mode_badge.set_label("Video Hardware")
-                for c in ("badge-online", "badge-offline", "badge-neutral"):
-                    self.now_mode_badge.remove_css_class(c)
                 self.now_mode_badge.add_css_class("badge-amber")
                 if st.is_amlogic:
                     self.now_hint_lbl.set_label(
@@ -4914,14 +5178,14 @@ class RifStbControlWindow(Adw.ApplicationWindow):
                 else:
                     self.now_hint_box.set_visible(False)
             else:
+                self.now_app_lbl.set_label(st.foreground_name or "Home / Launcher")
+                act = f" ({st.foreground_activity})" if st.foreground_activity else ""
+                self.now_pkg_lbl.set_label(f"{st.foreground_pkg or '—'}{act}")
+                self.btn_stop_now.set_sensitive(bool(st.foreground_pkg) and "launcher" not in st.foreground_pkg.lower())
                 self.live_bars.set_mode("ui")
                 self.now_showcase.add_css_class("now-showcase-ui")
-                for c in ("ico-sky", "ico-emerald", "ico-amber"):
-                    self.now_icon_badge.remove_css_class(c)
                 self.now_icon_badge.add_css_class("ico-emerald")
-                self.now_mode_badge.set_label("UI Aktif")
-                for c in ("badge-amber", "badge-offline", "badge-neutral"):
-                    self.now_mode_badge.remove_css_class(c)
+                self.now_mode_badge.set_label("Layar Nyala • UI Aktif")
                 self.now_mode_badge.add_css_class("badge-online")
                 self.now_hint_box.set_visible(False)
 
@@ -5008,20 +5272,24 @@ class RifStbControlWindow(Adw.ApplicationWindow):
     def _set_status_state(self, state: str, label: str) -> None:
         self.status_badge.set_label(label)
         self.side_status_txt.set_label(label)
-        self.hero_wave.set_state(state)
-        for cls in ("badge-online", "badge-offline", "badge-checking"):
+        wave_state = "online" if state == "sleep" else state
+        self.hero_wave.set_state(wave_state)
+        for cls in ("badge-online", "badge-offline", "badge-checking", "badge-amber"):
             self.status_badge.remove_css_class(cls)
-        self.status_badge.add_css_class(f"badge-{state}")
+        self.status_badge.add_css_class("badge-amber" if state == "sleep" else f"badge-{state}")
         for cls in ("dot-online", "dot-offline", "dot-checking"):
             self.side_dot.remove_css_class(cls)
-        self.side_dot.add_css_class(f"dot-{state}")
+        self.side_dot.add_css_class("dot-checking" if state == "sleep" else f"dot-{state}")
 
-        # Sidebar Control Section live pill (Siap / Offline / Cek...) & per-item dots
+        # Sidebar Control Section live pill (Siap / Sleep / Offline / Cek...) & per-item dots
         for cls in ("nav-pill-ready", "nav-pill-offline", "nav-pill-checking"):
             self.sidebar_ctrl_pill.remove_css_class(cls)
         if state == "online":
             self.sidebar_ctrl_pill.set_label("● Siap")
             self.sidebar_ctrl_pill.add_css_class("nav-pill-ready")
+        elif state == "sleep":
+            self.sidebar_ctrl_pill.set_label("● Sleep")
+            self.sidebar_ctrl_pill.add_css_class("nav-pill-checking")
         elif state == "checking":
             self.sidebar_ctrl_pill.set_label("● Cek...")
             self.sidebar_ctrl_pill.add_css_class("nav-pill-checking")
@@ -5029,10 +5297,11 @@ class RifStbControlWindow(Adw.ApplicationWindow):
             self.sidebar_ctrl_pill.set_label("● Offline")
             self.sidebar_ctrl_pill.add_css_class("nav-pill-offline")
 
+        dot_state = "checking" if state == "sleep" else state
         for k, dot in self._ctrl_nav_dots.items():
             for cls in ("nav-dot-online", "nav-dot-offline", "nav-dot-checking"):
                 dot.remove_css_class(cls)
-            dot.add_css_class(f"nav-dot-{state}")
+            dot.add_css_class(f"nav-dot-{dot_state}")
             btn = self._nav_buttons.get(k)
             if btn:
                 if state == "offline":
@@ -5041,7 +5310,7 @@ class RifStbControlWindow(Adw.ApplicationWindow):
                     btn.remove_css_class("nav-btn-offline")
 
         # Hero offline highlight + Offline banner + Disable/Enable Dashboard control buttons
-        is_online = state == "online"
+        is_online = state in ("online", "sleep")
         if hasattr(self, "hero_shell"):
             if state == "offline":
                 self.hero_shell.add_css_class("hero-shell-offline")
@@ -5181,7 +5450,12 @@ class RifStbControlWindow(Adw.ApplicationWindow):
             self._toast(str(exc))
             return
 
-        self._toast(f"Membuka Scrcpy untuk {dev.name}...")
+        if not self.status.screen_awake:
+            self._toast(f"{dev.name} sedang mode Sleep — membangunkan layar lalu membuka Scrcpy...")
+            self._log(f"{dev.name} terdeteksi Sleep — mengirim KEYCODE_WAKEUP sebelum membuka Scrcpy...")
+            threading.Thread(target=lambda: send_keyevent(serial, "KEYCODE_WAKEUP"), daemon=True).start()
+        else:
+            self._toast(f"Membuka Scrcpy untuk {dev.name}...")
         self._log(f"Menjalankan Scrcpy ke {dev.name} ({serial})...")
 
         def run_scrcpy() -> None:
@@ -5403,19 +5677,63 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         if serial:
             self._run_bg(lambda: trim_all_caches(serial), "Memangkas cache semua aplikasi...", on_done=lambda ok, _: self.refresh_status(manual=False) if ok else None)
 
+    def _on_home_or_wake_now(self, *_) -> None:
+        if self.status.connected and not self.status.screen_awake:
+            self._run_bg(
+                lambda: send_keyevent(self._active_serial(), "KEYCODE_WAKEUP"),
+                "Membangunkan layar TV...",
+                on_done=lambda ok, _: GLib.timeout_add(1200, lambda: (self.refresh_status(manual=False), False)[1]) if ok else None,
+            )
+        else:
+            self._send_key("KEYCODE_HOME")
+
+    def _on_toggle_sleep_wake(self, *_) -> None:
+        serial = self._require_connected()
+        if not serial:
+            return
+        if not self.status.screen_awake:
+            self._run_bg(
+                lambda: send_keyevent(serial, "KEYCODE_WAKEUP"),
+                "Membangunkan layar TV...",
+                on_done=lambda ok, _: GLib.timeout_add(1200, lambda: (self.refresh_status(manual=False), False)[1]) if ok else None,
+            )
+        else:
+            self._run_bg(
+                lambda: send_keyevent(serial, "KEYCODE_SLEEP"),
+                "Menidurkan layar TV (Sleep)...",
+                on_done=lambda ok, _: GLib.timeout_add(1200, lambda: (self.refresh_status(manual=False), False)[1]) if ok else None,
+            )
+
     def _on_restart_tailscale(self, *_) -> None:
         serial = self._require_connected()
-        if serial:
-            self._run_bg(lambda: restart_tailscale_on_stb(serial), "Me-restart Tailscale di STB...")
+        dev = self._active_device()
+        if not serial or not dev:
+            return
+        dlg = Adw.AlertDialog(
+            heading=f"Restart Tailscale di {dev.name}?",
+            body=f"Target: {dev.name} ({serial})\n\nLayanan Tailscale di STB akan di-restart. Koneksi remote akan terputus sekitar 5–10 detik lalu tersambung lagi otomatis.",
+        )
+        dlg.add_response("cancel", "Batal")
+        dlg.add_response("go", "Restart Tailscale")
+        dlg.set_response_appearance("go", Adw.ResponseAppearance.DESTRUCTIVE)
+
+        def on_resp(d: Adw.AlertDialog, res: Gio.AsyncResult) -> None:
+            if d.choose_finish(res) == "go":
+                self._run_bg(lambda: restart_tailscale_on_stb(serial), "Me-restart Tailscale di STB...")
+
+        dlg.choose(self, None, on_resp)
 
     def _on_reboot_stb(self, *_) -> None:
         serial = self._require_connected()
         dev = self._active_device()
         if not serial or not dev:
             return
-        dlg = Adw.AlertDialog(heading=f"Reboot {dev.name}?", body="STB akan restart dan kembali online otomatis.")
+        dlg = Adw.AlertDialog(
+            heading=f"Reboot {dev.name}?",
+            body=f"Target: {dev.name} ({serial})\n\nSTB akan di-restart ulang dan kembali online otomatis setelah booting selesai.",
+        )
         dlg.add_response("cancel", "Batal")
-        dlg.add_response("reboot", "Reboot")
+        dlg.add_response("reboot", "Reboot Sekarang")
         dlg.set_response_appearance("reboot", Adw.ResponseAppearance.DESTRUCTIVE)
 
         def on_resp(d: Adw.AlertDialog, res: Gio.AsyncResult) -> None:
@@ -5426,9 +5744,14 @@ class RifStbControlWindow(Adw.ApplicationWindow):
 
     def _on_reboot_recovery(self, *_) -> None:
         serial = self._require_connected()
+        dev = self._active_device()
         if not serial:
             return
-        dlg = Adw.AlertDialog(heading="Reboot ke Mode Recovery?", body="STB akan masuk ke mode Recovery.")
+        nm = dev.name if dev else serial
+        dlg = Adw.AlertDialog(
+            heading=f"Reboot {nm} ke Mode Recovery?",
+            body=f"Target: {nm} ({serial})\n\nSTB akan masuk ke mode Recovery (ADB remote tidak aktif saat di Recovery).",
+        )
         dlg.add_response("cancel", "Batal")
         dlg.add_response("rec", "Reboot Recovery")
         dlg.set_response_appearance("rec", Adw.ResponseAppearance.DESTRUCTIVE)

@@ -110,15 +110,16 @@ class AppConfig:
     """Global application preferences (zero personal IPs or secrets)."""
 
     active_device_id: str = ""
-    auto_refresh: bool = False  # Always OFF by default -> 0% background loop
+    auto_refresh: bool = True  # Smart 20s refresh (auto-pauses when window unfocused -> 0% idle load)
     pause_when_unfocused: bool = True
-    refresh_interval: int = 30
+    refresh_interval: int = 20
+    refresh_policy_v71: bool = True
 
     # Adaptive Scrcpy settings (audio auto-gated on SDK >= 30)
     scrcpy_preset: str = "fast"  # fast | ultra | balanced | hd | custom
     scrcpy_codec: str = "auto"  # auto | vp8 | h264_sw | h264 | h265
     scrcpy_max_size: str = "640"  # 480 | 540 | 640 | 720 | 1080 | 0
-    scrcpy_bitrate: str = "1.5M"  # 1M | 1.5M | 2M | 4M | 8M | 12M
+    scrcpy_bitrate: str = "1500K"  # 1M | 1500K | 2M | 4M | 8M | 12M
     scrcpy_max_fps: str = "24"  # 15 | 20 | 24 | 30 | 60
     scrcpy_audio: bool = False
     scrcpy_fullscreen: bool = False
@@ -146,7 +147,20 @@ class AppConfig:
             try:
                 data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
                 valid = {k: v for k, v in data.items() if k in cls.__dataclass_fields__}
-                return cls(**valid)
+                cfg = cls(**valid)
+                dirty = False
+                if cfg.scrcpy_bitrate == "1.5M":
+                    cfg.scrcpy_bitrate = "1500K"
+                    dirty = True
+                if not data.get("refresh_policy_v71", False):
+                    cfg.auto_refresh = True
+                    cfg.refresh_interval = 20
+                    cfg.pause_when_unfocused = True
+                    cfg.refresh_policy_v71 = True
+                    dirty = True
+                if dirty:
+                    cfg.save()
+                return cfg
             except Exception:
                 pass
         cfg = cls()

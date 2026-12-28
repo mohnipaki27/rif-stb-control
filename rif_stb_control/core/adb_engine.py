@@ -333,6 +333,10 @@ class StbStatus:
     uptime_str: str = "—"
 
     # Active TV screen state
+    screen_awake: bool = True
+    screen_state: str = "ON"  # "ON" | "SLEEP" | "DOZING" | "LOCKSCREEN"
+    is_keyguard_locked: bool = False
+    wakefulness: str = "Awake"
     foreground_pkg: str = ""
     foreground_name: str = ""
     foreground_activity: str = ""
@@ -450,6 +454,8 @@ def probe_device(device: StbDevice) -> StbStatus:
         "echo MEM=$(awk '/MemTotal|MemAvailable|MemFree|Buffers|^Cached:/{printf \"%s=%s \",$1,$2}' /proc/meminfo 2>/dev/null);"
         "echo DISK=$(df -h /data 2>/dev/null | tail -n 1);"
         "echo UP=$(uptime 2>/dev/null);"
+        "echo PWR=$(dumpsys power 2>/dev/null | grep -E 'mWakefulness=|Display Power:' | head -n 3 | tr '\\n' '|');"
+        "echo KG=$(dumpsys window policy 2>/dev/null | grep -E 'mShowingLockscreen=|mDreamingLockscreen=|isStatusBarKeyguard=' | head -n 3 | tr '\\n' '|');"
         "echo FOCUS=$(dumpsys window windows 2>/dev/null | grep -E 'mCurrentFocus|mFocusedApp' | head -n 3 | tr '\\n' '|');"
         "echo RECENTS=$(dumpsys activity recents 2>/dev/null | grep -E 'realActivity=' | head -n 6 | tr '\\n' '|')"
     )
@@ -520,6 +526,30 @@ def probe_device(device: StbDevice) -> StbStatus:
     elif up_raw:
         st.uptime_str = up_raw.split(",")[0].replace("up", "").strip()
 
+    # Screen / Sleep / Lockscreen detection
+    pwr_raw = kv.get("PWR", "")
+    kg_raw = kv.get("KG", "")
+    m_wake = re.search(r"mWakefulness=(\w+)", pwr_raw)
+    if m_wake:
+        st.wakefulness = m_wake.group(1)
+    disp_off = bool(re.search(r"Display Power:\s*state=OFF", pwr_raw, re.I))
+    kg_locked = bool(
+        re.search(r"(?:mShowingLockscreen|mDreamingLockscreen|isStatusBarKeyguard)=true", kg_raw, re.I)
+    )
+    st.is_keyguard_locked = kg_locked
+    if st.wakefulness.lower() == "asleep" or disp_off:
+        st.screen_awake = False
+        st.screen_state = "SLEEP"
+    elif st.wakefulness.lower() == "dozing":
+        st.screen_awake = False
+        st.screen_state = "DOZING"
+    elif kg_locked:
+        st.screen_awake = True
+        st.screen_state = "LOCKSCREEN"
+    else:
+        st.screen_awake = True
+        st.screen_state = "ON"
+
     # Foreground App
     focus_raw = kv.get("FOCUS", "")
     m_foc = re.search(r"([a-zA-Z0-9_]+\.[a-zA-Z0-9_.]+)/([a-zA-Z0-9_.$]+)", focus_raw)
@@ -541,6 +571,21 @@ def probe_device(device: StbDevice) -> StbStatus:
     return st
 
 
+def normalize_scrcpy_bitrate(raw: str) -> str:
+    """Converts decimal bitrates like '1.5M' to scrcpy-valid integer syntax like '1500K'."""
+    s = (raw or "1500K").strip().upper()
+    m = re.match(r"^(\d+)\.(\d+)([KM])$", s)
+    if m:
+        val = float(f"{m.group(1)}.{m.group(2)}")
+        unit = m.group(3)
+        if unit == "M":
+            return f"{max(200, int(round(val * 1000)))}K"
+        return f"{max(100000, int(round(val * 1000)))}"
+    if re.match(r"^\d+[KM]?$", s):
+        return s
+    return "1500K"
+
+
 def resolve_scrcpy_profile(
     cfg: AppConfig,
     status: Optional[StbStatus] = None,
@@ -557,12 +602,12 @@ def resolve_scrcpy_profile(
         max_size, bitrate, max_fps = "1080", "6M", "30"
     elif preset == "custom":
         max_size = cfg.scrcpy_max_size or "640"
-        bitrate = cfg.scrcpy_bitrate or "1.5M"
+        bitrate = normalize_scrcpy_bitrate(cfg.scrcpy_bitrate or "1500K")
         max_fps = cfg.scrcpy_max_fps or "24"
     else:
         # "fast" (Sat-Set / Ringan — default): ultra-lightweight on SW VP8 Amlogic, crisp 720p on HW encoders
         if is_old_amlogic:
-            max_size, bitrate, max_fps = "640", "1.5M", "24"
+            max_size, bitrate, max_fps = "640", "1500K", "24"
         else:
             max_size, bitrate, max_fps = "720", "2M", "30"
 
@@ -570,7 +615,7 @@ def resolve_scrcpy_profile(
     if codec == "auto":
         codec = "vp8" if is_old_amlogic else "h264"
 
-    return codec, max_size, bitrate, max_fps
+    return codec, max_size, normalize_scrcpy_bitrate(bitrate), max_fps
 
 
 def build_scrcpy_command(

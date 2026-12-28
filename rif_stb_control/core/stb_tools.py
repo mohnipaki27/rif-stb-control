@@ -2,16 +2,22 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 import re
 import shlex
+import shutil
+import subprocess
+import sys
+import tarfile
 import tempfile
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
-from .adb_engine import _run, get_adb_bin
+from .adb_engine import _run, get_adb_bin, subprocess_hidden_kwargs
 
 BOOT_APP_DIR = "/data/adb/rif-boot-app"
 BOOT_APP_SCRIPT = "/data/adb/service.d/98-rif-boot-app.sh"
@@ -43,8 +49,16 @@ class UpdateCheckResult:
     has_update: bool = False
     current_version: str = ""
     latest_version: str = ""
+    tag_name: str = ""
+    published_at: str = ""
     release_url: str = ""
     summary: str = ""
+    changelog: str = ""
+    win_installer_url: str = ""
+    win_installer_name: str = ""
+    win_installer_size: int = 0
+    sha256_url: str = ""
+    tarball_url: str = ""
     error: str = ""
 
 
@@ -362,8 +376,8 @@ def _parse_ver_tuple(ver: str) -> tuple[int, ...]:
     return tuple(int(x) for x in nums[:4]) if nums else (0,)
 
 
-def check_app_update(current_version: str, timeout: float = 4.5) -> UpdateCheckResult:
-    """Checks GitHub Releases API once (on-demand) for a newer RIF STB Control version."""
+def check_app_update(current_version: str, timeout: float = 6.0) -> UpdateCheckResult:
+    """Checks GitHub Releases API once (on-demand) for a newer RIF STB Control version & installer assets."""
     res = UpdateCheckResult(current_version=current_version)
     try:
         req = urllib.request.Request(
@@ -375,14 +389,189 @@ def check_app_update(current_version: str, timeout: float = 4.5) -> UpdateCheckR
         tag = str(data.get("tag_name") or "").strip()
         latest = tag.lstrip("vV")
         res.checked = True
+        res.tag_name = tag
         res.latest_version = latest
+        res.published_at = str(data.get("published_at") or "")[:10]
         res.release_url = str(data.get("html_url") or "https://github.com/mohnipaki27/rif-stb-control/releases/latest")
+        res.tarball_url = str(data.get("tarball_url") or "")
         body = str(data.get("body") or "").strip()
+        res.changelog = body
         first_lines = [ln.strip() for ln in body.splitlines() if ln.strip() and not ln.strip().startswith("#")][:2]
         res.summary = " ".join(first_lines)[:180]
+        for asset in data.get("assets") or []:
+            aname = str(asset.get("name") or "")
+            aurl = str(asset.get("browser_download_url") or "")
+            asz = int(asset.get("size") or 0)
+            if aname.lower().endswith("-windows-setup.exe") or aname.lower().endswith("setup.exe"):
+                res.win_installer_url = aurl
+                res.win_installer_name = aname
+                res.win_installer_size = asz
+            elif aname.upper() == "SHA256SUMS.TXT":
+                res.sha256_url = aurl
         if latest and _parse_ver_tuple(latest) > _parse_ver_tuple(current_version):
             res.has_update = True
         return res
     except Exception as exc:
         res.error = str(exc)
         return res
+
+
+def _download_file_stream(
+    url: str,
+    dest: Path,
+    on_progress: Optional[Callable[[float, str], None]] = None,
+    label: str = "Mengunduh pembaruan",
+    expected_size: int = 0,
+    timeout: float = 30.0,
+) -> None:
+    req = urllib.request.Request(url, headers={"User-Agent": "RIF-STB-Control-Updater"})
+    with urllib.request.urlopen(req, timeout=timeout) as resp, dest.open("wb") as fh:
+        total = int(resp.headers.get("Content-Length") or expected_size or 0)
+        done = 0
+        while True:
+            chunk = resp.read(65536)
+            if not chunk:
+                break
+            fh.write(chunk)
+            done += len(chunk)
+            if on_progress:
+                if total > 0:
+                    frac = min(0.85, (done / total) * 0.85)
+                    on_progress(frac, f"{label}... {done / 1_048_576:.1f} / {total / 1_048_576:.1f} MB ({int(done * 100 / total)}%)")
+                else:
+                    on_progress(0.45, f"{label}... {done / 1_048_576:.1f} MB")
+
+
+def _verify_sha256_from_sums(file_path: Path, filename: str, sha256_url: str) -> tuple[bool, str]:
+    if not sha256_url:
+        return True, "Checksum dilewati"
+    try:
+        req = urllib.request.Request(sha256_url, headers={"User-Agent": "RIF-STB-Control-Updater"})
+        with urllib.request.urlopen(req, timeout=10.0) as resp:
+            txt = resp.read().decode("utf-8", errors="replace")
+        expected = ""
+        for ln in txt.splitlines():
+            parts = ln.strip().split()
+            if len(parts) >= 2 and parts[-1].lstrip("*").lower() == filename.lower():
+                expected = parts[0].lower()
+                break
+        if not expected:
+            return True, "Entri SHA-256 tidak ditemukan"
+        h = hashlib.sha256()
+        with file_path.open("rb") as fh:
+            for blk in iter(lambda: fh.read(131072), b""):
+                h.update(blk)
+        actual = h.hexdigest().lower()
+        if actual != expected:
+            return False, f"Verifikasi SHA-256 GAGAL! File rusak atau tidak cocok (diharapkan {expected[:12]}..., didapat {actual[:12]}...)."
+        return True, f"Verifikasi SHA-256 cocok ({actual[:12]}...)"
+    except Exception as exc:
+        return True, f"Peringatan verifikasi SHA-256 dilewati: {exc}"
+
+
+def download_and_install_update(
+    res: UpdateCheckResult,
+    on_progress: Optional[Callable[[float, str], None]] = None,
+) -> tuple[bool, str, bool]:
+    """
+    1-Click Auto-Updater for Windows & Linux.
+    Returns (ok, message, should_exit_or_restart).
+    """
+    upd_root = Path(tempfile.gettempdir()) / "rif-stb-control-updater"
+    upd_root.mkdir(parents=True, exist_ok=True)
+
+    if sys.platform == "win32":
+        if not res.win_installer_url:
+            return False, "File installer Windows (.exe) belum tersedia pada rilis ini. Coba unduh manual lewat browser.", False
+        fname = res.win_installer_name or f"RIF-STB-Control-v{res.latest_version}-Windows-Setup.exe"
+        dest_exe = upd_root / fname
+        try:
+            if on_progress:
+                on_progress(0.05, f"Mengunduh {fname}...")
+            _download_file_stream(
+                res.win_installer_url,
+                dest_exe,
+                on_progress=on_progress,
+                label=f"Mengunduh {fname}",
+                expected_size=res.win_installer_size,
+            )
+            if on_progress:
+                on_progress(0.88, "Memverifikasi integritas SHA-256...")
+            ok_sha, msg_sha = _verify_sha256_from_sums(dest_exe, fname, res.sha256_url)
+            if not ok_sha:
+                dest_exe.unlink(missing_ok=True)
+                return False, msg_sha, False
+            if on_progress:
+                on_progress(0.96, f"{msg_sha} — Menjalankan installer otomatis...")
+            subprocess.Popen(
+                [str(dest_exe), "/SILENT", "/CLOSEAPPLICATIONS", "/RESTARTAPPLICATIONS"],
+                close_fds=True,
+            )
+            if on_progress:
+                on_progress(1.0, "Installer update berjalan otomatis! Aplikasi lama akan ditutup...")
+            return True, f"Installer v{res.latest_version} dijalankan otomatis ({msg_sha}).", True
+        except Exception as exc:
+            return False, f"Gagal mengunduh/menjalankan update Windows: {exc}", False
+
+    # Linux 1-Click Auto-Updater (download release tarball -> extract -> ./install.sh --no-deps)
+    tar_url = res.tarball_url or (
+        f"https://api.github.com/repos/mohnipaki27/rif-stb-control/tarball/{res.tag_name or ('v' + res.latest_version)}"
+    )
+    tar_path = upd_root / f"rif-stb-{res.latest_version or 'latest'}.tar.gz"
+    extract_dir = upd_root / f"extract-{res.latest_version or 'latest'}"
+    try:
+        if extract_dir.exists():
+            shutil.rmtree(extract_dir, ignore_errors=True)
+        extract_dir.mkdir(parents=True, exist_ok=True)
+
+        if on_progress:
+            on_progress(0.08, f"Mengunduh paket rilis v{res.latest_version} dari GitHub...")
+        _download_file_stream(tar_url, tar_path, on_progress=on_progress, label=f"Mengunduh v{res.latest_version}")
+
+        if on_progress:
+            on_progress(0.86, "Mengekstrak paket pembaruan...")
+        with tarfile.open(tar_path, "r:gz") as tf:
+            tf.extractall(extract_dir)
+
+        src_root: Optional[Path] = None
+        for cand in [extract_dir, *extract_dir.iterdir()]:
+            if cand.is_dir() and (cand / "install.sh").is_file():
+                src_root = cand
+                break
+        if not src_root:
+            return False, "File install.sh tidak ditemukan di dalam paket rilis.", False
+
+        if on_progress:
+            on_progress(0.92, "Memasang versi terbaru ke sistem (./install.sh --no-deps)...")
+        cp = subprocess.run(
+            ["bash", str(src_root / "install.sh"), "--no-deps"],
+            cwd=str(src_root),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=90.0,
+            **subprocess_hidden_kwargs(),
+        )
+        if cp.returncode != 0:
+            err_tail = (cp.stderr or cp.stdout or "").strip()[-240:]
+            return False, f"Gagal memasang update Linux: {err_tail}", False
+
+        if on_progress:
+            on_progress(1.0, f"RIF STB Control v{res.latest_version} berhasil dipasang!")
+        return True, f"RIF STB Control v{res.latest_version} berhasil dipasang! Klik 'Buka Ulang Aplikasi' untuk langsung memakainya.", True
+    except Exception as exc:
+        return False, f"Gagal mengunduh/memasang update Linux: {exc}", False
+    finally:
+        tar_path.unlink(missing_ok=True)
+        shutil.rmtree(extract_dir, ignore_errors=True)
+
+
+def relaunch_linux_app() -> None:
+    """Spawns a fresh instance of rif-stb-control so user immediately sees the newly updated version."""
+    launcher = Path.home() / ".local" / "bin" / "rif-stb-control"
+    if launcher.is_file() and os.access(launcher, os.X_OK):
+        cmd = [str(launcher)]
+    else:
+        cmd = [sys.executable, str(Path(sys.argv[0]).resolve())]
+    subprocess.Popen(cmd, start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

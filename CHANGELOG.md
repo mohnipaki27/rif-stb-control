@@ -2,6 +2,13 @@
 
 Catatan perubahan setiap rilis **RIF STB Control** (*Developed by Ruang Rifai*).
 
+## [7.1.0] — Deteksi Sleep/Lockscreen, Fix Scrcpy 1500K, Live Refresh 20 Detik, Power Off & Auto-Updater 1-Klik
+- **Fix Bug Scrcpy (`Could not parse bit-rate: 1.5M`):** Mengonversi otomatis bitrate desimal (`1.5M` → `1500K`) pada profil *Sat-Set / Ringan* agar Scrcpy langsung terbuka lancar tanpa error parsing bitrate, plus otomatis membangunkan layar STB (`KEYCODE_WAKEUP`) jika STB sedang Sleep.
+- **Deteksi Status Layar TV (Layar Nyala / Mode Sleep / Lockscreen):** Dashboard Hero, Sidebar (`● Siap` vs `● Sleep`), dan kartu *"Aktif di Layar TV"* kini langsung membedakan apakah STB sedang **Layar Nyala**, **Sleep / Standby (Lampu Merah)**, atau **Lockscreen**, lengkap dengan tombol 1-klik **Bangunkan TV**.
+- **Smart Live Auto-Refresh 20 Detik (Hemat STB):** Default memperbarui RAM, Suhu CPU, Uptime, & status layar otomatis tiap 20 detik **hanya saat jendela aplikasi sedang aktif/fokus** (otomatis jeda 0% ping saat diminimize/tidak fokus).
+- **Tombol `Matikan STB (Power Off)` di Dashboard + Konfirmasi Aksi Penting:** Grid Kontrol Cepat 4×4 kini menyertakan tombol **Matikan STB (Power Off Total)**, **Kunci STB**, **Pesan ke TV**, dan **Cek Pembaruan** — serta seluruh aksi krusial (*Matikan STB*, *Reboot*, *Restart Tailscale*, *Reboot Recovery*, *Kunci*) dilindungi dialog konfirmasi eksplisit berisi nama & IP STB.
+- **Menu Khusus `Cek Pembaruan` + Auto-Updater 1-Klik:** Halaman khusus di Sidebar (dengan badge `NEW` otomatis saat ada rilis baru) menampilkan status *Latest* vs *Update Tersedia*, changelog, dan tombol **Unduh & Pasang Otomatis (1-Klik)** lengkap dengan verifikasi SHA-256 (Windows `.exe` otomatis update & restart; Linux otomatis unduh + `./install.sh --no-deps` + tombol *Buka Ulang Aplikasi*).
+
 ## [7.0.0] — Tagihan & Sewa STB, Banner Jatuh Tempo TV, Redesign Kunci/Jadwal & Fitur Lengkap Teknisi
 - **Menu Baru `Tagihan & Sewa STB` (Khusus Teknisi & Rental STB):**
   - 4 Kartu KPI langsung di atas (Telat Bayar + nominal tertunggak, Segera Jatuh Tempo H-3, Aktif/Lunas + estimasi bulanan, dan jumlah STB Terkunci) plus badge angka merah otomatis di sidebar saat ada klien telat bayar.
