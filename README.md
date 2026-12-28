@@ -12,7 +12,7 @@
 [![UI](https://img.shields.io/badge/UI-GTK4_%7C_Qt6_PySide6-2563eb?style=for-the-badge&logo=qt&logoColor=white)](#️-tech-stack--arsitektur)
 [![Python](https://img.shields.io/badge/Python-3.10+-10b981?style=for-the-badge&logo=python&logoColor=white)](#️-tech-stack--arsitektur)
 [![Tailscale](https://img.shields.io/badge/Remote-Tailscale_P2P-14b8a6?style=for-the-badge&logo=tailscale&logoColor=white)](#-panduan-setup-tailscale-dari-nol-simpel-untuk-pemula--teknisi-10-stb)
-[![Release](https://img.shields.io/badge/Release-v8.1.2-f59e0b?style=for-the-badge&logo=github&logoColor=white)](https://github.com/mohnipaki27/rif-stb-control/releases/latest)
+[![Release](https://img.shields.io/badge/Release-v8.1.3-f59e0b?style=for-the-badge&logo=github&logoColor=white)](https://github.com/mohnipaki27/rif-stb-control/releases/latest)
 [![License](https://img.shields.io/badge/License-MIT-64748b?style=for-the-badge)](LICENSE)
 
 [🪟 Download Windows (.exe)](https://github.com/mohnipaki27/rif-stb-control/releases/latest) •
@@ -25,8 +25,8 @@
 </div>
 
 > [!IMPORTANT]
-> **🎉 Baru di v8.1.2 — Setup Tailscale 1-Klik Login Browser (0 Auth Key / 0 JSON) + Hotfix Android 7–14 `fwmark 0x80000`!**
-> - Pengguna **Windows 10 / 11 (64-bit)** cukup unduh installer modern **`RIF-STB-Control-v8.1.2-Windows-Setup.exe`** di halaman **[GitHub Releases](https://github.com/mohnipaki27/rif-stb-control/releases/latest)** (sudah termasuk Python, `adb.exe`, `scrcpy.exe`, dan installer resmi **Tailscale + Tailscale CLI Windows** — aman langsung timpa versi lama tanpa pop-up `adb.exe` nyangkut!).
+> **🎉 Baru di v8.1.3 — Setup Tailscale 1-Klik Login Browser (0 Auth Key / 0 JSON) + Hotfix Android 6–14 (`fwmark 0x80000` & `Exit 255`)!**
+> - Pengguna **Windows 10 / 11 (64-bit)** cukup unduh installer modern **`RIF-STB-Control-v8.1.3-Windows-Setup.exe`** di halaman **[GitHub Releases](https://github.com/mohnipaki27/rif-stb-control/releases/latest)** (sudah termasuk Python, `adb.exe`, `scrcpy.exe`, dan installer resmi **Tailscale + Tailscale CLI Windows** — aman langsung timpa versi lama tanpa pop-up `adb.exe` nyangkut!).
 > - Pembaruan v8.1.0: **Setup Tailscale Mode Pemula 1-Klik Login Browser (0 Auth Key, 0 Edit JSON ACL!)**, **Hotfix permanen `90% Login Tailscale gagal: Timeout`** (bundel `ca-certificates.crt` + `SSL_CERT_FILE`), **tombol 1-klik `Login Tailscale PC (CLI)`**, plus tetap mendukung **Mode Teknisi Massal (10–100+ STB)**!
 
 ---
@@ -61,7 +61,7 @@ Jadinya dibikin **RIF STB Control** — aplikasi desktop **native Linux** (bukan
 ### 🪟 Windows 10 / 11 (64-bit) — Langsung Pakai (`.exe`)
 Tidak perlu install **Python**, **ADB**, maupun **Scrcpy** — semuanya sudah dibungkus *all-in-one* di dalam installer!
 
-1. Unduh **`RIF-STB-Control-v8.1.2-Windows-Setup.exe`** di halaman **[Releases terbaru](https://github.com/mohnipaki27/rif-stb-control/releases/latest)** *(tersedia juga versi `Windows-Portable.zip` tanpa install)*.
+1. Unduh **`RIF-STB-Control-v8.1.3-Windows-Setup.exe`** di halaman **[Releases terbaru](https://github.com/mohnipaki27/rif-stb-control/releases/latest)** *(tersedia juga versi `Windows-Portable.zip` tanpa install)*.
 2. Jalankan installer → **Next → Install → Finish** *(jika update dari versi sebelumnya, installer otomatis menutup `adb.exe` latar belakang dan daftar STB kamu tetap aman)*.
 3. **Untuk kontrol di 1 Wi-Fi / LAN yang sama:** langsung pakai, **0 alat tambahan**.
 4. **Untuk remote STB beda Wi-Fi / beda kota:** di layar Finish installer sudah tersedia centang otomatis **"Pasang Tailscale Windows"** (installer resmi Tailscale sudah ikut dibundel, atau bisa juga diklik kapan saja lewat tombol **Pasang Tailscale** di dalam aplikasi) lalu login ke akun Tailscale kamu agar laptop Windows terhubung ke IP `100.x.x.x` STB.
@@ -194,7 +194,7 @@ Semua rilis Windows (`.exe` dan `.zip`) di repo ini dibangun **100% otomatis dar
 
 Cara cek hash di PowerShell Windows sebelum menjalankan installer:
 ```powershell
-Get-FileHash RIF-STB-Control-v8.1.2-Windows-Setup.exe -Algorithm SHA256
+Get-FileHash RIF-STB-Control-v8.1.3-Windows-Setup.exe -Algorithm SHA256
 ```
 Cocokkan hasilnya dengan isi file `SHA256SUMS.txt` di halaman Release.
 
@@ -232,7 +232,9 @@ Folder `core/` sengaja dipisah bersih dari UI Linux supaya kode intinya bisa dip
 | **Installer & Packaging** | Universal Linux Installer, Arch `PKGBUILD`, Inno Setup `.exe` | [`install.sh`](install.sh), [`packaging/`](packaging/) |
 
 ### 🗺️ Changelog & Roadmap
-- [x] **v8.1.2 — Hotfix Permanen `no DNS fallback candidates remain` (Android `fwmark 0x80000` Policy Routing `pref 5240`) (Terbaru):**
+- [x] **v8.1.3 — Hotfix `Exit 255` B860H V2 Goldenbox / Windows (`stdin=DEVNULL`, `2>&1`, Auto-Retry ADB) + `fwmark 0x80000` (Terbaru):**
+  - Menuntaskan error `Exit 255` di B860H V2 Goldenbox / Windows (invalid stdin handle, `su -c` stderr, & kedipan ADB pasca `tailscale0`), melengkapi hotfix `fwmark 0x80000` pref `5240..5244` untuk HG680FJ Android 12 EBS.
+- [x] **v8.1.2 — Hotfix Permanen `no DNS fallback candidates remain` (Android `fwmark 0x80000` Policy Routing `pref 5240`):**
   - Otomatis menyuntikkan aturan `ip rule pref 5240..5244` (`fwmark 0x80000/0xff0000 lookup <tabel aktif / wlan0 / eth0>`) sebelum `5250: unreachable` agar `tailscaled` bisa menghubungi `controlplane.tailscale.com` & DNS di seluruh STB Android 7–14 (termasuk HG680FJ EBS Android 12).
 - [x] **v8.1.1 — Hotfix HG680FJ Android 12 EBS (`default route` Policy Routing & `/dev/tun`) + Single-Line `Terakhir Dibuka`:**
   - Memperbaiki false-error `default route tidak ditemukan` di Android 9–14 (policy routing `ip route get 1.1.1.1` / `table wlan0`), auto-symlink `/dev/net/tun -> /dev/tun` di RAM devtmpfs, dan merapikan chip `Terakhir Dibuka` kembali 1 baris horizontal rapi.

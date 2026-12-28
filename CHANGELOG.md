@@ -2,6 +2,12 @@
 
 Catatan perubahan setiap rilis **RIF STB Control** (*Developed by Ruang Rifai*).
 
+## [8.1.3] — Hotfix `Exit 255` di B860H V2 Goldenbox / Windows + Pengamanan `stdin=DEVNULL` & Auto-Retry ADB
+- **Hotfix `Login Tailscale gagal: Exit 255` pada B860H V2 (Goldenbox / Android 6–9) di Windows:**
+  - Menambahkan `stdin=subprocess.DEVNULL` pada seluruh pemanggilan `adb` & `tailscale` (`_run`, `provisioner.py`, `fleet.py`) agar `adb.exe shell` di aplikasi Windows `--windowed` tidak pernah mewarisi handle stdin tidak valid yang memicu `Exit 255`.
+  - Menambahkan jeda stabilisasi 1.2 detik + `adb connect` ulang setelah `tailscaled` membuat `tailscale0`, mengarahkan `2>&1` di dalam `su -c` agar link login & error tidak pernah hilang, **auto-retry otomatis 1×** jika ADB berkedip (`Exit 255`), serta selalu menyertakan tail `tailscaled.log` pada diagnosis gagal.
+- **Termasuk Hotfix v8.1.2 (Android 7–14 Policy Routing `fwmark 0x80000` pref `5240..5244`):** Menuntaskan `no DNS fallback candidates remain` pada HG680FJ EBS Android 12 maupun seluruh STB Android 7–14.
+
 ## [8.1.2] — Hotfix Permanen `no DNS fallback candidates remain` (Android Policy Routing `fwmark 0x80000` pref `5240`)
 - **Hotfix Permanen Error `90% failed to resolve "controlplane.tailscale.com": no DNS fallback candidates remain` pada STB Android 7–14 (HG680FJ EBS, B860H, HG680P, dll.):**
   - Akar masalah: `tailscaled` menandai paket keluar miliknya dengan `fwmark 0x80000/0xff0000` dan memasang aturan `5210: lookup main` lalu `5250: unreachable`. Karena Android menempatkan `default route` di tabel per-antarmuka (`table wlan0`, `table eth0`, atau tabel numerik Android 12 seperti `1018`) — bukan di `table main` — seluruh paket DNS & controlplane `tailscaled` langsung jatuh ke `5250: unreachable`!

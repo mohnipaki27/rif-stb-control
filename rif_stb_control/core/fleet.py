@@ -129,6 +129,7 @@ def login_pc_tailscale_cli(on_auth_url: Optional[Callable[[str], None]] = None) 
     try:
         proc = subprocess.Popen(
             cmd,
+            stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,

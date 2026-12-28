@@ -249,6 +249,7 @@ def _run(cmd: list[str], timeout: float = 10.0) -> tuple[int, str, str]:
     try:
         proc = subprocess.run(
             cmd,
+            stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,

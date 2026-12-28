@@ -335,8 +335,10 @@ sync_android_ts_rules
 def _diagnose_tailscale_failure(adb: str, serial: str, raw_err: str, auth_key: str, cleaned_tags: str) -> str:
     """Reads tailscaled.log from STB and translates common Tailscale login failures into clear Indonesian advice."""
     safe_err = (raw_err or "Gagal login Tailscale.").replace(auth_key, "***REDACTED***") if auth_key else (raw_err or "Gagal login Tailscale.")
+    # Reconnect ADB briefly in case tailscale0 bring-up caused an ADB TCP blink (Exit 255)
+    _run([adb, "connect", serial], timeout=4.0)
     _, log_tail, _ = _run(
-        [adb, "-s", serial, "shell", "su -c 'tail -n 10 /data/adb/tailscale/tailscaled.log 2>/dev/null'"],
+        [adb, "-s", serial, "shell", "su -c 'tail -n 12 /data/adb/tailscale/tailscaled.log 2>/dev/null'"],
         timeout=6.0,
     )
     combined_low = (safe_err + "\n" + (log_tail or "")).lower()
@@ -360,7 +362,7 @@ def _diagnose_tailscale_failure(adb: str, serial: str, raw_err: str, auth_key: s
     if "x509" in combined_low or "unknown authority" in combined_low:
         return (
             "Verifikasi sertifikat SSL/TLS di STB gagal. Pastikan jam STB benar dan STB tersambung internet normal.\n\n"
-            f"Detail log: {(log_tail or safe_err)[-220:]}"
+            f"Detail log: {(log_tail or safe_err)[-240:]}"
         )
     if (
         "no such host" in combined_low
@@ -372,15 +374,23 @@ def _diagnose_tailscale_failure(adb: str, serial: str, raw_err: str, auth_key: s
         return (
             "STB tidak dapat menghubungi server Tailscale (controlplane.tailscale.com). "
             "Pastikan STB memiliki akses INTERNET aktif (bukan cuma LAN lokal tanpa internet) dan DNS berjalan normal.\n\n"
-            f"Detail: {(log_tail or safe_err)[-220:]}"
+            f"Detail: {(log_tail or safe_err)[-260:]}"
         )
     if "timeout" in combined_low:
-        hint = f"\n\nLog STB terakhir:\n{log_tail[-240:]}" if log_tail else ""
+        hint = f"\n\nLog STB terakhir:\n{log_tail[-260:]}" if log_tail else ""
         return (
             "Login Tailscale kehabisan waktu (Timeout). Pastikan STB terhubung ke INTERNET aktif, jam/tanggal STB benar, "
             "dan jika memakai Mode Browser segera klik tombol 'Connect' di browser." + hint
         )
-    return f"Login Tailscale gagal: {safe_err}"
+    if "exit 255" in safe_err.lower():
+        hint = f"\n\nLog STB terakhir:\n{log_tail[-260:]}" if log_tail else ""
+        return (
+            "Koneksi ADB / izin Root (su) terputus sesaat ketika Tailscale menyala (Exit 255). "
+            "Coba klik ulang 'Pasang Tailscale' sekali lagi — jika masih gagal, pastikan izin Root untuk ADB Shell diizinkan di Magisk/SuperSU."
+            + hint
+        )
+    extra = f"\n\nLog STB terakhir:\n{log_tail[-240:]}" if (log_tail and len(safe_err) < 40) else ""
+    return f"Login Tailscale gagal: {safe_err}{extra}"
 
 
 def provision_tailscale_on_stb(
@@ -582,6 +592,11 @@ def provision_tailscale_on_stb(
         detail = (out_st.replace("TSD_FAILED", "").strip() or err_st or "Soket tailscaled tidak aktif.")[:260]
         return ProvisionResult(False, f"Daemon Tailscale gagal menyala di STB: {detail}")
 
+    # Give tailscaled 1.2s to settle tailscale0 interface & re-assert ADB TCP connection
+    # (prevents Exit 255 on older Android 6/7/9 adbd when tailscale0 comes up)
+    time.sleep(1.2)
+    _run([adb, "connect", serial], timeout=5.0)
+
     safe_host = _sanitize_hostname(hostname or chk.model)
     tag_arg = ""
     cleaned_tags = ",".join(
@@ -603,45 +618,60 @@ def provision_tailscale_on_stb(
             f"su -c '{env_prefix}/data/adb/tailscale/tailscale "
             "--socket=/data/adb/tailscale/tailscaled.sock up "
             f"--hostname={shlex.quote(safe_host)} "
-            "--accept-dns=false --reset --timeout=180s'"
+            "--accept-dns=false --reset --timeout=180s 2>&1'"
         )
-        try:
-            proc = subprocess.Popen(
-                [adb, "-s", serial, "shell", up_cmd],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                **subprocess_hidden_kwargs(),
-            )
-        except Exception as exc:
-            return ProvisionResult(False, f"Gagal menjalankan Tailscale CLI: {exc}")
-
         out_lines: list[str] = []
         sent_url = False
-        try:
-            assert proc.stdout is not None
-            for raw_ln in proc.stdout:
-                ln = raw_ln.strip()
-                if ln:
-                    out_lines.append(ln)
-                m_url = re.search(r"(https://login\.tailscale\.com/\S+)", ln)
-                if m_url and not sent_url:
-                    sent_url = True
-                    auth_url = m_url.group(1).rstrip(".,)")
-                    emit(0.93, "Browser login dibuka! Silakan klik tombol 'Connect' di browser Anda (menunggu konfirmasi)...")
-                    if on_auth_url:
-                        on_auth_url(auth_url)
-            proc.wait(timeout=185)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            return ProvisionResult(
-                False,
-                _diagnose_tailscale_failure(adb, serial, "Timeout (menunggu klik Connect di browser > 3 menit)", "", ""),
-            )
-        if proc.returncode != 0:
-            raw_err = "\n".join(out_lines[-6:]) or f"Exit {proc.returncode}"
+        rc_browser = -1
+        for attempt in range(2):
+            if attempt > 0:
+                emit(0.90, "Menyambung ulang ADB & mencoba ulang login Tailscale...")
+                _run([adb, "connect", serial], timeout=5.0)
+                time.sleep(1.0)
+                out_lines.clear()
+            try:
+                proc = subprocess.Popen(
+                    [adb, "-s", serial, "shell", up_cmd],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    **subprocess_hidden_kwargs(),
+                )
+            except Exception as exc:
+                return ProvisionResult(False, f"Gagal menjalankan Tailscale CLI: {exc}")
+
+            try:
+                assert proc.stdout is not None
+                for raw_ln in proc.stdout:
+                    ln = raw_ln.strip()
+                    if ln:
+                        out_lines.append(ln)
+                    m_url = re.search(r"(https://login\.tailscale\.com/\S+)", ln)
+                    if m_url and not sent_url:
+                        sent_url = True
+                        auth_url = m_url.group(1).rstrip(".,)")
+                        emit(0.93, "Browser login dibuka! Silakan klik tombol 'Connect' di browser Anda (menunggu konfirmasi)...")
+                        if on_auth_url:
+                            on_auth_url(auth_url)
+                proc.wait(timeout=185)
+                rc_browser = proc.returncode
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                return ProvisionResult(
+                    False,
+                    _diagnose_tailscale_failure(adb, serial, "Timeout (menunggu klik Connect di browser > 3 menit)", "", ""),
+                )
+            if rc_browser == 0:
+                break
+            # Auto-retry once if ADB/su blinked with Exit 255 before auth URL was emitted
+            if rc_browser == 255 and not sent_url and attempt == 0:
+                continue
+            break
+        if rc_browser != 0:
+            raw_err = "\n".join(out_lines[-6:]) or f"Exit {rc_browser}"
             return ProvisionResult(False, _diagnose_tailscale_failure(adb, serial, raw_err, "", ""))
     else:
         emit(0.90, f"Mendaftarkan STB ke Tailscale sebagai '{safe_host}' (via Auth Key)...")
@@ -650,13 +680,17 @@ def provision_tailscale_on_stb(
             "--socket=/data/adb/tailscale/tailscaled.sock up "
             f"--authkey={shlex.quote(auth_key)} "
             f"--hostname={shlex.quote(safe_host)} "
-            f"{tag_arg}--accept-dns=false --reset --timeout=50s'"
+            f"{tag_arg}--accept-dns=false --reset --timeout=50s 2>&1'"
         )
         rc_up, out_up, err_up = _run([adb, "-s", serial, "shell", up_cmd], timeout=65.0)
+        if rc_up == 255:
+            _run([adb, "connect", serial], timeout=5.0)
+            time.sleep(1.0)
+            rc_up, out_up, err_up = _run([adb, "-s", serial, "shell", up_cmd], timeout=65.0)
         if rc_up != 0:
             return ProvisionResult(
                 False,
-                _diagnose_tailscale_failure(adb, serial, err_up or out_up or "Timeout", auth_key, cleaned_tags),
+                _diagnose_tailscale_failure(adb, serial, err_up or out_up or f"Exit {rc_up}", auth_key, cleaned_tags),
             )
 
     # 5. Fetch newly assigned Tailscale IPv4
