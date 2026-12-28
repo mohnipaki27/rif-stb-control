@@ -679,6 +679,18 @@ button:disabled {
     padding: 2px 7px;
 }
 
+.app-icon-frame {
+    border-radius: 10px;
+    background-color: rgba(15, 23, 42, 0.85);
+    border: 1px solid rgba(148, 163, 184, 0.18);
+}
+
+.app-mono-lbl {
+    font-size: 12.5px;
+    font-weight: 800;
+    letter-spacing: 0.4px;
+}
+
 /* Accent Buttons */
 .btn-primary {
     background: linear-gradient(135deg, #2563eb 0%, #0284c7 100%);

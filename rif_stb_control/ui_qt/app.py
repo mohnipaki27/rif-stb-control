@@ -42,6 +42,7 @@ from ..core.adb_engine import (
     StbDeviceDetails,
     StbStatus,
     app_base_dir,
+    build_scrcpy_app_command,
     build_scrcpy_command,
     check_system_dependencies,
     clear_app_cache,
@@ -74,6 +75,7 @@ from ..core.adb_engine import (
     trim_all_caches,
     uninstall_app,
 )
+from ..core.app_icons import app_monogram_info, fetch_app_icon, get_cached_app_icon
 from ..core.config import AppConfig, FleetStore, StbDevice
 from ..core.fleet import (
     TailscaleAccountInfo,
@@ -150,6 +152,7 @@ class UiBridge(QObject):
     fleet_probe_progress = Signal(int, int, str)
     fleet_probe_done = Signal(int, int)
     apps_loaded = Signal(object)
+    app_icon_ready = Signal(str, str)
     apk_progress = Signal(float, str)
     apk_file_label = Signal(str)
     apk_history = Signal(str, float, bool, str)
@@ -201,6 +204,8 @@ class RifStbControlWindow(QMainWindow):
         self._scrcpy_proc: Optional[subprocess.Popen] = None
         self._record_proc: Optional[subprocess.Popen] = None
         self._installed_apps: list[InstalledApp] = []
+        self._app_icon_slots: dict[str, QLabel] = {}
+        self._icon_load_gen: int = 0
         self._app_filter: str = "user"
         self._app_filter_btns: dict[str, QPushButton] = {}
         self._current_remote_dir: str = "/sdcard/Download"
@@ -257,6 +262,7 @@ class RifStbControlWindow(QMainWindow):
         )
         b.fleet_probe_done.connect(self._on_fleet_probe_done)
         b.apps_loaded.connect(self._on_installed_apps_loaded)
+        b.app_icon_ready.connect(self._apply_app_icon_slot)
         b.apk_progress.connect(self._update_apk_progress)
         b.apk_file_label.connect(lambda s: self.apk_file_lbl.setText(s))
         b.apk_history.connect(self._append_apk_history)
@@ -1983,9 +1989,112 @@ class RifStbControlWindow(QMainWindow):
         self._app_filter_btns["system"].setText(f"Aplikasi Sistem ({s})")
         self._app_filter_btns["all"].setText(f"Semua ({len(apps)})")
         self._render_installed_apps()
+        self._start_app_icon_loader(apps)
         self._log(f"Memuat {len(apps)} aplikasi ({u} biasa, {s} sistem).")
 
+    def _start_app_icon_loader(self, apps: list[InstalledApp]) -> None:
+        serial = self._active_serial()
+        if not serial:
+            return
+        self._icon_load_gen += 1
+        gen = self._icon_load_gen
+        targets = [a for a in apps if not a.is_system and not get_cached_app_icon(a.package)]
+        if not targets:
+            return
+
+        def worker() -> None:
+            for app in targets:
+                if gen != self._icon_load_gen:
+                    return
+                p = fetch_app_icon(serial, app.package, apk_path=app.apk_path)
+                if p and gen == self._icon_load_gen:
+                    self.bridge.app_icon_ready.emit(app.package, str(p))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _apply_app_icon_slot(self, pkg: str, img_path: str) -> None:
+        lbl = self._app_icon_slots.get(pkg)
+        if lbl is None:
+            return
+        pm = QPixmap(img_path)
+        if not pm.isNull():
+            lbl.setText("")
+            lbl.setStyleSheet("background: rgba(15, 23, 42, 0.85); border: 1px solid rgba(148, 163, 184, 0.22); border-radius: 9px;")
+            lbl.setPixmap(pm.scaled(34, 34, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
+
+    def _make_app_icon_slot(self, app: InstalledApp) -> QLabel:
+        lbl = QLabel()
+        lbl.setFixedSize(38, 38)
+        lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+        cached = get_cached_app_icon(app.package)
+        if cached:
+            pm = QPixmap(str(cached))
+            if not pm.isNull():
+                lbl.setStyleSheet("background: rgba(15, 23, 42, 0.85); border: 1px solid rgba(148, 163, 184, 0.22); border-radius: 9px;")
+                lbl.setPixmap(pm.scaled(34, 34, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
+                self._app_icon_slots[app.package] = lbl
+                return lbl
+
+        mono, tone = app_monogram_info(app.name, app.is_system)
+        palette = {
+            "sky": ("rgba(56, 189, 248, 0.16)", "rgba(56, 189, 248, 0.38)", "#38bdf8"),
+            "emerald": ("rgba(16, 185, 129, 0.16)", "rgba(16, 185, 129, 0.38)", "#34d399"),
+            "amber": ("rgba(245, 158, 11, 0.16)", "rgba(245, 158, 11, 0.38)", "#fbbf24"),
+            "coral": ("rgba(244, 63, 94, 0.16)", "rgba(244, 63, 94, 0.38)", "#fb7185"),
+            "teal": ("rgba(20, 184, 166, 0.16)", "rgba(20, 184, 166, 0.38)", "#2dd4bf"),
+            "blue": ("rgba(59, 130, 246, 0.16)", "rgba(59, 130, 246, 0.38)", "#60a5fa"),
+        }
+        bg, bd, fg = palette.get(tone, palette["sky"])
+        lbl.setText(mono)
+        lbl.setStyleSheet(f"background: {bg}; border: 1px solid {bd}; color: {fg}; border-radius: 10px; font-size: 12.5px; font-weight: 800;")
+        self._app_icon_slots[app.package] = lbl
+        return lbl
+
+    def _launch_scrcpy_for_app(self, serial: str, app: InstalledApp) -> None:
+        if self.status.sdk_int >= 29:
+            self._spawn_scrcpy_app(serial, app, virtual_display=True)
+            return
+
+        res = QMessageBox.question(
+            self,
+            "Virtual Display Mandiri Butuh Android 10+",
+            (
+                f"STB ini menjalankan {self.status.android_ver or 'Android 9'} (SDK {self.status.sdk_int or 28}), "
+                "sehingga sistem Android belum mendukung layar virtual terpisah (--new-display) tanpa mengganggu TV.\n\n"
+                f"Mau tetap buka '{app.name}' di TV lalu langsung tampilkan Scrcpy?"
+            ),
+        )
+        if res == QMessageBox.StandardButton.Yes:
+            self._run_bg(lambda: launch_app(serial, app.package), f"Membuka {app.name} di TV...")
+            QTimer.singleShot(700, lambda: self._spawn_scrcpy_app(serial, app, virtual_display=False))
+
+    def _spawn_scrcpy_app(self, serial: str, app: InstalledApp, virtual_display: bool) -> None:
+        try:
+            cmd = build_scrcpy_app_command(
+                self.cfg, serial, app.name, app.package, status=self.status, virtual_display=virtual_display
+            )
+        except Exception as exc:
+            self._toast(str(exc))
+            return
+        mode_s = "mandiri (Virtual Display tanpa mengganggu TV)" if virtual_display else "di layar TV"
+        self._log(f"Membuka {app.name} via Scrcpy {mode_s}...")
+        self._toast(f"Membuka {app.name} di Scrcpy {mode_s}...")
+
+        def runner() -> None:
+            try:
+                proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, **subprocess_hidden_kwargs())
+                _, err = proc.communicate()
+                if proc.returncode not in (0, -15, 143):
+                    last = (err or "").strip().splitlines()[-1:] or [f"Exit {proc.returncode}"]
+                    self.bridge.toast.emit(f"Scrcpy ({app.name}): {last[0]}")
+            except Exception as exc:
+                self.bridge.toast.emit(f"Gagal membuka Scrcpy: {exc}")
+
+        threading.Thread(target=runner, daemon=True).start()
+
     def _render_installed_apps(self) -> None:
+        self._app_icon_slots.clear()
         _clear_layout(self.apps_list_lay)
         q = self.app_search_edit.text().strip().lower()
         serial = self._active_serial()
@@ -2011,7 +2120,7 @@ class RifStbControlWindow(QMainWindow):
             rl = QHBoxLayout(row)
             rl.setContentsMargins(10, 8, 10, 8)
             rl.setSpacing(10)
-            rl.addWidget(IconBadge("gear" if app.is_system else "apps", "teal" if app.is_system else "sky"))
+            rl.addWidget(self._make_app_icon_slot(app))
 
             col = QVBoxLayout()
             col.setSpacing(2)
@@ -2033,13 +2142,18 @@ class RifStbControlWindow(QMainWindow):
             col.addWidget(pl)
             rl.addLayout(col, 1)
 
-            b_open = _make_btn("Buka", "secondary")
-            b_open.clicked.connect(lambda _=False, p=app.package: self._run_bg(lambda: launch_app(serial, p)))
+            b_tv = _make_btn("Buka di TV", "secondary")
+            b_tv.setToolTip(f"Buka {app.name} langsung di layar TV")
+            b_tv.clicked.connect(lambda _=False, p=app.package: self._run_bg(lambda: launch_app(serial, p)))
+            b_sc = _make_btn("Scrcpy", "primary")
+            b_sc.setToolTip(f"Buka {app.name} mandiri di jendela Scrcpy (Virtual Display Android 10+ tanpa mengganggu TV)")
+            b_sc.clicked.connect(lambda _=False, a=app: self._launch_scrcpy_for_app(serial, a))
             b_stop = _make_btn("Stop", "secondary")
             b_stop.clicked.connect(lambda _=False, p=app.package: self._run_bg(lambda: force_stop_app(serial, p)))
             b_cache = _make_btn("Cache", "secondary")
             b_cache.clicked.connect(lambda _=False, p=app.package: self._run_bg(lambda: clear_app_cache(serial, p)))
-            rl.addWidget(b_open)
+            rl.addWidget(b_tv)
+            rl.addWidget(b_sc)
             rl.addWidget(b_stop)
             rl.addWidget(b_cache)
 

@@ -310,29 +310,36 @@ def provision_tailscale_on_stb(
     emit(0.45, f"Menyiapkan direktori aman /data/adb/tailscale di {chk.model} ({chk.abi})...")
 
     # 2. Prepare /data/adb/tailscale & /data/adb/service.d + Magisk helper self-check
+    # NOTE: Keep root-owned temp work inside /data/adb/tailscale/_tmp so /data/local/tmp/rif_ts
+    # is ALWAYS created & owned by `shell` (UID 2000), preventing `adb push: Permission denied`!
     prep_cmd = (
         "su -c '"
-        "mkdir -p /data/adb/tailscale /data/adb/service.d /data/local/tmp/rif_ts; "
+        "mkdir -p /data/adb/tailscale /data/adb/service.d; "
+        "rm -rf /data/local/tmp/rif_ts; "
         "if [ ! -x /data/adb/magisk/busybox ]; then "
         "  APK=$(pm path com.topjohnwu.magisk 2>/dev/null | head -n 1 | cut -d: -f2); "
         "  if [ -n \"$APK\" ] && [ -f \"$APK\" ]; then "
-        "    mkdir -p /data/adb/magisk; "
-        "    unzip -o \"$APK\" \"lib/*/libbusybox.so\" -d /data/local/tmp/rif_ts >/dev/null 2>&1 || true; "
-        "    BB=$(find /data/local/tmp/rif_ts -name libbusybox.so 2>/dev/null | head -n 1); "
+        "    mkdir -p /data/adb/magisk /data/adb/tailscale/_bb; "
+        "    unzip -o \"$APK\" \"lib/*/libbusybox.so\" -d /data/adb/tailscale/_bb >/dev/null 2>&1 || true; "
+        "    BB=$(find /data/adb/tailscale/_bb -name libbusybox.so 2>/dev/null | head -n 1); "
         "    if [ -n \"$BB\" ]; then cp \"$BB\" /data/adb/magisk/busybox && chmod 755 /data/adb/magisk/busybox; fi; "
+        "    rm -rf /data/adb/tailscale/_bb; "
         "  fi; "
-        "fi'"
+        "fi' && "
+        "mkdir -p /data/local/tmp/rif_ts && chmod 777 /data/local/tmp/rif_ts"
     )
-    _run([adb, "-s", serial, "shell", prep_cmd], timeout=20.0)
+    rc_prep, _, err_prep = _run([adb, "-s", serial, "shell", prep_cmd], timeout=25.0)
+    if rc_prep != 0:
+        return ProvisionResult(False, f"Gagal menyiapkan folder sementara di STB: {err_prep}")
 
-    # 3. Push binaries safely to /data/local/tmp then move via root
-    emit(0.55, "Mengirim binary tailscaled ke STB...")
-    rc1, _, err1 = _run([adb, "-s", serial, "push", str(tsd_bin), "/data/local/tmp/rif_ts/tailscaled"], timeout=120.0)
+    # 3. Push binaries safely to shell-writable /data/local/tmp/rif_ts then move via root
+    emit(0.55, "Mengirim binary tailscaled ke STB (~38 MB, harap tunggu)...")
+    rc1, _, err1 = _run([adb, "-s", serial, "push", str(tsd_bin), "/data/local/tmp/rif_ts/tailscaled"], timeout=240.0)
     if rc1 != 0:
         return ProvisionResult(False, f"Gagal mengirim tailscaled: {err1}")
 
     emit(0.68, "Mengirim binary tailscale CLI ke STB...")
-    rc2, _, err2 = _run([adb, "-s", serial, "push", str(ts_bin), "/data/local/tmp/rif_ts/tailscale"], timeout=120.0)
+    rc2, _, err2 = _run([adb, "-s", serial, "push", str(ts_bin), "/data/local/tmp/rif_ts/tailscale"], timeout=240.0)
     if rc2 != 0:
         return ProvisionResult(False, f"Gagal mengirim tailscale CLI: {err2}")
 

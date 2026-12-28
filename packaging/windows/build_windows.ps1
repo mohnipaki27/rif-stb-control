@@ -7,7 +7,7 @@ $ErrorActionPreference = "Stop"
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 Set-Location $RepoRoot
 
-$Version = "6.7.0"
+$Version = "6.8.0"
 $BuildTools = Join-Path $RepoRoot "build_tools"
 $ScrcpyDir = Join-Path $BuildTools "scrcpy"
 $ReleaseOut = Join-Path $RepoRoot "release_out"
@@ -17,7 +17,7 @@ python -m pip install --upgrade pip
 python -m pip install -r (Join-Path $RepoRoot "packaging\windows\requirements-windows.txt")
 
 Write-Host "=== [2/6] Compiling Python sources & running headless Qt6 smoke test ===" -ForegroundColor Cyan
-python -m py_compile main.py main_windows.py rif_stb_control\__init__.py rif_stb_control\core\adb_engine.py rif_stb_control\core\config.py rif_stb_control\core\fleet.py rif_stb_control\core\locker.py rif_stb_control\core\provisioner.py rif_stb_control\ui_qt\app.py rif_stb_control\ui_qt\dialogs.py rif_stb_control\ui_qt\style.py rif_stb_control\ui_qt\widgets.py
+python -m py_compile main.py main_windows.py rif_stb_control\__init__.py rif_stb_control\core\adb_engine.py rif_stb_control\core\app_icons.py rif_stb_control\core\config.py rif_stb_control\core\fleet.py rif_stb_control\core\locker.py rif_stb_control\core\provisioner.py rif_stb_control\ui_qt\app.py rif_stb_control\ui_qt\dialogs.py rif_stb_control\ui_qt\style.py rif_stb_control\ui_qt\widgets.py
 
 $env:QT_QPA_PLATFORM = "offscreen"
 python main_windows.py --smoke-test

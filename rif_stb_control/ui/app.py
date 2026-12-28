@@ -19,6 +19,7 @@ from ..core.adb_engine import (
     RemoteFileEntry,
     StbDeviceDetails,
     StbStatus,
+    build_scrcpy_app_command,
     build_scrcpy_command,
     check_system_dependencies,
     clear_app_cache,
@@ -49,6 +50,7 @@ from ..core.adb_engine import (
     trim_all_caches,
     uninstall_app,
 )
+from ..core.app_icons import app_monogram_info, fetch_app_icon, get_cached_app_icon
 from ..core.config import AppConfig, FleetStore, StbDevice
 from ..core.fleet import (
     TailscaleAccountInfo,
@@ -115,6 +117,8 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         self._scrcpy_proc: Optional[subprocess.Popen] = None
         self._record_proc: Optional[subprocess.Popen] = None
         self._installed_apps: list[InstalledApp] = []
+        self._app_icon_slots: dict[str, Gtk.Box] = {}
+        self._icon_load_gen: int = 0
         self._app_filter: str = "user"
         self._app_filter_btns: dict[str, Gtk.Button] = {}
         self._current_remote_dir: str = "/sdcard/Download"
@@ -2211,9 +2215,134 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         self._app_filter_btns["system"].set_label(f"Aplikasi Sistem ({sys_cnt})")
         self._app_filter_btns["all"].set_label(f"Semua ({len(apps)})")
         self._render_installed_apps()
+        self._start_app_icon_loader(apps)
         self._log(f"Memuat {len(apps)} aplikasi ({user_cnt} biasa, {sys_cnt} sistem).")
 
+    def _start_app_icon_loader(self, apps: list[InstalledApp]) -> None:
+        serial = self._active_serial()
+        if not serial:
+            return
+        self._icon_load_gen += 1
+        gen = self._icon_load_gen
+        targets = [a for a in apps if not a.is_system and not get_cached_app_icon(a.package)]
+        if not targets:
+            return
+
+        def worker() -> None:
+            for app in targets:
+                if gen != self._icon_load_gen:
+                    return
+                p = fetch_app_icon(serial, app.package, apk_path=app.apk_path)
+                if p and gen == self._icon_load_gen:
+                    GLib.idle_add(self._apply_app_icon_slot, app.package, str(p))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _apply_app_icon_slot(self, pkg: str, img_path: str) -> None:
+        slot = self._app_icon_slots.get(pkg)
+        if slot is None:
+            return
+        try:
+            pic = Gtk.Picture.new_for_filename(img_path)
+            pic.set_content_fit(Gtk.ContentFit.COVER)
+            pic.set_size_request(38, 38)
+            ch = slot.get_first_child()
+            while ch is not None:
+                nxt = ch.get_next_sibling()
+                slot.remove(ch)
+                ch = nxt
+            for cls in ("icon-badge", "ico-sky", "ico-emerald", "ico-amber", "ico-coral", "ico-teal", "ico-blue"):
+                slot.remove_css_class(cls)
+            slot.add_css_class("app-icon-frame")
+            slot.append(pic)
+        except Exception:
+            pass
+
+    def _make_app_icon_slot(self, app: InstalledApp) -> Gtk.Box:
+        slot = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
+        slot.set_size_request(38, 38)
+        slot.set_hexpand(False)
+        slot.set_vexpand(False)
+        slot.set_halign(Gtk.Align.CENTER)
+        slot.set_valign(Gtk.Align.CENTER)
+        slot.set_overflow(Gtk.Overflow.HIDDEN)
+
+        cached = get_cached_app_icon(app.package)
+        if cached:
+            try:
+                pic = Gtk.Picture.new_for_filename(str(cached))
+                pic.set_content_fit(Gtk.ContentFit.COVER)
+                pic.set_size_request(38, 38)
+                slot.add_css_class("app-icon-frame")
+                slot.append(pic)
+                self._app_icon_slots[app.package] = slot
+                return slot
+            except Exception:
+                pass
+
+        mono, tone = app_monogram_info(app.name, app.is_system)
+        slot.add_css_class("icon-badge")
+        slot.add_css_class(f"ico-{tone}")
+        ml = Gtk.Label(label=mono)
+        ml.add_css_class("app-mono-lbl")
+        ml.set_halign(Gtk.Align.CENTER)
+        ml.set_valign(Gtk.Align.CENTER)
+        ml.set_hexpand(True)
+        ml.set_vexpand(True)
+        slot.append(ml)
+        self._app_icon_slots[app.package] = slot
+        return slot
+
+    def _launch_scrcpy_for_app(self, serial: str, app: InstalledApp) -> None:
+        if self.status.sdk_int >= 29:
+            self._spawn_scrcpy_app(serial, app, virtual_display=True)
+            return
+
+        dlg = Adw.AlertDialog(
+            heading="Virtual Display Mandiri Butuh Android 10+",
+            body=(
+                f"STB ini menjalankan {self.status.android_ver or 'Android 9'} (SDK {self.status.sdk_int or 28}), "
+                "sehingga sistem Android belum mendukung layar virtual terpisah (--new-display) tanpa mengganggu layar TV.\n\n"
+                f"Mau tetap buka '{app.name}' di TV lalu langsung tampilkan Scrcpy?"
+            ),
+        )
+        dlg.add_response("cancel", "Batal")
+        dlg.add_response("open", "Buka di TV + Scrcpy")
+        dlg.set_response_appearance("open", Adw.ResponseAppearance.SUGGESTED)
+
+        def on_resp(d: Adw.AlertDialog, res: Gio.AsyncResult) -> None:
+            if d.choose_finish(res) == "open":
+                self._run_bg(lambda: launch_app(serial, app.package), f"Membuka {app.name} di TV...")
+                GLib.timeout_add(700, lambda: (self._spawn_scrcpy_app(serial, app, virtual_display=False), False)[1])
+
+        dlg.choose(self, None, on_resp)
+
+    def _spawn_scrcpy_app(self, serial: str, app: InstalledApp, virtual_display: bool) -> None:
+        try:
+            cmd = build_scrcpy_app_command(
+                self.cfg, serial, app.name, app.package, status=self.status, virtual_display=virtual_display
+            )
+        except Exception as exc:
+            self._toast(str(exc))
+            return
+        mode_s = "mandiri (Virtual Display tanpa mengganggu TV)" if virtual_display else "di layar TV"
+        self._log(f"Membuka {app.name} via Scrcpy {mode_s}...")
+        self._toast(f"Membuka {app.name} di Scrcpy {mode_s}...")
+
+        def runner() -> None:
+            try:
+                proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                _, err = proc.communicate()
+                if proc.returncode not in (0, -15, 143):
+                    last = (err or "").strip().splitlines()[-1:] or [f"Exit {proc.returncode}"]
+                    GLib.idle_add(self._toast, f"Scrcpy ({app.name}): {last[0]}")
+            except Exception as exc:
+                GLib.idle_add(self._toast, f"Gagal membuka Scrcpy: {exc}")
+
+        threading.Thread(target=runner, daemon=True).start()
+
     def _render_installed_apps(self) -> None:
+        self._app_icon_slots.clear()
         child = self.apps_listbox.get_first_child()
         while child is not None:
             nxt = child.get_next_sibling()
@@ -2239,12 +2368,7 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         for app in filtered:
             row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
             row.add_css_class("list-row-pad")
-            row.append(
-                self._make_icon_badge(
-                    "emblem-system-symbolic" if app.is_system else "application-x-executable-symbolic",
-                    "ico-teal" if app.is_system else "ico-sky",
-                )
-            )
+            row.append(self._make_app_icon_slot(app))
 
             info_col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
             info_col.set_hexpand(True)
@@ -2273,9 +2397,17 @@ class RifStbControlWindow(Adw.ApplicationWindow):
             act = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
             act.set_valign(Gtk.Align.CENTER)
 
-            ob = self._make_btn("Buka", "media-playback-start-symbolic")
-            ob.connect("clicked", lambda _, p=app.package: self._run_bg(lambda: launch_app(serial, p)))
-            act.append(ob)
+            ob_tv = self._make_btn("Buka di TV", "tv-symbolic")
+            ob_tv.set_tooltip_text(f"Buka {app.name} langsung di layar TV")
+            ob_tv.connect("clicked", lambda _, p=app.package: self._run_bg(lambda: launch_app(serial, p)))
+            act.append(ob_tv)
+
+            ob_sc = self._make_btn("Scrcpy", "video-display-symbolic", primary=True)
+            ob_sc.set_tooltip_text(
+                f"Buka {app.name} mandiri di jendela Scrcpy (Virtual Display Android 10+ tanpa mengganggu TV)"
+            )
+            ob_sc.connect("clicked", lambda _, a=app: self._launch_scrcpy_for_app(serial, a))
+            act.append(ob_sc)
 
             sb = Gtk.Button(icon_name="process-stop-symbolic")
             sb.set_tooltip_text(f"Paksa berhenti {app.name}")

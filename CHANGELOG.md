@@ -2,6 +2,11 @@
 
 Catatan perubahan setiap rilis **RIF STB Control** (*Developed by Ruang Rifai*).
 
+## [6.8.0] — Perbaikan Stuck 55% Setup Tailscale, Ikon Asli Aplikasi & Scrcpy App Mandiri
+- **Fix Bug Stuck 55% Setup Tailscale 1-Klik (`Permission denied`):** Memperbaiki hak akses `/data/local/tmp/rif_ts` agar selalu dapat ditulisi oleh `adb push` (user `shell`), memindahkan temp Magisk ke `/data/adb/tailscale/_bb`, dan menaikkan timeout push ke 240 detik untuk Wi-Fi/Hotspot lambat.
+- **Ikon Asli Aplikasi di Daftar Aplikasi:** Ekstraktor ikon APK murni Python (mendukung nama file standar maupun AAPT2 obfuscated) dengan cache disk lokal permanen + monogram berwarna modern sebagai fallback instan.
+- **Tombol `Buka di TV` + `Scrcpy` Mandiri:** Pada STB Android 10+, tombol `Scrcpy` membuka aplikasi di layar virtual terpisah (`--new-display --start-app`) tanpa mengganggu tayangan TV; pada Android 9 menampilkan penjelasan jujur dengan opsi 1-klik Buka di TV + Scrcpy.
+
 ## [6.7.0] — Bundled Tailscale Installer, Modern Loading, GPU Acceleration & Now-Playing Redesign
 - **Include Installer Resmi Tailscale Windows:** Installer Windows `.exe` menyertakan installer resmi Tailscale Windows (`tailscale-setup-latest.exe`) yang otomatis ditawarkan di akhir instalasi jika PC belum memasang Tailscale, plus tombol 1-klik **Pasang Tailscale** di sidebar dan halaman Wizard.
 - **Animasi Loading Modern di Semua Menu Data:** Orbital spinner + shimmer bar 60 FPS aktif saat memuat Aplikasi Terinstall, Cek Semua STB (dengan progres `X/Y`), File Explorer, Informasi Sistem, Kunci & Jadwal, Cek Kesiapan STB, dan refresh Dashboard.

@@ -349,6 +349,7 @@ class InstalledApp:
     name: str
     version: str
     is_system: bool
+    apk_path: str = ""
 
 
 @dataclass
@@ -624,6 +625,61 @@ def build_scrcpy_command(
     return cmd
 
 
+def build_scrcpy_app_command(
+    cfg: AppConfig,
+    serial: str,
+    app_name: str,
+    package: str,
+    status: Optional[StbStatus] = None,
+    virtual_display: bool = True,
+) -> list[str]:
+    """
+    Builds a Scrcpy command to open a specific app.
+    - On Android 10+ (SDK >= 29) with virtual_display=True: uses `--new-display=960x540/160 --start-app=<pkg>`
+      so ONLY that app opens in an isolated PC window WITHOUT disturbing the TV viewer!
+    - With virtual_display=False (Android 9 fallback): mirrors main display cleanly after launching app on TV.
+    """
+    scrcpy = get_scrcpy_bin()
+    if not scrcpy:
+        raise RuntimeError("scrcpy belum terpasang. Jalankan ./install.sh untuk memasang dependensi.")
+
+    codec, max_size, bitrate, max_fps = resolve_scrcpy_profile(cfg, status)
+    mode_tag = "Mandiri" if virtual_display else "TV"
+    cmd = [
+        scrcpy,
+        "-s", serial,
+        "--window-title", f"{app_name} ({mode_tag}) — RIF STB Control",
+        "--video-bit-rate", bitrate,
+        "--max-fps", max_fps,
+        "--video-buffer=0",
+        "--no-mipmaps",
+        "--video-codec-options=i-frame-interval=2",
+    ]
+
+    if virtual_display:
+        cmd += ["--new-display=960x540/160", f"--start-app={package}"]
+
+    if codec == "vp8":
+        cmd += ["--video-codec=vp8", "--video-encoder=OMX.google.vp8.encoder"]
+    elif codec == "h264_sw":
+        cmd += ["--video-codec=h264", "--video-encoder=OMX.google.h264.encoder"]
+    elif codec == "h265":
+        cmd += ["--video-codec=h265"]
+    else:
+        cmd += ["--video-codec=h264"]
+
+    if not virtual_display and max_size and max_size != "0":
+        cmd += ["--max-size", max_size]
+
+    sdk = status.sdk_int if status else 0
+    if not (cfg.scrcpy_audio and sdk >= 30):
+        cmd.append("--no-audio")
+
+    if cfg.scrcpy_stay_awake:
+        cmd.append("--stay-awake")
+    return cmd
+
+
 def launch_terminal_shell(cfg: AppConfig, serial: str, device_name: str) -> tuple[bool, str]:
     adb = get_adb_bin()
     if not adb:
@@ -706,9 +762,23 @@ def list_installed_apps(serial: str) -> list[InstalledApp]:
     adb = get_adb_bin()
     if not adb:
         return []
-    rc3, out3, _ = _run([adb, "-s", serial, "shell", "pm list packages -3"], timeout=10.0)
+    rc3, out3, _ = _run([adb, "-s", serial, "shell", "pm list packages -f -3"], timeout=10.0)
     rc_s, out_s, _ = _run([adb, "-s", serial, "shell", "pm list packages -s"], timeout=10.0)
-    user_pkgs = {ln.replace("package:", "").strip() for ln in out3.splitlines() if ln.startswith("package:")} if rc3 == 0 else set()
+
+    user_pkgs: set[str] = set()
+    apk_paths: dict[str, str] = {}
+    if rc3 == 0:
+        for ln in out3.splitlines():
+            ln = ln.strip()
+            if ln.startswith("package:") and "=" in ln:
+                body = ln[len("package:") :]
+                apk_p, pkg = body.rsplit("=", 1)
+                pkg = pkg.strip()
+                user_pkgs.add(pkg)
+                apk_paths[pkg] = apk_p.strip()
+            elif ln.startswith("package:"):
+                user_pkgs.add(ln[len("package:") :].strip())
+
     sys_pkgs = {ln.replace("package:", "").strip() for ln in out_s.splitlines() if ln.startswith("package:")} if rc_s == 0 else set()
 
     # Fast single-pass version map via dumpsys package
@@ -730,7 +800,15 @@ def list_installed_apps(serial: str) -> list[InstalledApp]:
     for pkg in sorted(user_pkgs | sys_pkgs):
         is_sys = pkg in sys_pkgs and pkg not in user_pkgs
         fname, _ = friendly_app_info(pkg)
-        apps.append(InstalledApp(package=pkg, name=fname, version=versions.get(pkg, "-"), is_system=is_sys))
+        apps.append(
+            InstalledApp(
+                package=pkg,
+                name=fname,
+                version=versions.get(pkg, "-"),
+                is_system=is_sys,
+                apk_path=apk_paths.get(pkg, ""),
+            )
+        )
     apps.sort(key=lambda a: (a.is_system, a.name.lower()))
     return apps
 
