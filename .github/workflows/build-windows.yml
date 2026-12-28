@@ -52,8 +52,8 @@ jobs:
             *Developed by **Ruang Rifai***
 
             ### 🪟 Windows 10 / 11 (64-bit) — Langsung Pakai!
-            - **`RIF-STB-Control-v8.1.1-Windows-Setup.exe`** — Installer modern (sudah **include Python, `adb.exe`, `scrcpy.exe`, dan installer resmi Tailscale + Tailscale CLI Windows** — aman langsung timpa versi lama tanpa pop-up `adb.exe` nyangkut).
-            - **`RIF-STB-Control-v8.1.1-Windows-Portable.zip`** — Versi portable tanpa install.
+            - **`RIF-STB-Control-v8.1.2-Windows-Setup.exe`** — Installer modern (sudah **include Python, `adb.exe`, `scrcpy.exe`, dan installer resmi Tailscale + Tailscale CLI Windows** — aman langsung timpa versi lama tanpa pop-up `adb.exe` nyangkut).
+            - **`RIF-STB-Control-v8.1.2-Windows-Portable.zip`** — Versi portable tanpa install.
             - **`SHA256SUMS.txt`** — Checksum SHA-256 resmi untuk verifikasi keaslian file.
 
             ### 🐧 Linux (Arch/CachyOS, Ubuntu/Debian/Mint, Fedora, openSUSE)
@@ -67,13 +67,12 @@ jobs:
             - File `.exe` dan `.zip` ini dibangun **100% otomatis dari source code publik** oleh server GitHub Actions (bukan di-compile di komputer pribadi) dan dilengkapi **GitHub Build Provenance Attestation** serta **`SHA256SUMS.txt`**.
             - Jika Windows SmartScreen muncul saat pertama kali menjalankan `.exe` (*karena proyek open-source indie belum memakai sertifikat komersial berbayar*), klik **More info → Run anyway** — atau verifikasi hash-nya dulu di PowerShell:
               ```powershell
-              Get-FileHash RIF-STB-Control-v8.1.1-Windows-Setup.exe -Algorithm SHA256
+              Get-FileHash RIF-STB-Control-v8.1.2-Windows-Setup.exe -Algorithm SHA256
               ```
 
-            ### ✨ Yang Baru di v8.1.1
-            - **Hotfix Setup Tailscale 76% pada HG680FJ (EBS / Android 9–14):** Memperbaiki deteksi internet agar membaca *Android policy routing* (`ip route get 1.1.1.1` & `table wlan0/eth0`, bukan hanya `table main`) — sekaligus mempercepat auto-start boot Magisk dan membuat symlink `/dev/net/tun -> /dev/tun` otomatis (0 sentuh `/system`).
-            - **Perapian `Terakhir Dibuka` Menjadi 1 Baris Rapi (Single-Line):** Memperbaiki tampilan chip aplikasi terakhir dibuka di kartu *Aktif di Layar TV* agar tetap 1 baris horizontal sejajar dengan *Kondisi Hardware STB* tanpa lencana huruf melebar.
-            - **Termasuk Semua Fitur v8.1.0:** Setup Tailscale Mode Pemula 1-Klik Login Browser (0 Auth Key & 0 Edit JSON), bundel `ca-certificates.crt` + `SSL_CERT_FILE` anti-Timeout 90%, dan tombol `Login Tailscale PC (CLI)`.
+            ### ✨ Yang Baru di v8.1.2
+            - **Hotfix Permanen `failed to resolve controlplane.tailscale.com / no DNS fallback candidates remain` (HG680FJ EBS Android 12 & Semua Android 7–14):** Otomatis menambahkan aturan `ip rule pref 5240..5244` (`fwmark 0x80000/0xff0000 lookup <tabel aktif / wlan0 / eth0>`) agar paket keluar `tailscaled` tidak terblokir oleh aturan `5250: unreachable` pada policy routing Android — baik saat setup 1-klik maupun setelah reboot.
+            - **Termasuk Semua Perbaikan v8.1.0–v8.1.1:** Setup Tailscale Mode Pemula 1-Klik Login Browser (0 Auth Key & 0 Edit JSON), bundel `ca-certificates.crt` + `SSL_CERT_FILE`, auto-symlink `/dev/net/tun -> /dev/tun`, tombol `Login Tailscale PC (CLI)`, dan baris `Terakhir Dibuka` single-line rapi.
           files: |
             release_out/*.exe
             release_out/*.zip

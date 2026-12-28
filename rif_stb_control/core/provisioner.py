@@ -280,9 +280,35 @@ if [ ! -s "$SSL_CERT_FILE" ] && [ -d /system/etc/security/cacerts ]; then
   awk '/-----BEGIN CERTIFICATE-----/,/-----END CERTIFICATE-----/' /system/etc/security/cacerts/* > "$SSL_CERT_FILE" 2>/dev/null || true
 fi
 
+# Android 7-14 Policy Routing Fix:
+# tailscaled marks its own outbound sockets with fwmark 0x80000/0xff0000 and adds
+# pref 5210 (lookup main) + pref 5250 (unreachable). Because Android puts the default
+# route in per-interface tables (wlan0, eth0, or numeric table IDs) instead of main,
+# pref 5240..5244 must route fwmark 0x80000 to the active Android tables before 5250!
+sync_android_ts_rules() {{
+  for p in 5240 5241 5242 5243 5244; do
+    ip rule del pref "$p" 2>/dev/null || true
+    ip -6 rule del pref "$p" 2>/dev/null || true
+  done
+  ACT_TBL=$(ip route get 1.1.1.1 2>/dev/null | sed -n "s/.* table \\([^ ]*\\).*/\\1/p" | head -n 1)
+  ALL_TBLS=$(ip route show table all 2>/dev/null | grep "^default via " | sed -n "s/.* table \\([^ ]*\\).*/\\1/p")
+  SEEN=" main default 52 "
+  p=5240
+  for t in $ACT_TBL $ALL_TBLS wlan0 eth0; do
+    case "$SEEN" in *" $t "*) continue ;; esac
+    SEEN="$SEEN$t "
+    [ "$p" -gt 5244 ] && break
+    ip rule add pref "$p" fwmark 0x80000/0xff0000 lookup "$t" 2>/dev/null || true
+    ip -6 rule add pref "$p" fwmark 0x80000/0xff0000 lookup "$t" 2>/dev/null || true
+    p=$((p + 1))
+  done
+}}
+
 for pid in $(pidof tailscaled 2>/dev/null); do kill "$pid" 2>/dev/null || true; done
 sleep 1
 for pid in $(pidof tailscaled 2>/dev/null); do kill -9 "$pid" 2>/dev/null || true; done
+
+sync_android_ts_rules
 
 nohup "$TS_DIR/tailscaled" \\
   --statedir="$TS_DIR/state" \\
@@ -298,8 +324,11 @@ while [ "$j" -lt 20 ]; do
   j=$((j + 1))
 done
 
+sync_android_ts_rules
+
 # Re-assert up using persisted state (auth key is NEVER stored here)
 "$TS_DIR/tailscale" --socket="$SOCK" up --accept-dns=false >/dev/null 2>&1 || true
+sync_android_ts_rules
 """
 
 
@@ -333,7 +362,13 @@ def _diagnose_tailscale_failure(adb: str, serial: str, raw_err: str, auth_key: s
             "Verifikasi sertifikat SSL/TLS di STB gagal. Pastikan jam STB benar dan STB tersambung internet normal.\n\n"
             f"Detail log: {(log_tail or safe_err)[-220:]}"
         )
-    if "no such host" in combined_low or "network is unreachable" in combined_low or "i/o timeout" in combined_low:
+    if (
+        "no such host" in combined_low
+        or "network is unreachable" in combined_low
+        or "i/o timeout" in combined_low
+        or "failed to resolve" in combined_low
+        or "no dns fallback" in combined_low
+    ):
         return (
             "STB tidak dapat menghubungi server Tailscale (controlplane.tailscale.com). "
             "Pastikan STB memiliki akses INTERNET aktif (bukan cuma LAN lokal tanpa internet) dan DNS berjalan normal.\n\n"
@@ -508,9 +543,21 @@ def provision_tailscale_on_stb(
             "Aktifkan 'Tanggal & Waktu Otomatis' di Settings TV lalu coba lagi.",
         )
 
-    # 4. Start tailscaled with full Android SSL_CERT_FILE + HOME + TMPDIR + /dev/net/tun symlink
-    emit(0.84, "Menyalakan daemon Tailscale di STB (dengan sertifikat SSL aktif)...")
+    # 4. Start tailscaled with full Android SSL_CERT_FILE + HOME + TMPDIR + /dev/net/tun + fwmark 0x80000 policy routing
+    emit(0.84, "Menyalakan daemon Tailscale & menyinkronkan routing Android...")
     tun_arg = "" if chk.has_tun else "--tun=userspace-networking "
+    sync_rules_inline = (
+        "for p in 5240 5241 5242 5243 5244; do ip rule del pref $p 2>/dev/null || true; ip -6 rule del pref $p 2>/dev/null || true; done; "
+        "ACT_TBL=$(ip route get 1.1.1.1 2>/dev/null | sed -n \"s/.* table \\([^ ]*\\).*/\\1/p\" | head -n 1); "
+        "ALL_TBLS=$(ip route show table all 2>/dev/null | grep \"^default via \" | sed -n \"s/.* table \\([^ ]*\\).*/\\1/p\"); "
+        "SEEN=\" main default 52 \"; p=5240; "
+        "for t in $ACT_TBL $ALL_TBLS wlan0 eth0; do "
+        "case \"$SEEN\" in *\" $t \"*) continue ;; esac; "
+        "SEEN=\"$SEEN$t \"; [ \"$p\" -gt 5244 ] && break; "
+        "ip rule add pref $p fwmark 0x80000/0xff0000 lookup $t 2>/dev/null || true; "
+        "ip -6 rule add pref $p fwmark 0x80000/0xff0000 lookup $t 2>/dev/null || true; "
+        "p=$((p + 1)); done; "
+    )
     start_cmd = (
         "su -c '"
         "export HOME=/data/adb/tailscale TMPDIR=/data/adb/tailscale/tmp "
@@ -519,13 +566,15 @@ def provision_tailscale_on_stb(
         "mkdir -p /data/adb/tailscale/tmp /data/adb/tailscale/state; "
         "if [ ! -e /dev/net/tun ] && [ -c /dev/tun ]; then mkdir -p /dev/net 2>/dev/null; ln -sf /dev/tun /dev/net/tun 2>/dev/null; fi; "
         "rm -f /data/adb/tailscale/tailscaled.sock; "
-        "nohup /data/adb/tailscale/tailscaled "
+        + sync_rules_inline
+        + "nohup /data/adb/tailscale/tailscaled "
         "--statedir=/data/adb/tailscale/state "
         "--state=/data/adb/tailscale/tailscaled.state "
         "--socket=/data/adb/tailscale/tailscaled.sock "
         f"{tun_arg}</dev/null >/data/adb/tailscale/tailscaled.log 2>&1 & "
         "i=0; while [ $i -lt 15 ]; do [ -S /data/adb/tailscale/tailscaled.sock ] && break; sleep 1; i=$((i+1)); done; "
-        "if [ -S /data/adb/tailscale/tailscaled.sock ]; then echo TSD_STARTED; "
+        + sync_rules_inline
+        + "if [ -S /data/adb/tailscale/tailscaled.sock ]; then echo TSD_STARTED; "
         "else echo TSD_FAILED; tail -n 8 /data/adb/tailscale/tailscaled.log 2>/dev/null; fi'"
     )
     _, out_st, err_st = _run([adb, "-s", serial, "shell", start_cmd], timeout=25.0)
@@ -650,6 +699,7 @@ def remove_tailscale_from_stb(serial: str) -> tuple[bool, str]:
         "su -c '"
         "for pid in $(pidof tailscaled 2>/dev/null); do kill \"$pid\" 2>/dev/null || true; done; sleep 1; "
         "for pid in $(pidof tailscaled 2>/dev/null); do kill -9 \"$pid\" 2>/dev/null || true; done; "
+        "for p in 5240 5241 5242 5243 5244; do ip rule del pref $p 2>/dev/null || true; ip -6 rule del pref $p 2>/dev/null || true; done; "
         "rm -rf /data/adb/tailscale /data/adb/service.d/tailscale.sh'"
     )
     rc, _, err = _run([adb, "-s", serial, "shell", cmd], timeout=12.0)

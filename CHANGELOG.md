@@ -2,6 +2,11 @@
 
 Catatan perubahan setiap rilis **RIF STB Control** (*Developed by Ruang Rifai*).
 
+## [8.1.2] — Hotfix Permanen `no DNS fallback candidates remain` (Android Policy Routing `fwmark 0x80000` pref `5240`)
+- **Hotfix Permanen Error `90% failed to resolve "controlplane.tailscale.com": no DNS fallback candidates remain` pada STB Android 7–14 (HG680FJ EBS, B860H, HG680P, dll.):**
+  - Akar masalah: `tailscaled` menandai paket keluar miliknya dengan `fwmark 0x80000/0xff0000` dan memasang aturan `5210: lookup main` lalu `5250: unreachable`. Karena Android menempatkan `default route` di tabel per-antarmuka (`table wlan0`, `table eth0`, atau tabel numerik Android 12 seperti `1018`) — bukan di `table main` — seluruh paket DNS & controlplane `tailscaled` langsung jatuh ke `5250: unreachable`!
+  - Solusi: Menyuntikkan aturan policy routing `pref 5240..5244` (`fwmark 0x80000/0xff0000 lookup <tabel_aktif / wlan0 / eth0>`) secara otomatis sebelum `5250: unreachable` baik saat setup 1-klik maupun saat boot Magisk (`tailscale.sh`), serta membersihkannya saat *Hapus Tailscale* — 100% kompatibel Android 6–14, Wi-Fi maupun LAN, tanpa menyentuh partisi `/system`.
+
 ## [8.1.1] — Hotfix HG680FJ Android 12 EBS (`default route` Policy Routing & `/dev/tun`) + Single-Line `Terakhir Dibuka`
 - **Hotfix Setup Tailscale 76% pada HG680FJ (Firmware EBS / Android 9–14):**
   - Memperbaiki pengecekan jalur internet yang sebelumnya hanya membaca tabel `main` (`ip route`) — pada Android 9–14 (termasuk HG680FJ EBS Android 12), `default route` disimpan di tabel policy routing (`table wlan0` / `table eth0`). Kini dicek lewat `ip route get 1.1.1.1`, `ip route show table all`, dan fallback `ping 1.1.1.1` via root `su` — berlaku juga di script boot Magisk (`tailscale.sh`) agar tidak menunggu 60 detik saat reboot.
