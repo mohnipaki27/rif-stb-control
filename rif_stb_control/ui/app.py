@@ -5480,6 +5480,9 @@ class RifStbControlWindow(Adw.ApplicationWindow):
             return False
         if self.cfg.pause_when_unfocused and not self.is_active():
             return True
+        # Pause background probes while Scrcpy is active so video stream has 100% ADB/Relay priority
+        if self._scrcpy_proc and self._scrcpy_proc.poll() is None:
+            return True
         # Extra power-saving backoff when STB is Asleep/Offline: probe every 3rd tick (~60s)
         if not self.status.connected or not self.status.screen_awake:
             ticks = getattr(self, "_sleep_skip_ticks", 0) + 1
@@ -5491,6 +5494,23 @@ class RifStbControlWindow(Adw.ApplicationWindow):
             self._sleep_skip_ticks = 0
         self.refresh_status(manual=False)
         return True
+
+    def _schedule_deferred_refresh(self, delay_ms: int = 1200) -> None:
+        """Debounced single-shot refresh helper (always returns False so GLib never loops)."""
+        prev_id = getattr(self, "_deferred_refresh_id", None)
+        if prev_id is not None:
+            try:
+                GLib.source_remove(prev_id)
+            except Exception:
+                pass
+            self._deferred_refresh_id = None
+
+        def _fire() -> bool:
+            self._deferred_refresh_id = None
+            self.refresh_status(manual=False)
+            return False
+
+        self._deferred_refresh_id = GLib.timeout_add(delay_ms, _fire)
 
     def refresh_status(self, manual: bool = False) -> None:
         dev = self._active_device()
@@ -5512,7 +5532,10 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         is_light = not manual and prev_st.connected and prev_st.device_id == dev.id
 
         def worker() -> None:
-            st = probe_device(dev, prev_status=prev_st if is_light else None, lightweight=is_light)
+            try:
+                st = probe_device(dev, prev_status=prev_st if is_light else None, lightweight=is_light)
+            except Exception as exc:
+                st = StbStatus(device_id=dev.id, connected=False, error=str(exc))
             GLib.idle_add(self._on_status_updated, dev, st, manual)
 
         threading.Thread(target=worker, daemon=True).start()
@@ -5983,10 +6006,9 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         cached = get_cached_app_icon(pkg)
         if cached:
             try:
-                pic = Gtk.Picture.new_for_filename(str(cached))
-                pic.set_content_fit(Gtk.ContentFit.COVER)
-                pic.set_size_request(18, 18)
-                slot.append(pic)
+                img = Gtk.Image.new_from_file(str(cached))
+                img.set_pixel_size(18)
+                slot.append(img)
                 return slot
             except Exception:
                 pass
@@ -6034,10 +6056,9 @@ class RifStbControlWindow(Adw.ApplicationWindow):
                     ch = nxt
                 for cls in ("mini-app-badge", "icon-badge-sm", "ico-sky", "ico-emerald", "ico-amber", "ico-coral", "ico-teal", "ico-blue"):
                     slot.remove_css_class(cls)
-                pic = Gtk.Picture.new_for_filename(img_path)
-                pic.set_content_fit(Gtk.ContentFit.COVER)
-                pic.set_size_request(18, 18)
-                slot.append(pic)
+                img = Gtk.Image.new_from_file(img_path)
+                img.set_pixel_size(18)
+                slot.append(img)
             except Exception:
                 pass
 
@@ -6477,13 +6498,17 @@ class RifStbControlWindow(Adw.ApplicationWindow):
             GLib.idle_add(self._log, ("OK: " if ok else "ERROR: ") + msg)
             GLib.idle_add(self._toast, msg)
             if on_done:
-                GLib.idle_add(on_done, ok, msg)
+                def _invoke_once() -> bool:
+                    on_done(ok, msg)
+                    return False
+
+                GLib.idle_add(_invoke_once)
 
         threading.Thread(target=worker, daemon=True).start()
 
     def _require_connected(self) -> Optional[str]:
         if not self.status.connected or not self.status.serial:
-            self._toast("STB aktif belum tersambung. Klik 'Perbarui' atau pilih STB di Daftar STB.")
+            self._toast("STB aktif belum tersambung. Klik 'Refresh STB' atau pilih STB di Daftar STB.")
             return None
         return self.status.serial
 
@@ -6494,7 +6519,7 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         threading.Thread(target=lambda: send_keyevent(serial, keycode), daemon=True).start()
         self._log(f"Remote key: {keycode}")
         if keycode in ("KEYCODE_HOME", "KEYCODE_BACK"):
-            GLib.timeout_add(1200, lambda: (self.refresh_status(manual=False), False)[1])
+            self._schedule_deferred_refresh(1200)
 
     def _on_stop_foreground_app(self, *_) -> None:
         serial = self._require_connected()
@@ -6504,7 +6529,7 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         self._run_bg(
             lambda: force_stop_app(serial, pkg),
             f"Menghentikan {self.status.foreground_name}...",
-            on_done=lambda ok, _: GLib.timeout_add(900, lambda: (self.refresh_status(manual=False), False)[1]) if ok else None,
+            on_done=lambda ok, _: self._schedule_deferred_refresh(900) if ok else None,
         )
 
     def _on_open_tv_settings(self, *_) -> None:
@@ -6599,7 +6624,7 @@ class RifStbControlWindow(Adw.ApplicationWindow):
             self._run_bg(
                 lambda: send_keyevent(self._active_serial(), "KEYCODE_WAKEUP"),
                 "Membangunkan layar TV...",
-                on_done=lambda ok, _: GLib.timeout_add(1200, lambda: (self.refresh_status(manual=False), False)[1]) if ok else None,
+                on_done=lambda ok, _: self._schedule_deferred_refresh(1200) if ok else None,
             )
         else:
             self._send_key("KEYCODE_HOME")
@@ -6612,13 +6637,13 @@ class RifStbControlWindow(Adw.ApplicationWindow):
             self._run_bg(
                 lambda: send_keyevent(serial, "KEYCODE_WAKEUP"),
                 "Membangunkan layar TV...",
-                on_done=lambda ok, _: GLib.timeout_add(1200, lambda: (self.refresh_status(manual=False), False)[1]) if ok else None,
+                on_done=lambda ok, _: self._schedule_deferred_refresh(1200) if ok else None,
             )
         else:
             self._run_bg(
                 lambda: send_keyevent(serial, "KEYCODE_SLEEP"),
                 "Menidurkan layar TV (Sleep)...",
-                on_done=lambda ok, _: GLib.timeout_add(1200, lambda: (self.refresh_status(manual=False), False)[1]) if ok else None,
+                on_done=lambda ok, _: self._schedule_deferred_refresh(1200) if ok else None,
             )
 
     def _on_restart_tailscale(self, *_) -> None:

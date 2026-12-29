@@ -740,16 +740,16 @@ def resolve_scrcpy_plan(
     via_low = (status.via_label or "").lower() if status else ""
     latency = status.latency_ms if (status and status.latency_ms is not None) else None
     is_relay = bool("relay" in via_low or (latency is not None and latency >= 100.0))
-    is_very_slow = bool(latency is not None and latency >= 220.0)
+    is_very_slow = bool(latency is not None and latency >= 380.0)
 
     if force_safe_vp8:
         return ScrcpyPlan(
             codec="vp8",
-            max_size="480" if is_very_slow else "512",
-            bitrate="400K" if is_very_slow else "500K",
-            max_fps="10" if is_very_slow else "12",
-            video_buffer_ms=100 if is_very_slow else 80,
-            iframe_interval=5,
+            max_size="576" if is_very_slow else "640",
+            bitrate="850K" if is_very_slow else "1100K",
+            max_fps="12" if is_very_slow else "15",
+            video_buffer_ms=80 if is_very_slow else 60,
+            iframe_interval=2,
             no_clipboard_autosync=True,
             mode_label="Fallback Aman VP8",
             is_relay=is_relay,
@@ -796,36 +796,36 @@ def resolve_scrcpy_plan(
         iframe = 4 if is_relay else 2
         mode_label = "Kustom"
     else:
-        # "fast" (Pintar Adaptif — default): automatically adapts to Relay/Tethering vs Direct/LAN + chipset!
+        # "fast" (Pintar Adaptif — default): sharp readable TV UI while staying light on STB & Relay
         if codec == "vp8":
             if is_very_slow:
-                max_size, bitrate, max_fps, buf_ms, iframe = "480", "400K", "10", 100, 5
+                max_size, bitrate, max_fps, buf_ms, iframe = "576", "850K", "12", 80, 3
                 mode_label = "Pintar • Relay Pelan"
             elif is_relay:
-                max_size, bitrate, max_fps, buf_ms, iframe = "512", "550K", "12", 80, 5
+                max_size, bitrate, max_fps, buf_ms, iframe = "640", "1200K", "15", 60, 2
                 mode_label = "Pintar • Relay"
             else:
-                max_size, bitrate, max_fps, buf_ms, iframe = "640", "1000K", "20", 30, 3
+                max_size, bitrate, max_fps, buf_ms, iframe = "768", "1800K", "24", 20, 2
                 mode_label = "Pintar • Direct/LAN"
         elif codec == "h264_amlogic":
             if is_very_slow:
-                max_size, bitrate, max_fps, buf_ms, iframe = "512", "450K", "12", 100, 4
+                max_size, bitrate, max_fps, buf_ms, iframe = "512", "850K", "15", 80, 3
                 mode_label = "HW Amlogic • Relay Pelan"
             elif is_relay:
-                max_size, bitrate, max_fps, buf_ms, iframe = "512", "700K", "15", 80, 3
+                max_size, bitrate, max_fps, buf_ms, iframe = "768", "1400K", "18", 60, 2
                 mode_label = "HW Amlogic • Relay"
             else:
-                max_size, bitrate, max_fps, buf_ms, iframe = "768", "1500K", "24", 20, 2
+                max_size, bitrate, max_fps, buf_ms, iframe = "768", "2M", "24", 20, 2
                 mode_label = "HW Amlogic • Direct/LAN"
         else:
             if is_very_slow:
-                max_size, bitrate, max_fps, buf_ms, iframe = "540", "600K", "15", 100, 4
+                max_size, bitrate, max_fps, buf_ms, iframe = "640", "1000K", "15", 80, 3
                 mode_label = "Pintar • Relay Pelan"
             elif is_relay:
-                max_size, bitrate, max_fps, buf_ms, iframe = "640", "900K", "20", 80, 3
+                max_size, bitrate, max_fps, buf_ms, iframe = "720", "1500K", "20", 60, 2
                 mode_label = "Pintar • Relay"
             else:
-                max_size, bitrate, max_fps, buf_ms, iframe = "720", "2M", "30", 0, 2
+                max_size, bitrate, max_fps, buf_ms, iframe = "720", "2500K", "30", 0, 2
                 mode_label = "Pintar • Direct/LAN"
 
     max_size = _sanitize_scrcpy_size(max_size, codec)
@@ -932,7 +932,6 @@ def build_scrcpy_command(
         "--video-bit-rate", plan.bitrate,
         "--max-fps", plan.max_fps,
         f"--video-buffer={plan.video_buffer_ms}",
-        "--no-mipmaps",
     ]
 
     if plan.no_clipboard_autosync:

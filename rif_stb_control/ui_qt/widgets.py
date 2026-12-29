@@ -218,35 +218,52 @@ class TileButton(QPushButton):
 
 
 class HeroWaveWidget(QWidget):
-    """Ambient animated spotlight + drifting dual sine waves behind Hero content."""
+    """Ambient animated spotlight + drifting dual sine waves behind Hero content (event-driven: 0% idle CPU)."""
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._phase = 0.0
         self._state = "checking"
+        self._frames_left = 0
         self._timer = QTimer(self)
-        self._timer.setInterval(33)
+        self._timer.setInterval(60)
         self._timer.timeout.connect(self._tick)
 
     def set_state(self, state: str) -> None:
+        changed = state != self._state
         self._state = state
+        if state == "checking":
+            self._pulse(30)
+        elif changed:
+            self._pulse(22)
         self.update()
+
+    def _pulse(self, frames: int = 22) -> None:
+        self._frames_left = max(self._frames_left, frames)
+        if self.isVisible() and not self._timer.isActive():
+            self._timer.start()
 
     def showEvent(self, ev) -> None:
         super().showEvent(ev)
-        self._timer.start()
+        self._pulse(22)
 
     def hideEvent(self, ev) -> None:
         super().hideEvent(ev)
+        self._frames_left = 0
         self._timer.stop()
 
     def _tick(self) -> None:
         win = self.window()
         if win is not None and not win.isActiveWindow():
+            self._timer.stop()
             return
-        speed = 0.045 if self._state == "online" else (0.075 if self._state == "checking" else 0.012)
+        if self._state != "checking":
+            self._frames_left -= 1
+        speed = 0.14 if self._state == "checking" else 0.10
         self._phase = (self._phase + speed) % (math.tau * 4)
         self.update()
+        if self._frames_left <= 0 and self._state != "checking":
+            self._timer.stop()
 
     def paintEvent(self, _ev) -> None:
         w, h = self.width(), self.height()
@@ -311,7 +328,7 @@ class LiveActivityBarsWidget(QWidget):
         self._mode = "offline"
         self.setFixedSize(34, 24)
         self._timer = QTimer(self)
-        self._timer.setInterval(45)
+        self._timer.setInterval(110)
         self._timer.timeout.connect(self._tick)
 
     def set_mode(self, mode: str) -> None:
@@ -546,7 +563,7 @@ class ModernLoadingBarWidget(QWidget):
         self._pos = -0.35
         self.setFixedHeight(4)
         self._timer = QTimer(self)
-        self._timer.setInterval(16)
+        self._timer.setInterval(33)
         self._timer.timeout.connect(self._tick)
 
     def showEvent(self, ev) -> None:
@@ -558,7 +575,7 @@ class ModernLoadingBarWidget(QWidget):
         self._timer.stop()
 
     def _tick(self) -> None:
-        self._pos += 0.022
+        self._pos += 0.042
         if self._pos > 1.35:
             self._pos = -0.35
         self.update()

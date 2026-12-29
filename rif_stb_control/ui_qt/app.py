@@ -4840,6 +4840,9 @@ class RifStbControlWindow(QMainWindow):
             return
         if self.cfg.pause_when_unfocused and not self.isActiveWindow():
             return
+        # Pause background probes while Scrcpy is active so video stream has 100% ADB/Relay priority
+        if self._scrcpy_proc and self._scrcpy_proc.poll() is None:
+            return
         # Extra power-saving backoff when STB is Asleep/Offline: probe every 3rd tick (~60s)
         if not self.status.connected or not self.status.screen_awake:
             ticks = getattr(self, "_sleep_skip_ticks", 0) + 1
@@ -4869,7 +4872,10 @@ class RifStbControlWindow(QMainWindow):
         is_light = not manual and prev_st.connected and prev_st.device_id == dev.id
 
         def worker() -> None:
-            st = probe_device(dev, prev_status=prev_st if is_light else None, lightweight=is_light)
+            try:
+                st = probe_device(dev, prev_status=prev_st if is_light else None, lightweight=is_light)
+            except Exception as exc:
+                st = StbStatus(device_id=dev.id, connected=False, error=str(exc))
             self.bridge.status_ready.emit(dev, st, manual)
 
         threading.Thread(target=worker, daemon=True).start()

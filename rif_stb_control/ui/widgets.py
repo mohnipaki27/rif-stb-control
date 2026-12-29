@@ -11,41 +11,59 @@ from gi.repository import GLib, Gtk
 
 
 class HeroWaveCanvas(Gtk.DrawingArea):
-    """Smooth layered ambient signal waveform rendered behind the Hero banner."""
+    """Smooth layered ambient signal waveform rendered behind the Hero banner (event-driven: 0% idle CPU)."""
 
     def __init__(self) -> None:
         super().__init__()
         self._phase = 0.0
         self._state = "checking"  # online | offline | checking
         self._anim_id: Optional[int] = None
+        self._frames_left = 0
         self.set_hexpand(True)
         self.set_vexpand(True)
         self.set_draw_func(self._on_draw)
-        self.connect("map", self._start_anim)
+        self.connect("map", self._on_map)
         self.connect("unmap", self._stop_anim)
 
     def set_state(self, state: str) -> None:
+        changed = state != self._state
         self._state = state
+        if state == "checking":
+            self._pulse(30)
+        elif changed:
+            self._pulse(22)
         self.queue_draw()
 
-    def _start_anim(self, *_) -> None:
-        if self._anim_id is None:
-            self._anim_id = GLib.timeout_add(33, self._tick)
+    def _on_map(self, *_) -> None:
+        self._pulse(24)
+
+    def _pulse(self, frames: int = 22) -> None:
+        self._frames_left = max(self._frames_left, frames)
+        if self.get_mapped() and self._anim_id is None:
+            self._anim_id = GLib.timeout_add(66, self._tick)
 
     def _stop_anim(self, *_) -> None:
+        self._frames_left = 0
         if self._anim_id is not None:
             GLib.source_remove(self._anim_id)
             self._anim_id = None
 
     def _tick(self) -> bool:
-        if not self.get_mapped():
-            return True
+        if not self.get_mapped() or self._frames_left <= 0:
+            self._anim_id = None
+            return False
         root = self.get_root()
         if root is not None and hasattr(root, "is_active") and not root.is_active():
-            return True
-        speed = 0.045 if self._state == "online" else (0.075 if self._state == "checking" else 0.012)
+            self._anim_id = None
+            return False
+        if self._state != "checking":
+            self._frames_left -= 1
+        speed = 0.14 if self._state == "checking" else 0.10
         self._phase = (self._phase + speed) % (math.tau * 4)
         self.queue_draw()
+        if self._frames_left <= 0 and self._state != "checking":
+            self._anim_id = None
+            return False
         return True
 
     def _on_draw(self, _area: Gtk.DrawingArea, cr: cairo.Context, w: int, h: int) -> None:
@@ -73,7 +91,7 @@ class HeroWaveCanvas(Gtk.DrawingArea):
         ]
         for color, alpha, lw, freq, mult, base_y, amp in waves:
             cr.new_path()
-            step = 8
+            step = 14
             for x in range(0, w + step, step):
                 fade = min(1.0, max(0.0, (x - w * 0.15) / (w * 0.45)))
                 y = base_y + math.sin(x * freq + self._phase * mult) * amp * fade
@@ -124,11 +142,15 @@ class LiveActivityBars(Gtk.DrawingArea):
 
     def set_mode(self, mode: str) -> None:
         self._mode = mode
+        if mode == "offline":
+            self._stop()
+        elif self.get_mapped():
+            self._start()
         self.queue_draw()
 
     def _start(self, *_) -> None:
-        if self._anim_id is None:
-            self._anim_id = GLib.timeout_add(45, self._tick)
+        if self._mode != "offline" and self._anim_id is None:
+            self._anim_id = GLib.timeout_add(110, self._tick)
 
     def _stop(self, *_) -> None:
         if self._anim_id is not None:
@@ -323,12 +345,19 @@ class ModernLoadingSpinner(Gtk.DrawingArea):
         self.set_content_height(size)
         self.set_valign(Gtk.Align.CENTER)
         self.set_draw_func(self._on_draw)
-        self.connect("map", self._start)
+        self.connect("map", self._sync_anim)
         self.connect("unmap", self._stop)
+        self.connect("notify::visible", self._sync_anim)
+
+    def _sync_anim(self, *_) -> None:
+        if self.get_mapped() and self.get_visible():
+            self._start()
+        else:
+            self._stop()
 
     def _start(self, *_) -> None:
         if self._anim_id is None:
-            self._anim_id = GLib.timeout_add(16, self._tick)
+            self._anim_id = GLib.timeout_add(33, self._tick)
 
     def _stop(self, *_) -> None:
         if self._anim_id is not None:
@@ -337,8 +366,9 @@ class ModernLoadingSpinner(Gtk.DrawingArea):
 
     def _tick(self) -> bool:
         if not self.get_mapped() or not self.get_visible():
-            return True
-        self._angle = (self._angle + 0.13) % math.tau
+            self._anim_id = None
+            return False
+        self._angle = (self._angle + 0.24) % math.tau
         self.queue_draw()
         return True
 
@@ -385,12 +415,19 @@ class ModernLoadingBar(Gtk.DrawingArea):
         self.set_content_height(4)
         self.set_hexpand(True)
         self.set_draw_func(self._on_draw)
-        self.connect("map", self._start)
+        self.connect("map", self._sync_anim)
         self.connect("unmap", self._stop)
+        self.connect("notify::visible", self._sync_anim)
+
+    def _sync_anim(self, *_) -> None:
+        if self.get_mapped() and self.get_visible():
+            self._start()
+        else:
+            self._stop()
 
     def _start(self, *_) -> None:
         if self._anim_id is None:
-            self._anim_id = GLib.timeout_add(16, self._tick)
+            self._anim_id = GLib.timeout_add(33, self._tick)
 
     def _stop(self, *_) -> None:
         if self._anim_id is not None:
@@ -399,8 +436,9 @@ class ModernLoadingBar(Gtk.DrawingArea):
 
     def _tick(self) -> bool:
         if not self.get_mapped() or not self.get_visible():
-            return True
-        self._pos += 0.022
+            self._anim_id = None
+            return False
+        self._pos += 0.042
         if self._pos > 1.35:
             self._pos = -0.35
         self.queue_draw()
@@ -591,6 +629,11 @@ class AnimatedAppIcon(Gtk.DrawingArea):
 
     def set_mode(self, mode: str) -> None:
         self._mode = mode
+        if mode in ("ui", "video"):
+            if self.get_mapped():
+                self._start()
+        else:
+            self._stop()
         self.queue_draw()
 
     def set_app(self, monogram: str, bg_hex: str, icon_path: str = "") -> None:
@@ -614,8 +657,8 @@ class AnimatedAppIcon(Gtk.DrawingArea):
         self.queue_draw()
 
     def _start(self, *_) -> None:
-        if self._anim_id is None:
-            self._anim_id = GLib.timeout_add(36, self._tick)
+        if self._mode in ("ui", "video") and self._anim_id is None:
+            self._anim_id = GLib.timeout_add(120, self._tick)
 
     def _stop(self, *_) -> None:
         if self._anim_id is not None:

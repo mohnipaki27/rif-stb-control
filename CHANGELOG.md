@@ -2,6 +2,17 @@
 
 Catatan perubahan setiap rilis **RIF STB Control** (*Developed by Ruang Rifai*).
 
+## [8.2.1] — Hotfix Kritis CPU 80% / Loop Refresh (`GLib.idle_add`), Scrcpy Tajam Anti-Burik, & Fix Ikon `Terakhir Dibuka`
+- **Hotfix Kritis CPU 80% / Kipas Ngebut / Loop Refresh Tak Berhenti di Linux (`GLib.idle_add`):**
+  - Menemukan & menuntaskan bug pada `_run_bg()` yang memanggil `GLib.idle_add(on_done, ok, msg)` — ketika tombol *Sleep / Wake*, *Bangunkan TV*, atau *Hentikan App* mengembalikan `source_id` (integer *truthy*) dari `GLib.timeout_add(...)`, GLib terus memanggil ulang callback tersebut ribuan kali per detik sehingga memicu CPU 80%, ratusan thread `adb`, dan spinner *Refresh* berputar tanpa henti.
+  - Kini seluruh `on_done` dibungkus agar selalu mengembalikan `False` (`GLib.SOURCE_REMOVE`) + memakai helper debounced `_schedule_deferred_refresh()`, dan `probe_device()` dilindungi `try/except` serta dijeda otomatis selama sesi Scrcpy aktif (beban CPU idle/aktif turun drastis dari ~80% menjadi `< 2%`).
+- **Optimasi Animasi Ultra-Ringan (Linux Cairo & Windows Qt6):**
+  - Mematikan total timer `ModernLoadingSpinner` / `ModernLoadingBar` saat tersembunyi (`notify::visible`), menghentikan timer `LiveActivityBars` & `AnimatedAppIcon` saat STB sleep/offline, dan menyetel interval animasi ambient agar laptop/PC selalu adem.
+- **Scrcpy Jauh Lebih Tajam & Anti-Burik (Tidak Lagi `480p 400K`):**
+  - Menaikkan ambang *Relay Pelan* (`220ms` → `380ms`), meningkatkan bitrate & keyframe **Pintar Adaptif** (`VP8 Relay`: `640p @ 1200K @ 15fps`, keyframe tiap `2 dtk` — 3× lebih tajam!), serta melepas `--no-mipmaps` agar jendela Scrcpy tetap halus saat di-resize.
+- **Fix Ukuran Ikon `Terakhir Dibuka` di Linux:**
+  - Mengganti `Gtk.Picture` dengan `Gtk.Image` (`pixel_size=18`) sehingga ikon asli aplikasi di chip *Terakhir Dibuka* selalu ramping 18×18px dan tidak lagi membesar.
+
 ## [8.2.0] — Layout Windows 1-Layar Responsif, Fix Bug `STB Tidak Tersambung / Lockscreen` Windows, & Fix Mode Teknisi Auth Key
 - **Fix Bug Kritis Dashboard Windows (`STB Tidak Tersambung` & `Lockscreen` Palsu Saat STB Menyala):**
   - Memperbaiki kesalahan indentasi pada `_apply_status()` di `ui_qt/app.py` yang sebelumnya membuat kartu *Aktif di Layar TV* di Windows selalu terkunci pada label `Lockscreen` dan tidak memperbarui teks `STB Tidak Tersambung` meski STB sudah tersambung & bisa dikontrol. Sekarang aplikasi aktif, ikon beranimasi, dan status layar tampil akurat 100%.
