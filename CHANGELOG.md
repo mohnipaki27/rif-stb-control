@@ -2,6 +2,16 @@
 
 Catatan perubahan setiap rilis **RIF STB Control** (*Developed by Ruang Rifai*).
 
+## [8.3.0] — Audit Stabilitas Menyeluruh (Production-Ready Hardening Linux & Windows)
+- **Fix Bug Quoting Shell File Explorer & APK Root untuk Nama File Berspasi / Karakter Khusus:**
+  - Mengganti seluruh `su -c '...'` bersarang di `adb_engine.py` dengan helper aman `_su_cmd()` (`su -c <shlex.quote>`) di `list_remote_dir`, `push_file`, `pull_file`, `mkdir_remote`, `rename_remote`, `install_remote_apk`, `delete_remote_file`, `clear_app_cache`, dan `uninstall_app` — folder/file bernama spasi, tanda kurung, atau kutip kini 100% aman.
+- **Pembersihan Proses Bersih Saat Aplikasi Ditutup (Windows `closeEvent` & Linux `_on_close_request`):**
+  - Menambahkan `closeEvent` pada versi Windows Qt6 dan memperluas `_on_close_request` di Linux agar seluruh timer latar belakang dan proses aktif (`scrcpy`, rekam layar) selalu dihentikan rapi tanpa meninggalkan proses yatim di latar belakang.
+- **Hardening Subprocess Windows (`stdin=DEVNULL`) & Safe Tarfile Extraction:**
+  - Menambahkan `stdin=subprocess.DEVNULL` pada seluruh pemanggilan `adb`, `scrcpy`, `app_icons`, `take_screenshot`, dan auto-updater agar `.exe` Windows `--windowed` bebas error handle stdin, serta memakai `filter="data"` pada ekstraksi update Linux (Python 3.12+).
+- **Anti-Stuck Spinner / Worker Protection & Fix Ikon `Aplikasi Terinstall` Linux:**
+  - Membungkus worker latar belakang (Aplikasi Terinstall, File Explorer, Cek Pembaruan, Rekam Layar) dengan pelindung `try/except/finally` agar spinner & tombol tidak pernah macet pada kondisi jaringan putus mendadak, serta mengganti `Gtk.Picture` dengan `Gtk.Image` (`36×36px`) di daftar *Aplikasi Terinstall* Linux agar tinggi baris selalu konsisten rapi.
+
 ## [8.2.1] — Hotfix Kritis CPU 80% / Loop Refresh (`GLib.idle_add`), Scrcpy Tajam Anti-Burik, & Fix Ikon `Terakhir Dibuka`
 - **Hotfix Kritis CPU 80% / Kipas Ngebut / Loop Refresh Tak Berhenti di Linux (`GLib.idle_add`):**
   - Menemukan & menuntaskan bug pada `_run_bg()` yang memanggil `GLib.idle_add(on_done, ok, msg)` — ketika tombol *Sleep / Wake*, *Bangunkan TV*, atau *Hentikan App* mengembalikan `source_id` (integer *truthy*) dari `GLib.timeout_add(...)`, GLib terus memanggil ulang callback tersebut ribuan kali per detik sehingga memicu CPU 80%, ratusan thread `adb`, dan spinner *Refresh* berputar tanpa henti.

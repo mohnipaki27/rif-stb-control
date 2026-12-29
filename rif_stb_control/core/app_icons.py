@@ -55,6 +55,7 @@ def _adb_exec_bytes(adb: str, serial: str, shell_cmd: str, timeout: float = 15.0
     try:
         cp = subprocess.run(
             [adb, "-s", serial, "exec-out", shell_cmd],
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             timeout=timeout,
             **subprocess_hidden_kwargs(),
@@ -68,6 +69,7 @@ def _adb_shell_text(adb: str, serial: str, shell_cmd: str, timeout: float = 10.0
     try:
         cp = subprocess.run(
             [adb, "-s", serial, "shell", shell_cmd],
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             encoding="utf-8",

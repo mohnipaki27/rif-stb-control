@@ -246,6 +246,20 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         if self._update_poll_id is not None:
             GLib.source_remove(self._update_poll_id)
             self._update_poll_id = None
+        def_id = getattr(self, "_deferred_refresh_id", None)
+        if def_id is not None:
+            try:
+                GLib.source_remove(def_id)
+            except Exception:
+                pass
+            self._deferred_refresh_id = None
+        self._scrcpy_user_stopped = True
+        for proc in (self._scrcpy_proc, self._record_proc):
+            if proc and proc.poll() is None:
+                try:
+                    proc.terminate()
+                except Exception:
+                    pass
         return False
 
     def _active_device(self) -> Optional[StbDevice]:
@@ -3175,7 +3189,10 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         )
 
         def worker() -> None:
-            apps = list_installed_apps(serial)
+            try:
+                apps = list_installed_apps(serial)
+            except Exception:
+                apps = []
             GLib.idle_add(self._on_installed_apps_loaded, apps)
 
         threading.Thread(target=worker, daemon=True).start()
@@ -3218,9 +3235,8 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         if slot is None:
             return
         try:
-            pic = Gtk.Picture.new_for_filename(img_path)
-            pic.set_content_fit(Gtk.ContentFit.COVER)
-            pic.set_size_request(38, 38)
+            img = Gtk.Image.new_from_file(img_path)
+            img.set_pixel_size(36)
             ch = slot.get_first_child()
             while ch is not None:
                 nxt = ch.get_next_sibling()
@@ -3229,7 +3245,7 @@ class RifStbControlWindow(Adw.ApplicationWindow):
             for cls in ("icon-badge", "ico-sky", "ico-emerald", "ico-amber", "ico-coral", "ico-teal", "ico-blue"):
                 slot.remove_css_class(cls)
             slot.add_css_class("app-icon-frame")
-            slot.append(pic)
+            slot.append(img)
         except Exception:
             pass
 
@@ -3245,11 +3261,10 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         cached = get_cached_app_icon(app.package)
         if cached:
             try:
-                pic = Gtk.Picture.new_for_filename(str(cached))
-                pic.set_content_fit(Gtk.ContentFit.COVER)
-                pic.set_size_request(38, 38)
+                img = Gtk.Image.new_from_file(str(cached))
+                img.set_pixel_size(36)
                 slot.add_css_class("app-icon-frame")
-                slot.append(pic)
+                slot.append(img)
                 self._app_icon_slots[app.package] = slot
                 return slot
             except Exception:
@@ -3306,7 +3321,7 @@ class RifStbControlWindow(Adw.ApplicationWindow):
 
         def runner() -> None:
             try:
-                proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
                 _, err = proc.communicate()
                 if proc.returncode not in (0, -15, 143):
                     last = (err or "").strip().splitlines()[-1:] or [f"Exit {proc.returncode}"]
@@ -5356,7 +5371,10 @@ class RifStbControlWindow(Adw.ApplicationWindow):
             self.upd_loading.set_loading(True)
 
         def worker() -> None:
-            res = check_app_update(__version__, force=(manual or force))
+            try:
+                res = check_app_update(__version__, force=(manual or force))
+            except Exception as exc:
+                res = UpdateCheckResult(current_version=__version__, error=str(exc))
             GLib.idle_add(self._on_update_checked, res, manual)
 
         threading.Thread(target=worker, daemon=True).start()
@@ -6359,7 +6377,7 @@ class RifStbControlWindow(Adw.ApplicationWindow):
                         self.cfg, serial, dev.name, status=st_snapshot, force_safe_vp8=force_vp8
                     )
                     try:
-                        proc = subprocess.Popen(cur_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                        proc = subprocess.Popen(cur_cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
                     except Exception as exc:
                         GLib.idle_add(self._toast, f"Gagal membuka Scrcpy: {exc}")
                         break
@@ -6446,14 +6464,18 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         self._toast("Merekam layar STB...")
 
         def run_rec() -> None:
-            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-            self._record_proc = proc
-            GLib.idle_add(self._set_record_running, True)
-            proc.communicate()
-            self._record_proc = None
-            GLib.idle_add(self._set_record_running, False)
-            GLib.idle_add(self._log, f"Rekaman tersimpan: {out_path}")
-            GLib.idle_add(self._toast, "Rekaman tersimpan di ~/Videos/RIF-STB-Control/")
+            try:
+                proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                self._record_proc = proc
+                GLib.idle_add(self._set_record_running, True)
+                proc.communicate()
+                GLib.idle_add(self._log, f"Rekaman tersimpan: {out_path}")
+                GLib.idle_add(self._toast, "Rekaman tersimpan di ~/Videos/RIF-STB-Control/")
+            except Exception as exc:
+                GLib.idle_add(self._toast, f"Gagal merekam layar: {exc}")
+            finally:
+                self._record_proc = None
+                GLib.idle_add(self._set_record_running, False)
 
         threading.Thread(target=run_rec, daemon=True).start()
 
@@ -6718,7 +6740,10 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         self.files_loading.set_loading(True, f"Membaca {directory}...", "Mengambil daftar file dari penyimpanan STB...")
 
         def worker() -> None:
-            items = list_remote_dir(serial, directory)
+            try:
+                items = list_remote_dir(serial, directory)
+            except Exception:
+                items = []
             GLib.idle_add(self._render_remote_dir, serial, items)
 
         threading.Thread(target=worker, daemon=True).start()

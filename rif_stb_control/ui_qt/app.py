@@ -472,6 +472,21 @@ class RifStbControlWindow(QMainWindow):
         self.toast_lbl.setObjectName("ToastBanner")
         self.toast_lbl.hide()
 
+    def closeEvent(self, ev) -> None:
+        try:
+            self._auto_timer.stop()
+            self._update_poll_timer.stop()
+        except Exception:
+            pass
+        self._scrcpy_user_stopped = True
+        for proc in (self._scrcpy_proc, self._record_proc):
+            if proc and proc.poll() is None:
+                try:
+                    proc.terminate()
+                except Exception:
+                    pass
+        super().closeEvent(ev)
+
     def resizeEvent(self, ev) -> None:
         super().resizeEvent(ev)
         if hasattr(self, "toast_lbl") and self.toast_lbl.isVisible():
@@ -2907,7 +2922,14 @@ class RifStbControlWindow(QMainWindow):
         if not serial:
             return
         self.apps_loading.set_loading(True, "Memuat Daftar Aplikasi & Versi dari STB...", f"Menghubungi {serial} — harap tunggu sebentar...")
-        threading.Thread(target=lambda: self.bridge.apps_loaded.emit(list_installed_apps(serial)), daemon=True).start()
+        def _load_apps_bg() -> None:
+            try:
+                apps = list_installed_apps(serial)
+            except Exception:
+                apps = []
+            self.bridge.apps_loaded.emit(apps)
+
+        threading.Thread(target=_load_apps_bg, daemon=True).start()
 
     def _on_installed_apps_loaded(self, apps: list[InstalledApp]) -> None:
         self.apps_loading.set_loading(False)
@@ -3012,7 +3034,7 @@ class RifStbControlWindow(QMainWindow):
 
         def runner() -> None:
             try:
-                proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, **subprocess_hidden_kwargs())
+                proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, **subprocess_hidden_kwargs())
                 _, err = proc.communicate()
                 if proc.returncode not in (0, -15, 143):
                     last = (err or "").strip().splitlines()[-1:] or [f"Exit {proc.returncode}"]
@@ -4724,10 +4746,14 @@ class RifStbControlWindow(QMainWindow):
             self._toast("Memeriksa versi terbaru di GitHub...")
         if hasattr(self, "upd_loading") and (manual or self._active_page_key == "updates"):
             self.upd_loading.set_loading(True)
-        threading.Thread(
-            target=lambda: self.bridge.update_checked.emit(check_app_update(__version__, force=(manual or force)), manual),
-            daemon=True,
-        ).start()
+        def _chk_upd_bg() -> None:
+            try:
+                res = check_app_update(__version__, force=(manual or force))
+            except Exception as exc:
+                res = UpdateCheckResult(current_version=__version__, error=str(exc))
+            self.bridge.update_checked.emit(res, manual)
+
+        threading.Thread(target=_chk_upd_bg, daemon=True).start()
 
     def _on_update_checked(self, res: UpdateCheckResult, manual: bool) -> None:
         self._checking_update = False
@@ -5499,7 +5525,7 @@ class RifStbControlWindow(QMainWindow):
                     )
                     try:
                         proc = subprocess.Popen(
-                            cur_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, **subprocess_hidden_kwargs()
+                            cur_cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, **subprocess_hidden_kwargs()
                         )
                     except Exception as exc:
                         self.bridge.toast.emit(f"Gagal membuka Scrcpy: {exc}")
@@ -5570,13 +5596,17 @@ class RifStbControlWindow(QMainWindow):
         self._toast("Merekam layar STB...")
 
         def run_rec() -> None:
-            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, **subprocess_hidden_kwargs())
-            self._record_proc = proc
-            self.bridge.record_running.emit(True)
-            proc.communicate()
-            self._record_proc = None
-            self.bridge.record_running.emit(False)
-            self.bridge.toast.emit(f"Rekaman tersimpan: {Path(out_path).name}")
+            try:
+                proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, **subprocess_hidden_kwargs())
+                self._record_proc = proc
+                self.bridge.record_running.emit(True)
+                proc.communicate()
+                self.bridge.toast.emit(f"Rekaman tersimpan: {Path(out_path).name}")
+            except Exception as exc:
+                self.bridge.toast.emit(f"Gagal merekam layar: {exc}")
+            finally:
+                self._record_proc = None
+                self.bridge.record_running.emit(False)
 
         threading.Thread(target=run_rec, daemon=True).start()
 
@@ -5763,7 +5793,14 @@ class RifStbControlWindow(QMainWindow):
         self._current_remote_dir = directory
         self.path_lbl.setText(directory)
         self.files_loading.set_loading(True, f"Membaca {directory}...", "Mengambil daftar file dari penyimpanan STB...")
-        threading.Thread(target=lambda: self.bridge.dir_loaded.emit(serial, list_remote_dir(serial, directory)), daemon=True).start()
+        def _load_dir_bg() -> None:
+            try:
+                items = list_remote_dir(serial, directory)
+            except Exception:
+                items = []
+            self.bridge.dir_loaded.emit(serial, items)
+
+        threading.Thread(target=_load_dir_bg, daemon=True).start()
 
     def _render_remote_dir(self, serial: str, items: list[RemoteFileEntry]) -> None:
         self.files_loading.set_loading(False)

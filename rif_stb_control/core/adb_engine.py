@@ -54,7 +54,13 @@ def open_local_path(path: str) -> None:
     if IS_WINDOWS:
         os.startfile(path)  # type: ignore[attr-defined]
     else:
-        subprocess.Popen(["xdg-open", path], start_new_session=True)
+        subprocess.Popen(
+            ["xdg-open", path],
+            start_new_session=True,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
 
 
 def get_bundled_tailscale_installer() -> Optional[Path]:
@@ -1192,12 +1198,18 @@ def force_stop_app(serial: str, package: str) -> tuple[bool, str]:
     return (rc == 0, f"{package} dihentikan." if rc == 0 else (err or "Gagal menghentikan aplikasi"))
 
 
+def _su_cmd(inner: str) -> str:
+    """Safely wraps an inner shell command for `su -c` (handles spaces, quotes & special chars in filenames)."""
+    return f"su -c {shlex.quote(inner)}"
+
+
 def clear_app_cache(serial: str, package: str) -> tuple[bool, str]:
     adb = get_adb_bin()
     if not adb:
         return False, "ADB tidak ditemukan."
     q = shlex.quote(package)
-    cmd = f"su -c 'rm -rf /data/data/{q}/cache/* /data/data/{q}/code_cache/* /sdcard/Android/data/{q}/cache/*' 2>/dev/null || rm -rf /sdcard/Android/data/{q}/cache/*"
+    inner = f"rm -rf /data/data/{q}/cache/* /data/data/{q}/code_cache/* /sdcard/Android/data/{q}/cache/*"
+    cmd = f"{_su_cmd(inner)} 2>/dev/null || rm -rf /sdcard/Android/data/{q}/cache/*"
     rc, _, err = _run([adb, "-s", serial, "shell", cmd], timeout=10.0)
     return (rc == 0, f"Cache {package} dibersihkan." if rc == 0 else (err or "Gagal hapus cache"))
 
@@ -1210,7 +1222,7 @@ def uninstall_app(serial: str, package: str) -> tuple[bool, str]:
     if rc == 0 and "Success" in out:
         return True, f"Aplikasi {package} berhasil dihapus dari STB."
     # Fallback via root pm uninstall
-    rc2, out2, err2 = _run([adb, "-s", serial, "shell", f"su -c 'pm uninstall {shlex.quote(package)}'"], timeout=25.0)
+    rc2, out2, err2 = _run([adb, "-s", serial, "shell", _su_cmd(f"pm uninstall {shlex.quote(package)}")], timeout=25.0)
     if rc2 == 0 and "Success" in out2:
         return True, f"Aplikasi {package} berhasil dihapus (root)."
     return False, (err or out or err2 or out2 or "Gagal menghapus aplikasi.")
@@ -1252,6 +1264,7 @@ def install_apk_silent_streaming(
     try:
         proc = subprocess.Popen(
             [adb, "-s", serial, "push", str(p), remote_tmp],
+            stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
@@ -1349,6 +1362,7 @@ def take_screenshot(serial: str, device_slug: str = "stb") -> tuple[bool, str, b
     try:
         proc = subprocess.run(
             [adb, "-s", serial, "exec-out", "screencap", "-p"],
+            stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             timeout=15,
@@ -1400,12 +1414,12 @@ def list_remote_dir(serial: str, directory: str) -> list[RemoteFileEntry]:
         return []
     clean_dir = (directory or "/sdcard").strip() or "/sdcard"
     ls_target = clean_dir.rstrip("/") + "/"
-    q = shlex.quote(ls_target)
+    inner_ls = f"ls -la {shlex.quote(ls_target)}"
     needs_root = clean_dir.startswith(("/data/adb", "/data/data", "/data/misc", "/cache", "/root"))
     if needs_root:
-        cmd = f"su -c 'ls -la {q}' 2>/dev/null || ls -la {q}"
+        cmd = f"{_su_cmd(inner_ls)} 2>/dev/null || {inner_ls}"
     else:
-        cmd = f"ls -la {q} 2>/dev/null || su -c 'ls -la {q}' 2>/dev/null"
+        cmd = f"{inner_ls} 2>/dev/null || {_su_cmd(inner_ls)} 2>/dev/null"
     rc, out, _ = _run([adb, "-s", serial, "shell", cmd], timeout=10.0)
     if rc != 0 and not out:
         return []
@@ -1474,7 +1488,7 @@ def push_file(serial: str, local_path: str, remote_dir: str = "/sdcard/Download"
         rc1, _, err1 = _run([adb, "-s", serial, "push", str(p), tmp_r], timeout=180.0)
         if rc1 == 0:
             q_dst = shlex.quote(dest)
-            rc2, _, err2 = _run([adb, "-s", serial, "shell", f"su -c 'mv {tmp_r} {q_dst} && chmod 644 {q_dst}'"], timeout=12.0)
+            rc2, _, err2 = _run([adb, "-s", serial, "shell", _su_cmd(f"mv {tmp_r} {q_dst} && chmod 644 {q_dst}")], timeout=12.0)
             if rc2 == 0:
                 return True, f"Terkirim ke {dest} (via root)"
             return False, err2 or "Gagal memindahkan file ke folder root."
@@ -1503,7 +1517,7 @@ def pull_file(serial: str, remote_path: str, local_dest: str = "") -> tuple[bool
     tmp_r = f"/data/local/tmp/_rif_pull_{int(time.time())}"
     q_src = shlex.quote(remote_path)
     rc_cp, _, _ = _run(
-        [adb, "-s", serial, "shell", f"su -c 'cp -f {q_src} {tmp_r} && chmod 644 {tmp_r}'"],
+        [adb, "-s", serial, "shell", _su_cmd(f"cp -f {q_src} {tmp_r} && chmod 644 {tmp_r}")],
         timeout=15.0,
     )
     if rc_cp == 0:
@@ -1522,8 +1536,8 @@ def mkdir_remote(serial: str, dir_path: str) -> tuple[bool, str]:
     adb = get_adb_bin()
     if not adb:
         return False, "ADB tidak ditemukan."
-    q = shlex.quote(dir_path)
-    rc, _, err = _run([adb, "-s", serial, "shell", f"mkdir -p {q} 2>/dev/null || su -c 'mkdir -p {q}'"], timeout=10.0)
+    inner = f"mkdir -p {shlex.quote(dir_path)}"
+    rc, _, err = _run([adb, "-s", serial, "shell", f"{inner} 2>/dev/null || {_su_cmd(inner)}"], timeout=10.0)
     return (rc == 0, f"Folder dibuat: {dir_path}" if rc == 0 else (err or "Gagal membuat folder"))
 
 
@@ -1531,8 +1545,8 @@ def rename_remote(serial: str, old_path: str, new_path: str) -> tuple[bool, str]
     adb = get_adb_bin()
     if not adb:
         return False, "ADB tidak ditemukan."
-    q1, q2 = shlex.quote(old_path), shlex.quote(new_path)
-    rc, _, err = _run([adb, "-s", serial, "shell", f"mv {q1} {q2} 2>/dev/null || su -c 'mv {q1} {q2}'"], timeout=10.0)
+    inner = f"mv {shlex.quote(old_path)} {shlex.quote(new_path)}"
+    rc, _, err = _run([adb, "-s", serial, "shell", f"{inner} 2>/dev/null || {_su_cmd(inner)}"], timeout=10.0)
     return (rc == 0, f"Nama diubah ke {Path(new_path).name}" if rc == 0 else (err or "Gagal mengubah nama"))
 
 
@@ -1543,7 +1557,7 @@ def install_remote_apk(serial: str, remote_apk_path: str) -> tuple[bool, str]:
         return False, "ADB tidak ditemukan."
     q = shlex.quote(remote_apk_path)
     rc, out, err = _run(
-        [adb, "-s", serial, "shell", f"su -c 'pm install -r -d -g {q}' 2>/dev/null || pm install -r {q}"],
+        [adb, "-s", serial, "shell", f"{_su_cmd(f'pm install -r -d -g {q}')} 2>/dev/null || pm install -r {q}"],
         timeout=120.0,
     )
     ok = rc == 0 and ("success" in (out + err).lower())
@@ -1554,8 +1568,8 @@ def delete_remote_file(serial: str, remote_path: str) -> tuple[bool, str]:
     adb = get_adb_bin()
     if not adb:
         return False, "ADB tidak ditemukan."
-    q = shlex.quote(remote_path)
-    rc, _, err = _run([adb, "-s", serial, "shell", f"su -c 'rm -rf {q}' 2>/dev/null || rm -rf {q}"], timeout=12.0)
+    inner = f"rm -rf {shlex.quote(remote_path)}"
+    rc, _, err = _run([adb, "-s", serial, "shell", f"{_su_cmd(inner)} 2>/dev/null || {inner}"], timeout=12.0)
     return (rc == 0, f"Dihapus: {remote_path}" if rc == 0 else (err or "Gagal menghapus file"))
 
 

@@ -602,6 +602,7 @@ def download_and_install_update(
                 on_progress(0.96, f"{msg_sha} — Menjalankan installer otomatis...")
             subprocess.Popen(
                 [str(dest_exe), "/SILENT", "/CLOSEAPPLICATIONS", "/RESTARTAPPLICATIONS"],
+                stdin=subprocess.DEVNULL,
                 close_fds=True,
             )
             if on_progress:
@@ -628,7 +629,10 @@ def download_and_install_update(
         if on_progress:
             on_progress(0.86, "Mengekstrak paket pembaruan...")
         with tarfile.open(tar_path, "r:gz") as tf:
-            tf.extractall(extract_dir)
+            try:
+                tf.extractall(extract_dir, filter="data")
+            except TypeError:
+                tf.extractall(extract_dir)
 
         src_root: Optional[Path] = None
         for cand in [extract_dir, *extract_dir.iterdir()]:
@@ -643,6 +647,7 @@ def download_and_install_update(
         cp = subprocess.run(
             ["bash", str(src_root / "install.sh"), "--no-deps"],
             cwd=str(src_root),
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             encoding="utf-8",
