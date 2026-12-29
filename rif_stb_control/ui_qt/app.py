@@ -1866,6 +1866,7 @@ class RifStbControlWindow(QMainWindow):
                 amount_text=format_rupiah(dev.rental_price),
                 admin_name=self.cfg.billing_admin_name,
                 admin_contact=self.cfg.billing_admin_contact,
+                image_path=self.cfg.billing_banner_image,
             )
             self.bridge.toast.emit(f"[{dev.name}] {msg}")
 
@@ -1924,6 +1925,7 @@ class RifStbControlWindow(QMainWindow):
                 "Masa sewa STB Anda akan segera berakhir. Mohon lakukan perpanjangan sebelum jatuh tempo agar layanan tetap lancar.",
                 self.cfg,
                 lambda d, ok, msg: dlg.device_updated.emit(d.id, msg, ok),
+                image_path=self.cfg.billing_banner_image,
             )
             dlg.finished_all.emit(ok_c, fail_c)
 

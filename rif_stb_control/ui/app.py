@@ -1994,6 +1994,7 @@ class RifStbControlWindow(Adw.ApplicationWindow):
                 amount_text=format_rupiah(dev.rental_price),
                 admin_name=self.cfg.billing_admin_name,
                 admin_contact=self.cfg.billing_admin_contact,
+                image_path=self.cfg.billing_banner_image,
             )
             GLib.idle_add(self._toast, f"[{dev.name}] {msg}")
 
@@ -2063,6 +2064,7 @@ class RifStbControlWindow(Adw.ApplicationWindow):
                 "Masa sewa STB Anda akan segera berakhir. Mohon lakukan perpanjangan sebelum jatuh tempo agar layanan tetap lancar.",
                 self.cfg,
                 lambda dev, ok, msg: GLib.idle_add(win.update_device, dev.id, msg, ok),
+                image_path=self.cfg.billing_banner_image,
             )
             GLib.idle_add(win.mark_finished, ok_c, fail_c)
 

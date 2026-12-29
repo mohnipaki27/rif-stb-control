@@ -64,32 +64,166 @@ def _is_protected_package(pkg: str) -> bool:
     return any(k in low for k in PROTECTED_KEYWORDS)
 
 
-def encode_banner_image_data_uri(image_path: str, max_bytes: int = 4_500_000) -> str:
-    """Safely encodes a local PNG/JPG/WebP/GIF image into a self-contained data URI for TV HTMLViewer."""
+def _detect_image_mime(name: str, raw: bytes) -> str:
+    mime, _ = mimetypes.guess_type(name)
+    if mime and mime.startswith("image/"):
+        return mime
+    if raw.startswith(b"\x89PNG"):
+        return "image/png"
+    if raw.startswith(b"\xff\xd8"):
+        return "image/jpeg"
+    if raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
+        return "image/webp"
+    if raw.startswith((b"GIF87a", b"GIF89a")):
+        return "image/gif"
+    return "image/png"
+
+
+def _compress_image_bytes(path: Path, raw: bytes, max_dim: int = 1080, quality: int = 86) -> tuple[bytes, str] | None:
+    """
+    Resizes & compresses large local images (e.g. 5–20 MB phone photos) into a crisp TV-ready JPEG
+    using whichever native imaging library is already present (Pillow -> PySide6 QtGui -> GTK GdkPixbuf).
+    Composites transparent PNGs onto a white background so QRIS codes always remain sharp and scannable.
+    """
+    # 1. Pillow (if installed) — also handles EXIF auto-rotation
+    try:
+        import io
+        from PIL import Image, ImageOps  # type: ignore
+
+        with Image.open(io.BytesIO(raw)) as im:
+            im = ImageOps.exif_transpose(im)
+            if im.width > max_dim or im.height > max_dim:
+                im.thumbnail((max_dim, max_dim), Image.Resampling.LANCZOS)
+            if im.mode in ("RGBA", "LA") or (im.mode == "P" and "transparency" in im.info):
+                bg = Image.new("RGB", im.size, (255, 255, 255))
+                rgba = im.convert("RGBA")
+                bg.paste(rgba, mask=rgba.split()[-1])
+                im_rgb = bg
+            else:
+                im_rgb = im.convert("RGB")
+            buf = io.BytesIO()
+            im_rgb.save(buf, format="JPEG", quality=quality, optimize=True)
+            out = buf.getvalue()
+            if out:
+                return out, "image/jpeg"
+    except Exception:
+        pass
+
+    # 2. PySide6 QImage (always bundled on Windows .exe)
+    try:
+        from PySide6.QtCore import QBuffer, QByteArray, QIODevice, Qt  # type: ignore
+        from PySide6.QtGui import QColor, QImage, QPainter  # type: ignore
+
+        qimg = QImage()
+        if qimg.loadFromData(raw) and not qimg.isNull():
+            if qimg.width() > max_dim or qimg.height() > max_dim:
+                qimg = qimg.scaled(max_dim, max_dim, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+            if qimg.hasAlphaChannel():
+                flat = QImage(qimg.size(), QImage.Format.Format_RGB32)
+                flat.fill(QColor(255, 255, 255))
+                painter = QPainter(flat)
+                painter.drawImage(0, 0, qimg)
+                painter.end()
+                qimg = flat
+            ba = QByteArray()
+            qbuf = QBuffer(ba)
+            qbuf.open(QIODevice.OpenModeFlag.WriteOnly)
+            ok = qimg.save(qbuf, "JPG", quality)
+            qbuf.close()
+            out = bytes(ba.data())
+            if ok and out:
+                return out, "image/jpeg"
+    except Exception:
+        pass
+
+    # 3. GTK GdkPixbuf (always available on Linux GTK4)
+    try:
+        import gi  # type: ignore
+
+        gi.require_version("GdkPixbuf", "2.0")
+        from gi.repository import GdkPixbuf  # type: ignore
+
+        pb = GdkPixbuf.Pixbuf.new_from_file(str(path))
+        if pb is not None:
+            oriented = pb.apply_embedded_orientation()
+            if oriented is not None:
+                pb = oriented
+            w, h = pb.get_width(), pb.get_height()
+            if w > max_dim or h > max_dim:
+                scale = min(max_dim / float(w), max_dim / float(h))
+                nw, nh = max(1, int(round(w * scale))), max(1, int(round(h * scale)))
+                pb = pb.scale_simple(nw, nh, GdkPixbuf.InterpType.BILINEAR)
+            if pb is not None and pb.get_has_alpha():
+                bg = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, False, 8, pb.get_width(), pb.get_height())
+                if bg is not None:
+                    bg.fill(0xFFFFFFFF)
+                    pb.composite(
+                        bg, 0, 0, pb.get_width(), pb.get_height(),
+                        0.0, 0.0, 1.0, 1.0, GdkPixbuf.InterpType.BILINEAR, 255,
+                    )
+                    pb = bg
+            if pb is not None:
+                ok, out = pb.save_to_bufferv("jpeg", ["quality"], [str(quality)])
+                if ok and out:
+                    return bytes(out), "image/jpeg"
+    except Exception:
+        pass
+
+    return None
+
+
+def encode_banner_image_with_status(
+    image_path: str,
+    max_bytes: int = 4_500_000,
+    target_bytes: int = 650_000,
+) -> tuple[str, str]:
+    """
+    Encodes a local PNG/JPG/WebP/GIF image into a self-contained data URI for TV HTMLViewer.
+    Automatically resizes & compresses photos larger than `target_bytes` (~650 KB) so even
+    10+ MB phone camera photos transfer rapidly over Tailscale Relay without being dropped.
+    Returns `(data_uri, warning_message)`.
+    """
     p_str = (image_path or "").strip()
     if not p_str:
-        return ""
+        return "", ""
     p = Path(p_str)
     if not p.exists() or not p.is_file():
-        return ""
+        return "", f"file foto tidak ditemukan ({p.name})"
     try:
         raw = p.read_bytes()
-        if not raw or len(raw) > max_bytes:
-            return ""
-        mime, _ = mimetypes.guess_type(p.name)
-        if not mime or not mime.startswith("image/"):
-            if raw.startswith(b"\x89PNG"):
-                mime = "image/png"
-            elif raw.startswith(b"\xff\xd8"):
-                mime = "image/jpeg"
-            elif raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
-                mime = "image/webp"
-            else:
-                mime = "image/png"
-        b64 = base64.b64encode(raw).decode("ascii")
-        return f"data:{mime};base64,{b64}"
-    except Exception:
-        return ""
+        if not raw:
+            return "", f"file foto kosong ({p.name})"
+        mime = _detect_image_mime(p.name, raw)
+
+        # Keep small crisp files (such as QRIS screenshots <= 650 KB) completely lossless
+        if len(raw) <= target_bytes:
+            b64 = base64.b64encode(raw).decode("ascii")
+            return f"data:{mime};base64,{b64}", ""
+
+        # Auto-optimize large images for fast ADB push over Tailscale & low STB RAM usage
+        for max_dim, qual in ((1080, 86), (800, 78), (640, 70)):
+            comp = _compress_image_bytes(p, raw, max_dim=max_dim, quality=qual)
+            if comp is not None:
+                c_bytes, c_mime = comp
+                if len(c_bytes) <= max_bytes and (len(c_bytes) <= target_bytes * 2 or max_dim == 640):
+                    b64 = base64.b64encode(c_bytes).decode("ascii")
+                    return f"data:{c_mime};base64,{b64}", ""
+
+        # Fallback: if no imaging lib was available, allow raw if still under hard cap
+        if len(raw) <= max_bytes:
+            b64 = base64.b64encode(raw).decode("ascii")
+            return f"data:{mime};base64,{b64}", ""
+
+        size_mb = len(raw) / (1024 * 1024)
+        return "", f"ukuran foto terlalu besar ({size_mb:.1f} MB, maks 4.5 MB)"
+    except Exception as exc:
+        return "", f"gagal membaca foto ({exc})"
+
+
+def encode_banner_image_data_uri(image_path: str, max_bytes: int = 4_500_000) -> str:
+    """Safely encodes a local PNG/JPG/WebP/GIF image into a self-contained data URI for TV HTMLViewer."""
+    uri, _ = encode_banner_image_with_status(image_path, max_bytes=max_bytes)
+    return uri
 
 
 def render_tv_notice_html(
@@ -154,6 +288,7 @@ def render_tv_notice_html(
 
     dur = max(0, int(duration_seconds or 0))
     timer_html = ""
+    timer_css = ""
     timer_script = ""
     if dur > 0:
         mins, secs = divmod(dur, 60)
@@ -164,14 +299,18 @@ def render_tv_notice_html(
             f'  <div class="ttrack"><div class="tfill" id="tfill"></div></div>'
             f'</div>'
         )
+        # Pure-CSS countdown animation works smoothly even in Android HTMLViewer (where JS is disabled by default)
+        timer_css = (
+            f"  @keyframes rifShrink {{ from {{ width: 100%; }} to {{ width: 0%; }} }}\n"
+            f"  .tfill {{ animation: rifShrink {dur}s linear forwards; }}\n"
+        )
         timer_script = f"""<script>
 (function(){{
-  var total = {dur}, rem = {dur};
+  var rem = {dur};
   var lbl = document.getElementById('tleft');
-  var bar = document.getElementById('tfill');
   function fmt(s){{ var m=Math.floor(s/60), r=s%60; return m>0 ? (m+' mnt '+(r<10?'0':'')+r+' dtk') : (r+' detik'); }}
   setInterval(function(){{
-    if(rem>0){{ rem--; if(lbl) lbl.textContent=fmt(rem); if(bar) bar.style.width=Math.max(0,(rem/total)*100)+'%'; }}
+    if(rem>0){{ rem--; if(lbl) lbl.textContent=fmt(rem); }}
   }}, 1000);
 }})();
 </script>"""
@@ -266,8 +405,8 @@ def render_tv_notice_html(
   .tbar-wrap {{ margin: 6px 0 14px 0; }}
   .tbar-row {{ display: flex; justify-content: space-between; font-size: 15px; color: #93c5fd; margin-bottom: 6px; }}
   .ttrack {{ height: 7px; border-radius: 999px; background: rgba(148,163,184,0.22); overflow: hidden; }}
-  .tfill {{ height: 100%; width: 100%; background: linear-gradient(90deg, #38bdf8, #34d399); transition: width 0.9s linear; }}
-  .foot {{
+  .tfill {{ height: 100%; width: 100%; background: linear-gradient(90deg, #38bdf8, #34d399); }}
+{timer_css}  .foot {{
     display: flex; justify-content: space-between; align-items: center;
     padding-top: 14px; margin-top: 6px; border-top: 1px solid rgba(148,163,184,0.18);
     font-size: 15px; color: #94a3b8;
@@ -305,21 +444,45 @@ def render_tv_notice_html(
 
 
 def _launch_html_on_tv_cmd(remote_html_path: str) -> str:
-    """Builds a safe shell command to display an HTML banner fullscreen on Android TV (HTMLViewer -> Browser fallback)."""
+    """
+    Builds a safe shell command to display an HTML banner fullscreen on Android TV (Android 7–14):
+    - Grants READ_EXTERNAL_STORAGE + Android 11+ appops (MANAGE_EXTERNAL_STORAGE / LEGACY_STORAGE)
+    - Inspects `am start` output for actual errors instead of trusting exit code 0 alone
+    - Automatically falls through HTMLViewer -> TVBro -> generic VIEW intent
+    """
     q_path = shlex.quote(remote_html_path)
+    uri = shlex.quote(f"file://{remote_html_path}")
     return (
         f"chmod 644 {q_path} 2>/dev/null; "
-        f"pm grant com.android.htmlviewer android.permission.READ_EXTERNAL_STORAGE >/dev/null 2>&1 || true; "
+        f"for _p in com.android.htmlviewer com.phlox.tvwebbrowser; do "
+        f"  pm grant \"$_p\" android.permission.READ_EXTERNAL_STORAGE >/dev/null 2>&1 || true; "
+        f"  appops set \"$_p\" MANAGE_EXTERNAL_STORAGE allow >/dev/null 2>&1 || true; "
+        f"  appops set \"$_p\" LEGACY_STORAGE allow >/dev/null 2>&1 || true; "
+        f"done; "
         f"input keyevent KEYCODE_WAKEUP >/dev/null 2>&1; "
+        f"_LAST_ERR=''; _OK=''; "
+        f"_try_view() {{ "
+        f"  _o=\"$(\"$@\" 2>&1)\"; _r=$?; "
+        f"  if [ \"$_r\" -eq 0 ] && ! printf '%s' \"$_o\" | grep -qiE '(^Error|Error type|Exception|unable to resolve|does not exist|Permission Denial)'; then return 0; fi; "
+        f"  _LAST_ERR=\"$_o\"; return 1; "
+        f"}}; "
         f"if pm path com.android.htmlviewer >/dev/null 2>&1; then "
-        f"  am force-stop com.android.htmlviewer >/dev/null 2>&1; "
-        f"  am start -n com.android.htmlviewer/.HTMLViewerActivity -a android.intent.action.VIEW "
-        f"    -d 'file://{remote_html_path}' -t 'text/html' --activity-clear-top >/dev/null 2>&1 && echo VIEW_HTML_OK; "
-        f"elif pm path com.phlox.tvwebbrowser >/dev/null 2>&1; then "
-        f"  am start -p com.phlox.tvwebbrowser -a android.intent.action.VIEW -d 'file://{remote_html_path}' >/dev/null 2>&1 && echo VIEW_BROWSER_OK; "
-        f"else "
-        f"  am start -a android.intent.action.VIEW -d 'file://{remote_html_path}' -t 'text/html' >/dev/null 2>&1 && echo VIEW_FALLBACK_OK; "
-        f"fi"
+        f"  am force-stop com.android.htmlviewer >/dev/null 2>&1 || true; "
+        f"  if _try_view am start -n com.android.htmlviewer/.HTMLViewerActivity -a android.intent.action.VIEW -d {uri} -t text/html --activity-clear-top; then "
+        f"    _OK=VIEW_HTML_OK; "
+        f"  fi; "
+        f"fi; "
+        f"if [ -z \"$_OK\" ] && pm path com.phlox.tvwebbrowser >/dev/null 2>&1; then "
+        f"  if _try_view am start -p com.phlox.tvwebbrowser -a android.intent.action.VIEW -d {uri}; then "
+        f"    _OK=VIEW_BROWSER_OK; "
+        f"  fi; "
+        f"fi; "
+        f"if [ -z \"$_OK\" ]; then "
+        f"  if _try_view am start -a android.intent.action.VIEW -d {uri} -t text/html; then "
+        f"    _OK=VIEW_FALLBACK_OK; "
+        f"  fi; "
+        f"fi; "
+        f"if [ -n \"$_OK\" ]; then echo \"$_OK\"; else echo \"VIEW_FAIL:${{_LAST_ERR:-viewer HTML tidak ditemukan}}\"; fi"
     )
 
 
@@ -343,7 +506,7 @@ def show_tv_banner(
     if not adb:
         return False, "ADB tidak ditemukan."
 
-    img_uri = encode_banner_image_data_uri(image_path) if image_path else ""
+    img_uri, img_warn = encode_banner_image_with_status(image_path) if image_path else ("", "")
     dur = max(0, int(duration_seconds or 0))
     doc = render_tv_notice_html(
         title=title.strip() or "Pesan Admin STB",
@@ -363,22 +526,24 @@ def show_tv_banner(
 
     try:
         _run([adb, "-s", serial, "shell", f"su -c 'rm -f {remote_path}' 2>/dev/null || rm -f {remote_path}"], timeout=6.0)
-        rc_p, _, err_p = _run([adb, "-s", serial, "push", local_html, remote_path], timeout=30.0)
+        rc_p, _, err_p = _run([adb, "-s", serial, "push", local_html, remote_path], timeout=35.0)
         if rc_p != 0:
             return False, f"Gagal mengirim banner ke STB: {err_p}"
     finally:
         Path(local_html).unlink(missing_ok=True)
 
     launch_sh = _launch_html_on_tv_cmd(remote_path)
-    rc, out, err = _run([adb, "-s", serial, "shell", f"su -c {shlex.quote(launch_sh)} 2>/dev/null || ({launch_sh})"], timeout=12.0)
+    rc, out, err = _run([adb, "-s", serial, "shell", f"su -c {shlex.quote(launch_sh)} 2>/dev/null || ({launch_sh})"], timeout=14.0)
     if rc == 0 and any(tok in out for tok in ("VIEW_HTML_OK", "VIEW_BROWSER_OK", "VIEW_FALLBACK_OK")):
+        viewer_pkg = "com.phlox.tvwebbrowser" if "VIEW_BROWSER_OK" in out else "com.android.htmlviewer"
+        warn_suffix = f" (Catatan: {img_warn})" if img_warn else ""
         # Optional self-cleaning auto-dismiss timer running independently on STB (0% PC dependency)
         if dur > 0 and theme != "billing":
             q_rp = shlex.quote(remote_path)
             timer_sh = (
                 "OLD=$(cat /data/local/tmp/_rif_notice.pid 2>/dev/null); "
                 "[ -n \"$OLD\" ] && kill \"$OLD\" 2>/dev/null || true; "
-                f"nohup sh -c 'sleep {dur}; am force-stop com.android.htmlviewer >/dev/null 2>&1 || true; "
+                f"nohup sh -c 'sleep {dur}; am force-stop {viewer_pkg} >/dev/null 2>&1 || true; "
                 f"rm -f {q_rp} /data/local/tmp/_rif_notice.pid' </dev/null >/dev/null 2>&1 & "
                 "echo $! > /data/local/tmp/_rif_notice.pid"
             )
@@ -386,27 +551,32 @@ def show_tv_banner(
             mins, secs = divmod(dur, 60)
             dur_lbl = f"{mins} menit {secs} detik" if (mins and secs) else (f"{mins} menit" if mins else f"{secs} detik")
             img_note = " + foto" if img_uri else ""
-            return True, f"Pesan{img_note} tampil di TV (otomatis hilang dalam {dur_lbl})!"
+            return True, f"Pesan{img_note} tampil di TV (otomatis hilang dalam {dur_lbl})!{warn_suffix}"
         img_note = " + gambar" if img_uri else ""
-        return True, f"Banner{img_note} berhasil ditampilkan di layar TV!"
-    return False, err or out or "Gagal menampilkan banner di layar TV (viewer HTML tidak ditemukan)."
+        return True, f"Banner{img_note} berhasil ditampilkan di layar TV!{warn_suffix}"
+    fail_detail = ""
+    if "VIEW_FAIL:" in out:
+        fail_detail = out.split("VIEW_FAIL:", 1)[1].strip()
+    return False, fail_detail or err or out or "Gagal menampilkan banner di layar TV (viewer HTML tidak ditemukan)."
 
 
 def dismiss_tv_banner(serial: str) -> tuple[bool, str]:
-    """Closes any displayed TV notice/billing banner and returns the TV to Home."""
+    """Closes any displayed TV notice/billing banner, cancels any notice timer, and returns the TV to Home."""
     adb = get_adb_bin()
     if not adb:
         return False, "ADB tidak ditemukan."
     cmd = (
         f"su -c '"
+        f"NPID=$(cat /data/local/tmp/_rif_notice.pid 2>/dev/null); [ -n \"$NPID\" ] && kill \"$NPID\" 2>/dev/null || true; "
         f"BPID=$(cat {LOCK_DIR}/banner.pid 2>/dev/null); [ -n \"$BPID\" ] && kill \"$BPID\" 2>/dev/null || true; "
         f"pkill -f \"[9]9-rif-billing-banner\\.sh\" 2>/dev/null || true; "
-        f"rm -f {BANNER_BOOT_SCRIPT} {LOCK_DIR}/banner.pid {LOCK_DIR}/billing_banner {BANNER_HTML_PATH} {NOTICE_HTML_PATH}; "
+        f"rm -f {BANNER_BOOT_SCRIPT} {LOCK_DIR}/banner.pid {LOCK_DIR}/billing_banner {BANNER_HTML_PATH} {NOTICE_HTML_PATH} /data/local/tmp/_rif_notice.pid; "
         f"svc power stayon false >/dev/null 2>&1 || true; "
         f"am force-stop com.android.htmlviewer >/dev/null 2>&1 || true; "
         f"input keyevent KEYCODE_HOME >/dev/null 2>&1; "
         f"echo DISMISS_OK' 2>/dev/null || "
-        f"(am force-stop com.android.htmlviewer >/dev/null 2>&1; rm -f {NOTICE_HTML_PATH} {BANNER_HTML_PATH}; input keyevent KEYCODE_HOME; echo DISMISS_OK)"
+        f"(NPID=$(cat /data/local/tmp/_rif_notice.pid 2>/dev/null); [ -n \"$NPID\" ] && kill \"$NPID\" 2>/dev/null || true; "
+        f"am force-stop com.android.htmlviewer >/dev/null 2>&1; rm -f {NOTICE_HTML_PATH} {BANNER_HTML_PATH} /data/local/tmp/_rif_notice.pid; input keyevent KEYCODE_HOME; echo DISMISS_OK)"
     )
     rc, out, err = _run([adb, "-s", serial, "shell", cmd], timeout=10.0)
     return (rc == 0 and "DISMISS_OK" in out, "Banner TV ditutup & kembali ke Home." if rc == 0 else (err or "Gagal menutup banner TV."))
@@ -578,7 +748,11 @@ done
 sleep 4
 
 svc power stayon true >/dev/null 2>&1 || true
-pm grant com.android.htmlviewer android.permission.READ_EXTERNAL_STORAGE >/dev/null 2>&1 || true
+for _p in com.android.htmlviewer com.phlox.tvwebbrowser; do
+  pm grant "$_p" android.permission.READ_EXTERNAL_STORAGE >/dev/null 2>&1 || true
+  appops set "$_p" MANAGE_EXTERNAL_STORAGE allow >/dev/null 2>&1 || true
+  appops set "$_p" LEGACY_STORAGE allow >/dev/null 2>&1 || true
+done
 
 while [ -f "$LOCK_DIR/billing_banner" ] && [ -f "$HTML" ]; do
   TOP="$(dumpsys window windows 2>/dev/null | grep -E 'mCurrentFocus|mFocusedApp' | head -n 2)"
@@ -586,10 +760,17 @@ while [ -f "$LOCK_DIR/billing_banner" ] && [ -f "$HTML" ]; do
     *htmlviewer*|*tvwebbrowser*) ;;
     *)
       input keyevent KEYCODE_WAKEUP >/dev/null 2>&1
+      _B_OK=""
       if pm path com.android.htmlviewer >/dev/null 2>&1; then
-        am start -n com.android.htmlviewer/.HTMLViewerActivity -a android.intent.action.VIEW -d "file://$HTML" -t "text/html" --activity-clear-top >/dev/null 2>&1
-      elif pm path com.phlox.tvwebbrowser >/dev/null 2>&1; then
-        am start -p com.phlox.tvwebbrowser -a android.intent.action.VIEW -d "file://$HTML" >/dev/null 2>&1
+        _BO="$(am start -n com.android.htmlviewer/.HTMLViewerActivity -a android.intent.action.VIEW -d "file://$HTML" -t "text/html" --activity-clear-top 2>&1)"
+        printf '%s' "$_BO" | grep -qiE '(^Error|Error type|Exception|unable to resolve|does not exist|Permission Denial)' || _B_OK=1
+      fi
+      if [ -z "$_B_OK" ] && pm path com.phlox.tvwebbrowser >/dev/null 2>&1; then
+        _BO="$(am start -p com.phlox.tvwebbrowser -a android.intent.action.VIEW -d "file://$HTML" 2>&1)"
+        printf '%s' "$_BO" | grep -qiE '(^Error|Error type|Exception|unable to resolve|does not exist|Permission Denial)' || _B_OK=1
+      fi
+      if [ -z "$_B_OK" ]; then
+        am start -a android.intent.action.VIEW -d "file://$HTML" -t "text/html" >/dev/null 2>&1 || true
       fi
       ;;
   esac

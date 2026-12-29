@@ -52,8 +52,8 @@ jobs:
             *Developed by **Ruang Rifai***
 
             ### 🪟 Windows 10 / 11 (64-bit) — Langsung Pakai!
-            - **`RIF-STB-Control-v8.3.0-Windows-Setup.exe`** — Installer modern (sudah **include Python, `adb.exe`, `scrcpy.exe`, dan installer resmi Tailscale + Tailscale CLI Windows** — aman langsung timpa versi lama tanpa pop-up `adb.exe` nyangkut).
-            - **`RIF-STB-Control-v8.3.0-Windows-Portable.zip`** — Versi portable tanpa install.
+            - **`RIF-STB-Control-v8.3.1-Windows-Setup.exe`** — Installer modern (sudah **include Python, `adb.exe`, `scrcpy.exe`, dan installer resmi Tailscale + Tailscale CLI Windows** — aman langsung timpa versi lama tanpa pop-up `adb.exe` nyangkut).
+            - **`RIF-STB-Control-v8.3.1-Windows-Portable.zip`** — Versi portable tanpa install.
             - **`SHA256SUMS.txt`** — Checksum SHA-256 resmi untuk verifikasi keaslian file.
 
             ### 🐧 Linux (Arch/CachyOS, Ubuntu/Debian/Mint, Fedora, openSUSE)
@@ -67,14 +67,15 @@ jobs:
             - File `.exe` dan `.zip` ini dibangun **100% otomatis dari source code publik** oleh server GitHub Actions (bukan di-compile di komputer pribadi) dan dilengkapi **GitHub Build Provenance Attestation** serta **`SHA256SUMS.txt`**.
             - Jika Windows SmartScreen muncul saat pertama kali menjalankan `.exe` (*karena proyek open-source indie belum memakai sertifikat komersial berbayar*), klik **More info → Run anyway** — atau verifikasi hash-nya dulu di PowerShell:
               ```powershell
-              Get-FileHash RIF-STB-Control-v8.3.0-Windows-Setup.exe -Algorithm SHA256
+              Get-FileHash RIF-STB-Control-v8.3.1-Windows-Setup.exe -Algorithm SHA256
               ```
 
-            ### ✨ Yang Baru di v8.3.0 (Production-Ready Stability)
-            - **Fix Quoting File Explorer & APK Root untuk Nama File Berspasi / Karakter Khusus:** Seluruh aksi *Browse, Upload, Download, Rename, Hapus, Buat Folder, & Install APK* kini aman 100% untuk nama file/folder dengan spasi, tanda kurung, atau kutip.
-            - **Clean Shutdown Windows (`closeEvent`) & Linux:** Menutup aplikasi kini otomatis menghentikan timer & proses `scrcpy` / rekam layar aktif secara bersih tanpa proses yatim di latar belakang.
-            - **Hardening Subprocess (`stdin=DEVNULL`), Anti-Stuck Worker & Ikon Daftar Aplikasi Rapi:** Seluruh proses `adb`/`scrcpy`/updater aman di Windows `--windowed`, worker latar belakang terlindungi `try/except/finally` anti-macet, dan ikon *Aplikasi Terinstall* Linux kini konsisten 36×36px.
-            - **Termasuk Semua Perbaikan v8.2.0–v8.2.1:** Bebas loop CPU 80% (`GLib.idle_add`), Scrcpy Relay tajam `640p 1200K @ 15fps`, layout Windows 1-layar responsif, fix kartu `STB Tidak Tersambung` Windows, dan hardening Mode Teknisi Auth Key.
+            ### ✨ Yang Baru di v8.3.1 (Hardening Pesan TV & Foto QRIS)
+            - **Auto-Resize & Auto-Kompres Foto Besar (5–20+ MB):** Foto QRIS kecil (`<= 650 KB`) tetap 100% *lossless* tajam; foto besar otomatis diperkecil & dikompres cepat menggunakan library native bawaan (Pillow / Qt `QImage` / GTK `GdkPixbuf`) agar lancar dikirim lewat Tailscale Relay dan tidak pernah hilang diam-diam.
+            - **Kompatibilitas Android 11–14 (`appops`) & Validasi `am start` Anti False-Positive:** Menambahkan izin `MANAGE_EXTERNAL_STORAGE` / `LEGACY_STORAGE` untuk `HTMLViewer` & `TVBro`, memeriksa error nyata `am start` sebelum melapor sukses, serta fallback otomatis ke viewer cadangan.
+            - **Animasi Bar Hitung Mundur Pure-CSS di Layar TV:** Progres durasi pesan kini berjalan mulus di `HTMLViewer` bawaan Android meski JavaScript mati.
+            - **Foto QRIS Aktif di Tombol "Kirim Pengingat" & "Pengingat H-3 Massal":** Pelanggan langsung menerima QRIS pembayaran bahkan sebelum STB dikunci (Linux & Windows).
+            - **Termasuk Seluruh Stabilitas v8.3.0:** Fix quoting File Explorer/APK berspasi, `closeEvent` Windows, `stdin=DEVNULL`, bebas loop CPU 80%, Scrcpy Relay tajam `640p 1200K`, dan layout Windows 1-layar responsif.
           files: |
             release_out/*.exe
             release_out/*.zip

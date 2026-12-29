@@ -2,6 +2,17 @@
 
 Catatan perubahan setiap rilis **RIF STB Control** (*Developed by Ruang Rifai*).
 
+## [8.3.1] — Hardening Pesan TV & Foto QRIS (Auto-Compress Foto Besar, Android 11–14, & QRIS di Pengingat)
+- **Auto-Resize & Auto-Compress Foto QRIS / Lampiran Besar (Linux & Windows):**
+  - Foto QRIS kecil (`<= 650 KB`) tetap dikirim *lossless* 100% tajam tanpa kompresi; foto kamera HP besar (`1–20+ MB`) kini otomatis di-resize (maks `1080px`, *EXIF auto-rotate*, latar putih aman untuk PNG transparan) dan dikompres ringan menggunakan library native bawaan (Pillow / PySide6 `QImage` / GTK `GdkPixbuf`) agar cepat dikirim lewat Tailscale Relay dan tidak lagi diam-diam hilang bila > 4.5 MB.
+  - Jika file foto tidak ditemukan atau bermasalah, status pengiriman kini menampilkan catatan peringatan yang jelas.
+- **Kompatibilitas Android 11–14 (`appops`) & Validasi Akurat `am start`:**
+  - Menambahkan izin `appops MANAGE_EXTERNAL_STORAGE` dan `LEGACY_STORAGE` untuk `HTMLViewer` & `TVBro` (Android 11/12/13/14 seperti HG680FJ EBS & B860H V5), serta memeriksa output `am start` terhadap error nyata (tidak lagi *false-positive*) sehingga otomatis jatuh ke viewer cadangan (`TVBro` / browser) bila diperlukan.
+- **Animasi Bar Hitung Mundur Pure-CSS di Layar TV:**
+  - Bar progres hitung mundur pesan TV kini memakai animasi CSS murni (`@keyframes`) sehingga tetap bergerak mulus di `HTMLViewer` bawaan Android meski JavaScript nonaktif, serta `dismiss_tv_banner()` otomatis membatalkan timer pesan yang sedang berjalan.
+- **Foto QRIS Ikut Tampil di Tombol "Kirim Pengingat" & "Pengingat H-3 Massal":**
+  - Menyertakan `image_path=self.cfg.billing_banner_image` pada tombol *Kirim Pengingat* satuan maupun *Pengingat H-3 Massal* di halaman *Tagihan & Sewa STB* (Linux GTK4 & Windows Qt6).
+
 ## [8.3.0] — Audit Stabilitas Menyeluruh (Production-Ready Hardening Linux & Windows)
 - **Fix Bug Quoting Shell File Explorer & APK Root untuk Nama File Berspasi / Karakter Khusus:**
   - Mengganti seluruh `su -c '...'` bersarang di `adb_engine.py` dengan helper aman `_su_cmd()` (`su -c <shlex.quote>`) di `list_remote_dir`, `push_file`, `pull_file`, `mkdir_remote`, `rename_remote`, `install_remote_apk`, `delete_remote_file`, `clear_app_cache`, dan `uninstall_app` — folder/file bernama spasi, tanda kurung, atau kutip kini 100% aman.
