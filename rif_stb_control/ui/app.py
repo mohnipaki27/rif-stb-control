@@ -2594,8 +2594,9 @@ class RifStbControlWindow(Adw.ApplicationWindow):
                 f"{res.message}\nSTB otomatis disimpan ke Daftar STB (Tailscale: {res.tailscale_ip}, LAN: {lan_ip}).{exp_note}"
             )
             self.prov_expiry_btn.set_visible(res.auth_mode == "browser")
-            # Clear secret from input field immediately after success
-            self.prov_key_entry.set_text("")
+            # Keep Reusable Auth Key in RAM for bulk provisioning in authkey mode; clear otherwise
+            if res.auth_mode != "authkey":
+                self.prov_key_entry.set_text("")
             existing = self.fleet.find_by_ip(res.tailscale_ip) or self.fleet.find_by_ip(lan_ip)
             dev = existing or StbDevice()
             dev.name = name

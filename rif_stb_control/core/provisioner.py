@@ -218,6 +218,11 @@ def _sanitize_hostname(name: str) -> str:
     return (clean[:48] or "stb-android")
 
 
+def _sq(val: str) -> str:
+    """Safely escapes a value for interpolation inside a single-quoted `su -c '...'` shell command."""
+    return (val or "").replace("'", "").replace('"', "").replace("`", "").replace("$", "").replace(";", "").replace("\n", "").replace("\r", "").strip()
+
+
 def ensure_ca_bundle() -> Optional[Path]:
     """Downloads & caches a fresh Mozilla CA bundle (ca-certificates.crt) once for static Go tailscaled on Android."""
     ca_path = CACHE_DIR / "tailscale" / "ca-certificates.crt"
@@ -422,11 +427,12 @@ def provision_tailscale_on_stb(
         return ProvisionResult(False, "ADB tidak ditemukan di sistem.")
 
     mode = "authkey" if auth_mode == "authkey" else "browser"
-    auth_key = (auth_key or "").strip()
+    auth_key = _sq(auth_key)
     if mode == "authkey" and (not auth_key or not auth_key.startswith("tskey-")):
         return ProvisionResult(
             False,
-            "Tailscale Auth Key tidak valid (harus diawali 'tskey-auth-...'). Atau pindah ke Mode Pemula (Login Browser 1-Klik) tanpa Auth Key!",
+            "Tailscale Auth Key tidak valid (harus diawali 'tskey-auth-...'). Pastikan salin kunci utuh (bukan Key ID), "
+            "atau pindah ke Mode Pemula (Login Browser 1-Klik) tanpa Auth Key!",
         )
 
     emit(0.05, f"Memeriksa kesiapan STB di {target_ip}:{port}...")
@@ -600,12 +606,13 @@ def provision_tailscale_on_stb(
     safe_host = _sanitize_hostname(hostname or chk.model)
     tag_arg = ""
     cleaned_tags = ",".join(
-        t.strip() if t.strip().startswith("tag:") else f"tag:{t.strip()}"
-        for t in tags.split(",")
-        if t.strip()
+        _sq(t if t.startswith("tag:") else f"tag:{t}")
+        for raw_t in tags.split(",")
+        for t in [raw_t.strip()]
+        if t
     )
     if cleaned_tags and mode == "authkey":
-        tag_arg = f"--advertise-tags={shlex.quote(cleaned_tags)} "
+        tag_arg = f"--advertise-tags={cleaned_tags} "
 
     env_prefix = (
         "export HOME=/data/adb/tailscale TMPDIR=/data/adb/tailscale/tmp "
@@ -617,7 +624,7 @@ def provision_tailscale_on_stb(
         up_cmd = (
             f"su -c '{env_prefix}/data/adb/tailscale/tailscale "
             "--socket=/data/adb/tailscale/tailscaled.sock up "
-            f"--hostname={shlex.quote(safe_host)} "
+            f"--hostname={safe_host} "
             "--accept-dns=false --reset --timeout=180s 2>&1'"
         )
         out_lines: list[str] = []
@@ -675,18 +682,43 @@ def provision_tailscale_on_stb(
             return ProvisionResult(False, _diagnose_tailscale_failure(adb, serial, raw_err, "", ""))
     else:
         emit(0.90, f"Mendaftarkan STB ke Tailscale sebagai '{safe_host}' (via Auth Key)...")
-        up_cmd = (
-            f"su -c '{env_prefix}/data/adb/tailscale/tailscale "
-            "--socket=/data/adb/tailscale/tailscaled.sock up "
-            f"--authkey={shlex.quote(auth_key)} "
-            f"--hostname={shlex.quote(safe_host)} "
-            f"{tag_arg}--accept-dns=false --reset --timeout=50s 2>&1'"
+        # Best-effort logout first so any old/stale node state never blocks --authkey + --force-reauth
+        _run(
+            [
+                adb,
+                "-s",
+                serial,
+                "shell",
+                f"su -c '{env_prefix}/data/adb/tailscale/tailscale --socket=/data/adb/tailscale/tailscaled.sock logout >/dev/null 2>&1 || true'",
+            ],
+            timeout=8.0,
         )
-        rc_up, out_up, err_up = _run([adb, "-s", serial, "shell", up_cmd], timeout=65.0)
+
+        def _build_authkey_cmd(use_tag_arg: str) -> str:
+            return (
+                f"su -c '{env_prefix}/data/adb/tailscale/tailscale "
+                "--socket=/data/adb/tailscale/tailscaled.sock up "
+                f"--authkey={auth_key} "
+                f"--hostname={safe_host} "
+                f"{use_tag_arg}--force-reauth --accept-dns=false --reset --timeout=55s 2>&1'"
+            )
+
+        up_cmd = _build_authkey_cmd(tag_arg)
+        rc_up, out_up, err_up = _run([adb, "-s", serial, "shell", up_cmd], timeout=70.0)
         if rc_up == 255:
             _run([adb, "connect", serial], timeout=5.0)
             time.sleep(1.0)
-            rc_up, out_up, err_up = _run([adb, "-s", serial, "shell", up_cmd], timeout=65.0)
+            rc_up, out_up, err_up = _run([adb, "-s", serial, "shell", up_cmd], timeout=70.0)
+
+        # Smart fallback: if Auth Key already carries its own tags (or user typed a tag without ACL),
+        # retry once cleanly without --advertise-tags so tagged Reusable Auth Keys always succeed.
+        comb_up = ((err_up or "") + " " + (out_up or "")).lower()
+        if rc_up != 0 and tag_arg and "tag" in comb_up:
+            emit(0.93, "Auth Key sudah membawa tag bawaan / tag ditolak — mencoba ulang tanpa --advertise-tags...")
+            rc_up2, out_up2, err_up2 = _run([adb, "-s", serial, "shell", _build_authkey_cmd("")], timeout=70.0)
+            if rc_up2 == 0:
+                rc_up, out_up, err_up = rc_up2, out_up2, err_up2
+
         if rc_up != 0:
             return ProvisionResult(
                 False,

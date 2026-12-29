@@ -182,16 +182,16 @@ class TileButton(QPushButton):
         super().__init__()
         self.setProperty("tile", "danger" if danger else "normal")
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setMinimumHeight(56)
+        self.setMinimumHeight(46)
 
         lay = QHBoxLayout(self)
-        lay.setContentsMargins(10, 8, 10, 8)
-        lay.setSpacing(10)
-        self._badge = IconBadge(glyph, tone, small=False)
+        lay.setContentsMargins(8, 5, 8, 5)
+        lay.setSpacing(8)
+        self._badge = IconBadge(glyph, tone, small=True)
         lay.addWidget(self._badge)
 
         col = QVBoxLayout()
-        col.setSpacing(1)
+        col.setSpacing(0)
         col.setContentsMargins(0, 0, 0, 0)
         self._title_lbl = QLabel(title)
         self._sub_lbl = QLabel(subtitle)
@@ -466,21 +466,23 @@ class StudioGaugeWidget(QWidget):
             p.setBrush(QColor(255, 255, 255, 240))
             p.drawEllipse(QPointF(cx + radius * math.cos(tip_rad), cy + radius * math.sin(tip_rad)), 2.8, 2.8)
 
-        # Text labels
-        f_top = QFont("Segoe UI", 8, QFont.Weight.Bold)
+        # Text labels (responsive sizing so 3 gauges never clip on 1366x768 / 125% scaling)
+        sc = max(0.76, min(1.05, radius / 48.0))
+        bw = max(84.0, radius * 2.15)
+        f_top = QFont("Segoe UI", max(7, int(round(7.5 * sc))), QFont.Weight.Bold)
         p.setFont(f_top)
         p.setPen(QColor("#94a3b8"))
-        p.drawText(QRectF(cx - 56, cy - 30, 112, 16), Qt.AlignmentFlag.AlignCenter, self.title)
+        p.drawText(QRectF(cx - bw / 2, cy - 26 * sc, bw, 15 * sc), Qt.AlignmentFlag.AlignCenter, self.title)
 
-        f_val = QFont("Segoe UI", 15, QFont.Weight.Bold)
+        f_val = QFont("Segoe UI", max(11, int(round(14.5 * sc))), QFont.Weight.Bold)
         p.setFont(f_val)
         p.setPen(QColor("#f8fafc"))
-        p.drawText(QRectF(cx - 56, cy - 12, 112, 26), Qt.AlignmentFlag.AlignCenter, self._display_value)
+        p.drawText(QRectF(cx - bw / 2, cy - 11 * sc, bw, 24 * sc), Qt.AlignmentFlag.AlignCenter, self._display_value)
 
-        f_sub = QFont("Segoe UI", 8)
+        f_sub = QFont("Segoe UI", max(7, int(round(7.8 * sc))))
         p.setFont(f_sub)
         p.setPen(QColor("#94a3b8"))
-        p.drawText(QRectF(cx - 58, cy + 16, 116, 16), Qt.AlignmentFlag.AlignCenter, self._subtitle[:20])
+        p.drawText(QRectF(cx - bw / 2, cy + 14 * sc, bw, 15 * sc), Qt.AlignmentFlag.AlignCenter, self._subtitle[:18])
 
 
 class ModernLoadingSpinnerWidget(QWidget):

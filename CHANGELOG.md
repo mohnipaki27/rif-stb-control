@@ -2,6 +2,16 @@
 
 Catatan perubahan setiap rilis **RIF STB Control** (*Developed by Ruang Rifai*).
 
+## [8.2.0] — Layout Windows 1-Layar Responsif, Fix Bug `STB Tidak Tersambung / Lockscreen` Windows, & Fix Mode Teknisi Auth Key
+- **Fix Bug Kritis Dashboard Windows (`STB Tidak Tersambung` & `Lockscreen` Palsu Saat STB Menyala):**
+  - Memperbaiki kesalahan indentasi pada `_apply_status()` di `ui_qt/app.py` yang sebelumnya membuat kartu *Aktif di Layar TV* di Windows selalu terkunci pada label `Lockscreen` dan tidak memperbarui teks `STB Tidak Tersambung` meski STB sudah tersambung & bisa dikontrol. Sekarang aplikasi aktif, ikon beranimasi, dan status layar tampil akurat 100%.
+- **Optimasi Layout Windows (Qt6) Agar Muat 1 Layar Rapi Seperti Linux:**
+  - Merampingkan *TopBar* (`42px`), *Sidebar* (`234px`, seluruh menu + Kartu Tailscale + Footer muat tanpa scroll di laptop 1366×768 / 125% scaling), `StudioGaugeWidget` responsif (`min 106px`, 3 gauge Suhu/RAM/Storage tidak lagi terpotong di kanan & tanpa scrollbar horizontal!), *word-wrap* keterangan CPU/Scrcpy, serta proporsi *Kontrol Cepat* & *Log Aktivitas* yang seimbang.
+- **Perbaikan Mode Teknisi Massal (Reusable Auth Key):**
+  - Menambahkan `tailscale logout` + `--force-reauth` otomatis agar state lama di STB tidak pernah memblokir Auth Key baru, sanitasi karakter khusus Auth Key di `su -c`, **auto-fallback pintar** bila Auth Key sudah membawa tag bawaan, tombol **Lihat / Tutup** & **Bersihkan** Auth Key, serta mempertahankan Reusable Auth Key di RAM sesi untuk pemasangan massal 10–100+ STB.
+- **Pemulihan Cepat Setelah Install Ulang / Ganti PC (`Import Tailscale`):**
+  - Menambahkan tombol **`Pilih Semua`** dan panduan pemulihan cepat pada dialog `Import Tailscale` & halaman kosong *Daftar STB* — cukup login akun Tailscale yang sama lalu klik `Import Tailscale`, seluruh STB (Mode Pemula & Teknisi) langsung kembali dalam 1 klik tanpa setup STB dari 0.
+
 ## [8.1.3] — Hotfix `Exit 255` di B860H V2 Goldenbox / Windows + Pengamanan `stdin=DEVNULL` & Auto-Retry ADB
 - **Hotfix `Login Tailscale gagal: Exit 255` pada B860H V2 (Goldenbox / Android 6–9) di Windows:**
   - Menambahkan `stdin=subprocess.DEVNULL` pada seluruh pemanggilan `adb` & `tailscale` (`_run`, `provisioner.py`, `fleet.py`) agar `adb.exe shell` di aplikasi Windows `--windowed` tidak pernah mewarisi handle stdin tidak valid yang memicu `Exit 255`.

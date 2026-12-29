@@ -59,12 +59,12 @@ QLabel#BrandCredit {
     color: #7dd3fc;
 }
 QLabel#SectionLabel {
-    font-size: 10px;
+    font-size: 9.5px;
     font-weight: 800;
     color: #475569;
-    letter-spacing: 1px;
+    letter-spacing: 0.9px;
     padding-left: 8px;
-    padding-top: 8px;
+    padding-top: 5px;
 }
 
 QFrame#SwitcherBox {
@@ -125,10 +125,10 @@ QPushButton[navBtn="true"] {
     background: transparent;
     border: 1px solid transparent;
     border-left: 3px solid transparent;
-    border-radius: 10px;
-    padding: 9px 12px;
+    border-radius: 9px;
+    padding: 6px 10px;
     color: #94a3b8;
-    font-size: 13px;
+    font-size: 12px;
     font-weight: 600;
 }
 QPushButton[navBtn="true"]:hover {
@@ -269,10 +269,10 @@ QLabel[role="nowNoticeTxt"] {
 QPushButton[dock="home"] {
     background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 rgba(56, 189, 248, 0.18), stop:1 rgba(37, 99, 235, 0.10));
     border: 1px solid rgba(56, 189, 248, 0.36);
-    border-radius: 10px;
-    padding: 8px 10px;
+    border-radius: 9px;
+    padding: 6px 8px;
     color: #e0f2fe;
-    font-size: 12px;
+    font-size: 11.5px;
     font-weight: 700;
 }
 QPushButton[dock="home"]:hover {
@@ -282,10 +282,10 @@ QPushButton[dock="home"]:hover {
 QPushButton[dock="stop"] {
     background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 rgba(244, 63, 94, 0.20), stop:1 rgba(190, 18, 60, 0.11));
     border: 1px solid rgba(244, 63, 94, 0.40);
-    border-radius: 10px;
-    padding: 8px 10px;
+    border-radius: 9px;
+    padding: 6px 8px;
     color: #fecdd3;
-    font-size: 12px;
+    font-size: 11.5px;
     font-weight: 700;
 }
 QPushButton[dock="stop"]:hover {
@@ -294,10 +294,10 @@ QPushButton[dock="stop"]:hover {
 QPushButton[dock="rec"] {
     background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 rgba(20, 184, 166, 0.17), stop:1 rgba(15, 23, 42, 0.70));
     border: 1px solid rgba(45, 212, 191, 0.34);
-    border-radius: 10px;
-    padding: 8px 10px;
+    border-radius: 9px;
+    padding: 6px 8px;
     color: #ccfbf1;
-    font-size: 12px;
+    font-size: 11.5px;
     font-weight: 700;
 }
 QPushButton[dock="rec"]:hover {
@@ -306,10 +306,10 @@ QPushButton[dock="rec"]:hover {
 QPushButton[dock="recActive"] {
     background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #e11d48, stop:1 #be123c);
     border: 1px solid rgba(251, 113, 133, 0.55);
-    border-radius: 10px;
-    padding: 8px 10px;
+    border-radius: 9px;
+    padding: 6px 8px;
     color: #ffffff;
-    font-size: 12px;
+    font-size: 11.5px;
     font-weight: 700;
 }
 QPushButton[dock="home"]:disabled,
@@ -342,32 +342,32 @@ QFrame[rowItem="true"][activeRow="true"] {
 
 /* Typography */
 QLabel[role="pageTitle"] {
-    font-size: 19px;
+    font-size: 17px;
     font-weight: 800;
     color: #f8fafc;
 }
 QLabel[role="pageSub"] {
-    font-size: 12.5px;
+    font-size: 11.5px;
     color: #7c8ca3;
 }
 QLabel[role="kicker"] {
-    font-size: 10.5px;
+    font-size: 10px;
     font-weight: 800;
     color: #64748b;
-    letter-spacing: 0.8px;
+    letter-spacing: 0.7px;
 }
 QLabel[role="cardTitle"] {
-    font-size: 14px;
+    font-size: 13.5px;
     font-weight: 700;
     color: #f1f5f9;
 }
 QLabel[role="nowApp"] {
-    font-size: 18px;
+    font-size: 16.5px;
     font-weight: 800;
     color: #f8fafc;
 }
 QLabel[role="muted"] {
-    font-size: 12px;
+    font-size: 11.5px;
     color: #8293aa;
 }
 QLabel[role="monoChip"] {

@@ -200,6 +200,10 @@ class TailscaleImportDialog(QDialog):
         root.addWidget(self.scroll, 1)
 
         btns = QHBoxLayout()
+        self.sel_all_btn = _style_btn(QPushButton("Pilih Semua"), "secondary")
+        self.sel_all_btn.setEnabled(False)
+        self.sel_all_btn.clicked.connect(lambda: [chk.setChecked(True) for chk, _ in self._checks])
+        btns.addWidget(self.sel_all_btn)
         btns.addStretch(1)
         b_close = _style_btn(QPushButton("Tutup"), "secondary")
         b_close.clicked.connect(self.reject)
@@ -224,7 +228,10 @@ class TailscaleImportDialog(QDialog):
             self.info_lbl.setText("Tidak ada peer lain di akun Tailscale ini.")
             return
 
-        self.info_lbl.setText(f"Ditemukan {len(peers)} peer di Tailscale. Centang STB yang ingin diimpor:")
+        self.info_lbl.setText(
+            f"Ditemukan {len(peers)} peer di akun Tailscale ini (termasuk STB Mode Pemula & Teknisi). "
+            "Jika PC baru install ulang, cukup centang STB lalu klik Import — tidak perlu setup STB dari 0!"
+        )
         for p in peers:
             card = QFrame()
             card.setProperty("rowItem", True)
@@ -263,6 +270,7 @@ class TailscaleImportDialog(QDialog):
                 self._checks.append((chk, p))
 
         self.import_btn.setEnabled(bool(self._checks))
+        self.sel_all_btn.setEnabled(bool(self._checks))
 
     def _do_import(self) -> None:
         grp = self.group_edit.text().strip() or "Tailscale"
@@ -390,6 +398,7 @@ class LanScanDialog(QDialog):
 
         if self._on_import is not None:
             self.import_btn.setEnabled(bool(self._checks))
+        self.sel_all_btn.setEnabled(bool(self._checks))
 
     def _do_import(self) -> None:
         if not self._on_import:
