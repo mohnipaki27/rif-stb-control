@@ -8,7 +8,7 @@ set -euo pipefail
 
 APP_SLUG="rif-stb-control"
 APP_NAME="RIF STB Control"
-APP_VER="8.4.0"
+APP_VER="8.4.1"
 SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 INSTALL_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/$APP_SLUG"
 BIN_DIR="$HOME/.local/bin"

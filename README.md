@@ -12,7 +12,7 @@
 [![UI](https://img.shields.io/badge/UI-GTK4_%7C_Qt6_PySide6-2563eb?style=for-the-badge&logo=qt&logoColor=white)](#️-tech-stack--arsitektur)
 [![Python](https://img.shields.io/badge/Python-3.10+-10b981?style=for-the-badge&logo=python&logoColor=white)](#️-tech-stack--arsitektur)
 [![Tailscale](https://img.shields.io/badge/Remote-Tailscale_P2P-14b8a6?style=for-the-badge&logo=tailscale&logoColor=white)](#-panduan-setup-tailscale-dari-nol-simpel-untuk-pemula--teknisi-10-stb)
-[![Release](https://img.shields.io/badge/Release-v8.4.0-f59e0b?style=for-the-badge&logo=github&logoColor=white)](https://github.com/mohnipaki27/rif-stb-control/releases/latest)
+[![Release](https://img.shields.io/badge/Release-v8.4.1-f59e0b?style=for-the-badge&logo=github&logoColor=white)](https://github.com/mohnipaki27/rif-stb-control/releases/latest)
 [![License](https://img.shields.io/badge/License-MIT-64748b?style=for-the-badge)](LICENSE)
 
 [🪟 Download Windows (.exe)](https://github.com/mohnipaki27/rif-stb-control/releases/latest) •
@@ -25,8 +25,8 @@
 </div>
 
 > [!IMPORTANT]
-> **🎉 Baru di v8.4.0 — Menu Wallpaper STB (Android 7–14 Anti-Bootloop), Pop-up Dukungan QRIS, & Tombol "Akses Layar STB" (Linux & Windows `.exe`)!**
-> - Pengguna **Windows 10 / 11 (64-bit)** cukup unduh installer modern **`RIF-STB-Control-v8.4.0-Windows-Setup.exe`** di halaman **[GitHub Releases](https://github.com/mohnipaki27/rif-stb-control/releases/latest)** (sudah termasuk Python, `adb.exe`, `scrcpy.exe`, dan installer resmi **Tailscale + Tailscale CLI Windows** — aman langsung timpa versi lama tanpa pop-up `adb.exe` nyangkut!).
+> **🎉 Baru di v8.4.1 — Menu Wallpaper STB (Pindai Penuh Internal Storage + Terapkan <1 dtk), Klik Perbesar QRIS, & Tombol "Akses Layar STB" (Linux & Windows `.exe`)!**
+> - Pengguna **Windows 10 / 11 (64-bit)** cukup unduh installer modern **`RIF-STB-Control-v8.4.1-Windows-Setup.exe`** di halaman **[GitHub Releases](https://github.com/mohnipaki27/rif-stb-control/releases/latest)** (sudah termasuk Python, `adb.exe`, `scrcpy.exe`, dan installer resmi **Tailscale + Tailscale CLI Windows** — aman langsung timpa versi lama tanpa pop-up `adb.exe` nyangkut!).
 > - Pembaruan v8.1.0: **Setup Tailscale Mode Pemula 1-Klik Login Browser (0 Auth Key, 0 Edit JSON ACL!)**, **Hotfix permanen `90% Login Tailscale gagal: Timeout`** (bundel `ca-certificates.crt` + `SSL_CERT_FILE`), **tombol 1-klik `Login Tailscale PC (CLI)`**, plus tetap mendukung **Mode Teknisi Massal (10–100+ STB)**!
 
 ---
@@ -61,7 +61,7 @@ Jadinya dibikin **RIF STB Control** — aplikasi desktop **native Linux** (bukan
 ### 🪟 Windows 10 / 11 (64-bit) — Langsung Pakai (`.exe`)
 Tidak perlu install **Python**, **ADB**, maupun **Scrcpy** — semuanya sudah dibungkus *all-in-one* di dalam installer!
 
-1. Unduh **`RIF-STB-Control-v8.4.0-Windows-Setup.exe`** di halaman **[Releases terbaru](https://github.com/mohnipaki27/rif-stb-control/releases/latest)** *(tersedia juga versi `Windows-Portable.zip` tanpa install)*.
+1. Unduh **`RIF-STB-Control-v8.4.1-Windows-Setup.exe`** di halaman **[Releases terbaru](https://github.com/mohnipaki27/rif-stb-control/releases/latest)** *(tersedia juga versi `Windows-Portable.zip` tanpa install)*.
 2. Jalankan installer → **Next → Install → Finish** *(jika update dari versi sebelumnya, installer otomatis menutup `adb.exe` latar belakang dan daftar STB kamu tetap aman)*.
 3. **Untuk kontrol di 1 Wi-Fi / LAN yang sama:** langsung pakai, **0 alat tambahan**.
 4. **Untuk remote STB beda Wi-Fi / beda kota:** di layar Finish installer sudah tersedia centang otomatis **"Pasang Tailscale Windows"** (installer resmi Tailscale sudah ikut dibundel, atau bisa juga diklik kapan saja lewat tombol **Pasang Tailscale** di dalam aplikasi) lalu login ke akun Tailscale kamu agar laptop Windows terhubung ke IP `100.x.x.x` STB.
@@ -194,7 +194,7 @@ Semua rilis Windows (`.exe` dan `.zip`) di repo ini dibangun **100% otomatis dar
 
 Cara cek hash di PowerShell Windows sebelum menjalankan installer:
 ```powershell
-Get-FileHash RIF-STB-Control-v8.4.0-Windows-Setup.exe -Algorithm SHA256
+Get-FileHash RIF-STB-Control-v8.4.1-Windows-Setup.exe -Algorithm SHA256
 ```
 Cocokkan hasilnya dengan isi file `SHA256SUMS.txt` di halaman Release.
 
@@ -232,7 +232,9 @@ Folder `core/` sengaja dipisah bersih dari UI Linux supaya kode intinya bisa dip
 | **Installer & Packaging** | Universal Linux Installer, Arch `PKGBUILD`, Inno Setup `.exe` | [`install.sh`](install.sh), [`packaging/`](packaging/) |
 
 ### 🗺️ Changelog & Roadmap
-- [x] **v8.4.0 — Menu Wallpaper STB (Android 7–14 Anti-Bootloop), Pop-up Dukungan QRIS ("Traktir Kopi"), & Rename "Akses Layar STB" (Terbaru):**
+- [x] **v8.4.1 — Fix Pindai Gambar Internal Storage `/sdcard/`, Preview Wallpaper 2-Tahap Anti-Timeout, & Klik Perbesar QRIS (Terbaru):**
+  - Pindai penuh semua `.jpg`/`.jpeg`/`.png`/`.webp` di internal storage `/sdcard/` + kotak pencarian instan, terapkan wallpaper dari internal storage langsung di STB (`< 1 dtk` tanpa bolak-balik jaringan), loading wallpaper 2-tahap anti-timeout + auto-cache, serta fitur klik foto QRIS untuk memperbesar pada pop-up *Traktir Kopi*.
+- [x] **v8.4.0 — Menu Wallpaper STB (Android 7–14 Anti-Bootloop), Pop-up Dukungan QRIS ("Traktir Kopi"), & Rename "Akses Layar STB":**
   - Menu **Wallpaper** baru di bawah `File, Jaringan & Sistem` (preview wallpaper aktif, 6 koleksi Studio HD 1920×1080 siap pakai, galeri gambar di memori STB, upload dari PC dengan mode Cover/Fit & target Home/Lockscreen, 1-klik backup & kembalikan awal, 100% aman anti-bootloop Android 7–14), pop-up dukungan sukarela QRIS *Traktir Kopi* (100% gratis), dan rename tombol `Buka Scrcpy` → `Akses Layar STB`.
 - [x] **v8.3.2 — Fix Deteksi Aplikasi Aktif, Terakhir Dibuka, & Suhu CPU di STB Android 11–14 (`HG680FJ` / `B860H V5`):**
   - Deteksi aplikasi aktif Android 7–14 (`dumpsys window displays` → `topResumedActivity=` / `ResumedActivity:` → `dumpsys window windows`) + parser *Terakhir Dibuka* lengkap agar STB Android 12 tidak lagi tampil `Home / Launcher` saat memutar aplikasi streaming, serta pembacaan Suhu CPU universal (milli-°C / deci-°C / plain °C / `hwmon` / `dumpsys thermalservice` / fallback root SELinux).

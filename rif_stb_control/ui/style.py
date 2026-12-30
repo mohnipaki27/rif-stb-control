@@ -1213,11 +1213,23 @@ button:disabled {
     border-radius: 16px;
     padding: 8px;
     border: 2px solid rgba(148, 163, 184, 0.25);
+    transition: border-color 140ms ease;
+}
+
+.support-qris-frame:hover {
+    border-color: #38bdf8;
+}
+
+.support-qris-btn {
+    background: transparent;
+    border: none;
+    padding: 0;
+    box-shadow: none;
 }
 
 .support-qris-cap {
     font-size: 11px;
-    color: #94a3b8;
+    color: #93c5fd;
     font-weight: 600;
 }
 

@@ -7,7 +7,7 @@ $ErrorActionPreference = "Stop"
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 Set-Location $RepoRoot
 
-$Version = "8.4.0"
+$Version = "8.4.1"
 $BuildTools = Join-Path $RepoRoot "build_tools"
 $ScrcpyDir = Join-Path $BuildTools "scrcpy"
 $ReleaseOut = Join-Path $RepoRoot "release_out"

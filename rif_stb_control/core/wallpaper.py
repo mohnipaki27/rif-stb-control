@@ -32,9 +32,11 @@ class WallpaperInfo:
     width: int = 0
     height: int = 0
     size_bytes: int = 0
+    sig: str = ""
     component: str = ""
     has_backup: bool = False
     is_rooted: bool = False
+    exists_on_stb: bool = False
     launcher_note: str = "Wallpaper Sistem Android"
     error: str = ""
 
@@ -472,10 +474,21 @@ def prepare_tv_wallpaper(
     return False, None, "Format gambar tidak didukung atau ukuran terlalu besar."
 
 
-def get_current_wallpaper(serial: str) -> WallpaperInfo:
+def _cache_local_for_serial(serial: str, local_img: Path) -> None:
+    """Saves a fast local copy of the just-applied wallpaper so preview renders instantaneously (0s over Tailscale)."""
+    try:
+        if local_img.exists() and local_img.stat().st_size > 256:
+            cache = _ensure_cache_dir()
+            sz = local_img.stat().st_size
+            shutil.copy2(local_img, cache / f"applied_{_safe_key(serial)}_{sz}.img")
+    except Exception:
+        pass
+
+
+def get_wallpaper_metadata(serial: str) -> WallpaperInfo:
     """
-    Reads active Android system wallpaper metadata & pulls a local preview image cleanly.
-    Zero edits to STB; removes temp copy right after pull.
+    Phase 1 (ultra-fast <1s, NEVER pulls multi-MB files):
+    Reads active Android system wallpaper metadata & checks local cache hits immediately.
     """
     info = WallpaperInfo()
     adb = get_adb_bin()
@@ -483,24 +496,28 @@ def get_current_wallpaper(serial: str) -> WallpaperInfo:
         info.error = "ADB tidak ditemukan."
         return info
 
-    tmp_remote = "/data/local/tmp/_rif_wp_preview"
     probe_sh = (
-        "echo ROOT=$(su -c id 2>/dev/null | grep -q uid=0 && echo 1 || echo 0);"
         "echo DUMP=$(dumpsys wallpaper 2>/dev/null | grep -E 'mWidth=|mHeight=|mWallpaperComponent=' | head -n 4 | tr '\\n' '|');"
-        "echo RR=$(pm path id.rrdroid.launcher >/dev/null 2>&1 && echo 1 || echo 0);"
         f"su -c '"
-        f"echo BAK=$([ -f {STB_WALLPAPER_BACKUP_FILE} ] && echo 1 || echo 0);"
+        f"echo ROOT=1; "
+        f"echo RR=$([ -d /data/data/id.rrdroid.launcher ] && echo 1 || echo 0); "
+        f"echo BAK=$([ -f {STB_WALLPAPER_BACKUP_FILE} ] && echo 1 || echo 0); "
         f"if [ -f {SYSTEM_WP_PATH} ]; then "
         f"  echo SIZE=$(wc -c < {SYSTEM_WP_PATH} 2>/dev/null | tr -d \" \"); "
         f"  echo SIG=$(ls -l {SYSTEM_WP_PATH} 2>/dev/null | tr -s \" \" | cut -d\" \" -f5,6,7); "
         f"  echo EXISTS=1; "
         f"else echo EXISTS=0; fi"
-        f"' 2>/dev/null || echo EXISTS=0"
+        f"' 2>/dev/null || echo ROOT=0"
     )
-    rc, out, err = _run([adb, "-s", serial, "shell", probe_sh], timeout=12.0)
+    rc, out, err = _run([adb, "-s", serial, "shell", probe_sh], timeout=14.0)
     if rc != 0:
-        info.error = err or "Gagal membaca status wallpaper dari STB."
-        return info
+        if "timeout" in (err or "").lower():
+            _run([adb, "disconnect", serial], timeout=3.0)
+            _run([adb, "connect", serial], timeout=5.0)
+            rc, out, err = _run([adb, "-s", serial, "shell", probe_sh], timeout=14.0)
+        if rc != 0:
+            info.error = err or "Gagal membaca status wallpaper dari STB."
+            return info
 
     kv: dict[str, str] = {}
     for ln in out.splitlines():
@@ -510,6 +527,8 @@ def get_current_wallpaper(serial: str) -> WallpaperInfo:
 
     info.is_rooted = kv.get("ROOT") == "1"
     info.has_backup = kv.get("BAK") == "1"
+    info.exists_on_stb = kv.get("EXISTS") == "1"
+    info.sig = kv.get("SIG", "")
     if kv.get("RR") == "1":
         info.launcher_note = "RRDroid Launcher • Wallpaper Sistem Android"
 
@@ -529,82 +548,126 @@ def get_current_wallpaper(serial: str) -> WallpaperInfo:
     except ValueError:
         info.size_bytes = 0
 
-    if kv.get("EXISTS") == "1":
+    if info.exists_on_stb:
         cache = _ensure_cache_dir()
-        sig = kv.get("SIG", str(info.size_bytes))
-        local_preview = cache / f"current_{_safe_key(serial + '|' + sig)}.img"
-        if local_preview.exists() and local_preview.stat().st_size > 256:
-            info.has_wallpaper = True
-            info.preview_path = str(local_preview)
-            info.size_bytes = local_preview.stat().st_size
-            pw, ph = _probe_local_image_dims(local_preview)
-            if pw > 0 and ph > 0:
-                info.width, info.height = pw, ph
-            return info
-
-        try:
-            cp_cmd = _su_cmd(f"cp {SYSTEM_WP_PATH} {tmp_remote} && chmod 644 {tmp_remote} && echo CP_OK")
-            rc_c, out_c, _ = _run([adb, "-s", serial, "shell", cp_cmd], timeout=10.0)
-            if rc_c == 0 and "CP_OK" in out_c:
-                rc_p, _, err_p = _run([adb, "-s", serial, "pull", tmp_remote, str(local_preview)], timeout=45.0)
-                if rc_p == 0 and local_preview.exists() and local_preview.stat().st_size > 256:
-                    info.has_wallpaper = True
-                    info.preview_path = str(local_preview)
-                    info.size_bytes = local_preview.stat().st_size
-                    pw, ph = _probe_local_image_dims(local_preview)
-                    if pw > 0 and ph > 0:
-                        info.width, info.height = pw, ph
-                else:
-                    info.error = err_p or "Gagal menarik preview wallpaper aktif (koneksi lambat)."
-        finally:
-            _run([adb, "-s", serial, "shell", f"su -c 'rm -f {tmp_remote}' 2>/dev/null || rm -f {tmp_remote}"], timeout=5.0)
+        sig = info.sig or str(info.size_bytes)
+        candidates = [
+            cache / f"current_{_safe_key(serial + '|' + sig)}.img",
+            cache / f"applied_{_safe_key(serial)}_{info.size_bytes}.img",
+        ]
+        for cand in candidates:
+            if cand.exists() and cand.stat().st_size > 256:
+                info.has_wallpaper = True
+                info.preview_path = str(cand)
+                info.size_bytes = cand.stat().st_size
+                pw, ph = _probe_local_image_dims(cand)
+                if pw > 0 and ph > 0:
+                    info.width, info.height = pw, ph
+                break
     elif not info.is_rooted:
         info.error = "Preview wallpaper aktif membutuhkan Root Magisk. Anda tetap bisa menerapkan wallpaper baru."
     return info
 
 
+def fetch_current_wallpaper_preview(serial: str, info: WallpaperInfo) -> WallpaperInfo:
+    """
+    Phase 2 (background, non-blocking):
+    Pulls the active STB wallpaper preview into local cache if not already cached.
+    Recovers ADB connection cleanly if a slow Tailscale link stalls.
+    """
+    if info.has_wallpaper and info.preview_path and Path(info.preview_path).exists():
+        return info
+    if not info.exists_on_stb:
+        return info
+    adb = get_adb_bin()
+    if not adb:
+        return info
+
+    cache = _ensure_cache_dir()
+    sig = info.sig or str(info.size_bytes)
+    local_preview = cache / f"current_{_safe_key(serial + '|' + sig)}.img"
+    tmp_remote = "/data/local/tmp/_rif_wp_preview"
+    # Scale timeout smoothly with file size (minimum 25s, up to 75s for multi-MB PNGs over Tailscale)
+    pull_timeout = min(75.0, max(25.0, (info.size_bytes / 32000.0) + 18.0))
+    try:
+        cp_cmd = _su_cmd(f"cp {SYSTEM_WP_PATH} {tmp_remote} && chmod 644 {tmp_remote} && echo CP_OK")
+        rc_c, out_c, _ = _run([adb, "-s", serial, "shell", cp_cmd], timeout=10.0)
+        if rc_c == 0 and "CP_OK" in out_c:
+            rc_p, _, err_p = _run([adb, "-s", serial, "pull", tmp_remote, str(local_preview)], timeout=pull_timeout)
+            if rc_p == 0 and local_preview.exists() and local_preview.stat().st_size > 256:
+                info.has_wallpaper = True
+                info.preview_path = str(local_preview)
+                info.size_bytes = local_preview.stat().st_size
+                pw, ph = _probe_local_image_dims(local_preview)
+                if pw > 0 and ph > 0:
+                    info.width, info.height = pw, ph
+                info.error = ""
+            else:
+                sz_mb = info.size_bytes / (1024 * 1024)
+                if "timeout" in (err_p or "").lower():
+                    # Re-stabilize ADB TCP transport if slow Tailscale stalled mid-pull
+                    _run([adb, "disconnect", serial], timeout=3.0)
+                    _run([adb, "connect", serial], timeout=5.0)
+                    info.error = (
+                        f"Koneksi ke STB sedang lambat untuk menarik preview ({sz_mb:.1f} MB). "
+                        "Daftar gambar internal & tombol Terapkan tetap langsung bisa dipakai!"
+                    )
+                else:
+                    info.error = err_p or "Gagal menarik preview wallpaper aktif."
+    finally:
+        _run([adb, "-s", serial, "shell", f"su -c 'rm -f {tmp_remote}' 2>/dev/null || rm -f {tmp_remote}"], timeout=5.0)
+    return info
+
+
+def get_current_wallpaper(serial: str) -> WallpaperInfo:
+    """Reads active wallpaper metadata and fetches preview in one call."""
+    info = get_wallpaper_metadata(serial)
+    return fetch_current_wallpaper_preview(serial, info)
+
+
 def list_stb_wallpapers(serial: str) -> list[StbWallpaperItem]:
-    """Lists image files available on the STB wallpaper/picture/download folders (fast, non-recursive, max 40)."""
+    """
+    Scans ALL user image files (.jpg, .jpeg, .png, .webp) across STB internal storage (`/sdcard/`),
+    up to depth 4 (excluding `Android/data`, `Android/obb`, and hidden folders).
+    Note: Trailing slash `/sdcard/` is essential so POSIX `find` traverses Android's `/sdcard` symlink!
+    """
     adb = get_adb_bin()
     if not adb:
         return []
 
     scan_sh = (
         f"mkdir -p {shlex.quote(STB_WALLPAPER_DIR)} 2>/dev/null || true; "
-        "CNT=0; "
-        f"for d in {shlex.quote(STB_WALLPAPER_DIR)} /sdcard/Wallpapers /sdcard/Wallpaper /sdcard/Pictures /sdcard/Download; do "
-        "  [ -d \"$d\" ] || continue; "
-        "  for f in \"$d\"/*; do "
-        "    [ -f \"$f\" ] || continue; "
-        "    case \"$f\" in "
-        "      *.jpg|*.JPG|*.jpeg|*.JPEG|*.png|*.PNG|*.webp|*.WEBP) "
-        "        sz=$(wc -c < \"$f\" 2>/dev/null | tr -d ' '); "
-        "        printf '%s|%s|%s\\n' \"$d\" \"$sz\" \"$f\"; "
-        "        CNT=$((CNT + 1)); "
-        "        [ \"$CNT\" -ge 40 ] && break 2 ;; "
-        "    esac; "
-        "  done; "
+        "find /sdcard/ -maxdepth 4 -type f "
+        "\\( -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.png' -o -iname '*.webp' \\) "
+        "! -path '*/Android/data/*' ! -path '*/Android/obb/*' ! -path '*/.*' 2>/dev/null "
+        "| head -n 80 | while IFS= read -r f; do "
+        "  [ -f \"$f\" ] || continue; "
+        "  sz=$(wc -c < \"$f\" 2>/dev/null | tr -d ' '); "
+        "  printf '%s|%s\\n' \"$sz\" \"$f\"; "
         "done"
     )
-    rc, out, _ = _run([adb, "-s", serial, "shell", scan_sh], timeout=8.0)
+    rc, out, _ = _run([adb, "-s", serial, "shell", scan_sh], timeout=12.0)
     if rc != 0:
         return []
 
     items: list[StbWallpaperItem] = []
     seen: set[str] = set()
     for ln in out.splitlines():
-        parts = ln.split("|", 2)
-        if len(parts) != 3:
+        if "|" not in ln:
             continue
-        folder_p, sz_s, full_p = parts[0].strip(), parts[1].strip(), parts[2].strip()
+        sz_s, full_p = ln.split("|", 1)
+        full_p = full_p.strip()
         if not full_p or full_p in seen:
             continue
         seen.add(full_p)
         try:
-            sz = int(sz_s)
+            sz = int(sz_s.strip())
         except ValueError:
             sz = 0
-        folder_lbl = Path(folder_p).name or "STB"
+        # Derive readable relative folder label
+        rel = full_p.removeprefix("/sdcard/").removeprefix("/storage/emulated/0/")
+        parent_rel = str(Path(rel).parent)
+        folder_lbl = "Internal (/sdcard)" if parent_rel in ("", ".") else parent_rel
         items.append(
             StbWallpaperItem(
                 name=Path(full_p).name,
@@ -614,6 +677,16 @@ def list_stb_wallpapers(serial: str) -> list[StbWallpaperItem]:
                 can_delete=full_p.startswith(STB_WALLPAPER_DIR + "/"),
             )
         )
+
+    # Sort nicely: RIF-Wallpapers first, then /sdcard root, then alphabetical
+    def _sort_key(it: StbWallpaperItem) -> tuple[int, str, str]:
+        if it.can_delete:
+            return (0, "", it.name.lower())
+        if it.folder == "Internal (/sdcard)":
+            return (1, "", it.name.lower())
+        return (2, it.folder.lower(), it.name.lower())
+
+    items.sort(key=_sort_key)
     return items
 
 
@@ -627,9 +700,15 @@ def pull_stb_wallpaper_preview(serial: str, remote_path: str) -> tuple[bool, str
     if ext not in (".jpg", ".jpeg", ".png", ".webp"):
         ext = ".jpg"
     local_out = cache / f"stb_{_safe_key(serial + remote_path)}{ext}"
-    rc, _, err = _run([adb, "-s", serial, "pull", remote_path, str(local_out)], timeout=20.0)
+    if local_out.exists() and local_out.stat().st_size > 128:
+        return True, str(local_out)
+    rc, _, err = _run([adb, "-s", serial, "pull", remote_path, str(local_out)], timeout=35.0)
     if rc == 0 and local_out.exists() and local_out.stat().st_size > 128:
         return True, str(local_out)
+    if "timeout" in (err or "").lower():
+        _run([adb, "disconnect", serial], timeout=3.0)
+        _run([adb, "connect", serial], timeout=5.0)
+        return False, "Koneksi ke STB lambat saat menarik preview. Anda tetap bisa langsung klik 'Terapkan' (instan <1 detik!)."
     return False, err or "Gagal mengunduh preview gambar dari STB."
 
 
@@ -740,11 +819,14 @@ def apply_wallpaper_from_local(
     remote_path = f"{STB_WALLPAPER_DIR}/{remote_name}"
 
     _run([adb, "-s", serial, "shell", f"mkdir -p {shlex.quote(STB_WALLPAPER_DIR)}"], timeout=6.0)
-    rc_p, _, err_p = _run([adb, "-s", serial, "push", str(prepared), remote_path], timeout=35.0)
+    rc_p, _, err_p = _run([adb, "-s", serial, "push", str(prepared), remote_path], timeout=45.0)
     if rc_p != 0:
         return False, f"Gagal mengunggah wallpaper ke STB: {err_p}"
 
-    return _apply_pushed_wallpaper_on_stb(serial, remote_path, target=target)
+    ok_a, msg_a = _apply_pushed_wallpaper_on_stb(serial, remote_path, target=target)
+    if ok_a:
+        _cache_local_for_serial(serial, prepared)
+    return ok_a, msg_a
 
 
 def apply_wallpaper_from_stb(
@@ -755,9 +837,29 @@ def apply_wallpaper_from_stb(
     fit_mode: str = "cover",
 ) -> tuple[bool, str]:
     """
-    Applies an existing image already stored on the STB cleanly:
-    pulls -> normalizes to safe 1920x1080 JPEG (prevents OOM on huge photos / WebP) -> pushes & applies.
+    Applies an existing image already stored on the STB internal storage (`/sdcard/...`):
+    - Fast direct on-STB apply (<1s, ZERO download/upload over Tailscale!) for valid JPEG/PNG <= 5 MB.
+    - Falls back to pull + PC normalization only for WebP or huge (>5 MB) files to protect STB RAM.
     """
+    adb = get_adb_bin()
+    if not adb:
+        return False, "ADB tidak ditemukan."
+
+    ext = Path(remote_path).suffix.lower()
+    q_rem = shlex.quote(remote_path)
+    # Check file size directly on STB (<0.3s)
+    rc_s, out_s, _ = _run([adb, "-s", serial, "shell", f"[ -f {q_rem} ] && wc -c < {q_rem} | tr -d ' '"], timeout=8.0)
+    sz = int(out_s.strip()) if (rc_s == 0 and out_s.strip().isdigit()) else 0
+
+    if ext in (".jpg", ".jpeg", ".png") and 1024 <= sz <= 5_500_000:
+        ok_d, msg_d = _apply_pushed_wallpaper_on_stb(serial, remote_path, target=target)
+        if ok_d:
+            # If we already pulled a preview for this STB image earlier, cache it as the active preview too!
+            cached = _ensure_cache_dir() / f"stb_{_safe_key(serial + remote_path)}{ext}"
+            if cached.exists():
+                _cache_local_for_serial(serial, cached)
+        return ok_d, msg_d
+
     ok_pull, local_or_err = pull_stb_wallpaper_preview(serial, remote_path)
     if not ok_pull:
         return False, local_or_err

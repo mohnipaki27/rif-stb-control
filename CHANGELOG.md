@@ -2,6 +2,15 @@
 
 Catatan perubahan setiap rilis **RIF STB Control** (*Developed by Ruang Rifai*).
 
+## [8.4.1] — Fix Pindai Gambar Internal Storage `/sdcard/`, Preview Wallpaper 2-Tahap Anti-Timeout, & Klik Perbesar QRIS
+- **Pindai Penuh Internal Storage STB (`/sdcard/` — `.jpg`, `.jpeg`, `.png`, `.webp`):**
+  - Memperbaiki pemindaian `list_stb_wallpapers()` agar menelusuri root internal storage `/sdcard/` beserta subfolder hingga kedalaman 4 (termasuk root `/sdcard/*.jpg`, `Pictures`, `DCIM`, `Download`, dll., melewati folder cache `Android/data`) + kotak pencarian instan.
+  - Menerapkan gambar yang sudah ada di internal storage STB kini dilakukan **langsung di STB dalam `< 1 detik`** tanpa download/upload ulang lewat jaringan Tailscale.
+- **Loading Wallpaper 2-Tahap Anti-Timeout & Auto-Cache:**
+  - Metadata wallpaper aktif & daftar seluruh gambar internal storage langsung tampil dalam `< 1 detik` tanpa terblokir unduhan file wallpaper 2+ MB; preview wallpaper ditarik di latar belakang dengan timeout adaptif, auto-recovery koneksi ADB bila koneksi lambat, serta cache instan untuk wallpaper yang baru diterapkan.
+- **Klik Gambar QRIS untuk Memperbesar (Linux & Windows):**
+  - Foto QRIS di pop-up *Dukungan Pengembangan (Traktir Kopi)* kini menampilkan keterangan **`Klik gambar untuk memperbesar • Scan QRIS`** dan dapat diklik untuk membuka tampilan perbesaran QRIS yang tajam agar mudah di-scan dari kamera HP.
+
 ## [8.4.0] — Menu Wallpaper STB (Android 7–14 Anti-Bootloop), Pop-up Dukungan QRIS ("Traktir Kopi"), & Rename "Akses Layar STB"
 - **Menu Baru: Wallpaper STB (di bawah `File, Jaringan & Sistem`, Linux GTK4 & Windows Qt6):**
   - **Preview Wallpaper Aktif TV:** Menampilkan live preview wallpaper sistem yang sedang dipakai di STB lengkap dengan info resolusi, ukuran, status launcher, tombol **Unduh Aktif**, serta **1-Klik Kembalikan Awal** (cadangan asli dibuat otomatis sebelum perubahan pertama).

@@ -152,7 +152,8 @@ from ..core.wallpaper import (
     apply_wallpaper_from_local,
     apply_wallpaper_from_stb,
     delete_stb_wallpaper,
-    get_current_wallpaper,
+    fetch_current_wallpaper_preview,
+    get_wallpaper_metadata,
     list_stb_wallpapers,
     pull_stb_wallpaper_preview,
     render_preset_wallpaper,
@@ -237,6 +238,7 @@ class UiBridge(QObject):
     update_install_done = Signal(bool, str, bool)
     net_disp_loaded = Signal(object, object, str)
     wp_loaded = Signal(object, object)
+    wp_active_preview_ready = Signal(object)
     wp_preview_ready = Signal(bool, str, object)
     billing_refresh = Signal()
     show_text = Signal(str, str)
@@ -434,32 +436,81 @@ class RifStbControlWindow(QMainWindow):
         left.addLayout(brow)
         cl.addLayout(left, 1)
 
-        # Right column: crisp white QRIS card
+        # Right column: crisp white clickable QRIS card (click to zoom!)
         right = QVBoxLayout()
         right.setSpacing(6)
         right.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
         qframe = QFrame()
         qframe.setObjectName("SupportQrisFrame")
+        qframe.setCursor(Qt.CursorShape.PointingHandCursor)
+        qframe.setToolTip("Klik gambar QRIS untuk memperbesar")
         qfl = QVBoxLayout(qframe)
         qfl.setContentsMargins(8, 8, 8, 8)
         qpic = QLabel()
         qpic.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        qpic.setCursor(Qt.CursorShape.PointingHandCursor)
         qpm = QPixmap(str(self._support_qris_path))
         if not qpm.isNull():
             qpic.setPixmap(qpm.scaled(205, 290, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
+        qpic.mousePressEvent = lambda _ev: self._open_qris_zoom_dialog(dlg)
+        qframe.mousePressEvent = lambda _ev: self._open_qris_zoom_dialog(dlg)
         qfl.addWidget(qpic)
         right.addWidget(qframe, 0, Qt.AlignmentFlag.AlignCenter)
 
-        cap = QLabel("Scan QRIS • E-Wallet & Mobile Banking")
+        cap = QLabel("Klik gambar untuk memperbesar • Scan QRIS")
         cap.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        cap.setStyleSheet("font-size: 11px; color: #94a3b8; font-weight: 600;")
+        cap.setStyleSheet("font-size: 11px; color: #93c5fd; font-weight: 600;")
         right.addWidget(cap)
         cl.addLayout(right)
 
         outer.addWidget(card)
         self._support_dlg = dlg
         dlg.open()
+
+    def _open_qris_zoom_dialog(self, parent_dlg: QDialog) -> None:
+        if not self._support_qris_path.exists():
+            return
+        zd = QDialog(parent_dlg)
+        zd.setObjectName("SupportDialog")
+        zd.setWindowTitle("QRIS Dukungan • Rifai Store")
+        zd.setModal(True)
+        # Fit comfortably even on 1366x768 screens
+        scr = self.screen()
+        avail_h = scr.availableGeometry().height() if scr is not None else 760
+        img_h = min(560, max(380, avail_h - 170))
+        img_w = int(img_h * 0.71)
+
+        lay = QVBoxLayout(zd)
+        lay.setContentsMargins(16, 14, 16, 14)
+        lay.setSpacing(10)
+
+        qframe = QFrame()
+        qframe.setObjectName("SupportQrisFrame")
+        qframe.setCursor(Qt.CursorShape.PointingHandCursor)
+        qframe.setToolTip("Klik untuk menutup perbesaran")
+        qfl = QVBoxLayout(qframe)
+        qfl.setContentsMargins(10, 10, 10, 10)
+        zpic = QLabel()
+        zpic.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        qpm = QPixmap(str(self._support_qris_path))
+        if not qpm.isNull():
+            zpic.setPixmap(qpm.scaled(img_w, img_h, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
+        zpic.mousePressEvent = lambda _ev: zd.close()
+        qframe.mousePressEvent = lambda _ev: zd.close()
+        qfl.addWidget(zpic)
+        lay.addWidget(qframe, 0, Qt.AlignmentFlag.AlignCenter)
+
+        hint = QLabel("Scan pakai GoPay, OVO, DANA, ShopeePay, SeaBank, BCA, BRI, Mandiri, dll.")
+        hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        hint.setWordWrap(True)
+        hint.setStyleSheet("font-size: 11.5px; color: #93c5fd; font-weight: 600;")
+        lay.addWidget(hint)
+
+        b_close = _make_btn("Tutup Perbesaran", "primary")
+        b_close.clicked.connect(zd.close)
+        lay.addWidget(b_close)
+        zd.exec()
 
     def _realtime_update_poll_tick(self) -> None:
         if self.cfg.check_updates_on_start and not self._updating_app and not self._checking_update:
@@ -501,6 +552,7 @@ class RifStbControlWindow(QMainWindow):
         b.update_install_done.connect(self._on_update_install_done)
         b.net_disp_loaded.connect(self._render_network_and_display_info)
         b.wp_loaded.connect(self._render_wallpaper_page)
+        b.wp_active_preview_ready.connect(self._render_wallpaper_preview_only)
         b.wp_preview_ready.connect(self._on_wp_preview_ready)
         b.billing_refresh.connect(self._render_billing_page)
         b.billing_refresh.connect(self._render_fleet_list)
@@ -4616,20 +4668,25 @@ class RifStbControlWindow(QMainWindow):
         pcl.addLayout(pgrid)
         root.addWidget(pcard)
 
-        # Section 3: Wallpapers stored on the STB
+        # Section 3: Wallpapers stored on the STB internal storage (/sdcard/)
         scard = QFrame()
         scard.setProperty("card", "surface")
         scl = QVBoxLayout(scard)
         scl.setContentsMargins(14, 12, 14, 12)
         scl.setSpacing(8)
         sh = QHBoxLayout()
-        sk = QLabel("DAFTAR WALLPAPER DI MEMORI STB (/sdcard/Pictures & Download)")
+        sk = QLabel("DAFTAR GAMBAR DI INTERNAL STORAGE STB (/sdcard/ — JPG, JPEG, PNG, WebP)")
         sk.setProperty("role", "kicker")
         self.wp_count_lbl = QLabel("0 file")
         self.wp_count_lbl.setProperty("role", "muted")
         sh.addWidget(sk, 1)
         sh.addWidget(self.wp_count_lbl)
         scl.addLayout(sh)
+
+        self.wp_search_edit = QLineEdit()
+        self.wp_search_edit.setPlaceholderText("Cari nama file gambar atau folder di internal storage STB...")
+        self.wp_search_edit.textChanged.connect(lambda _: self._render_wp_stb_list())
+        scl.addWidget(self.wp_search_edit)
 
         self.wp_list_lay = QVBoxLayout()
         self.wp_list_lay.setSpacing(6)
@@ -4653,18 +4710,45 @@ class RifStbControlWindow(QMainWindow):
         if not serial or self._wp_loading:
             return
         self._wp_loading = True
-        self.wp_loading.set_loading(True, "Memuat Wallpaper Aktif & Koleksi STB...", "Menarik preview wallpaper sistem & memindai gambar di memori STB")
+        self.wp_loading.set_loading(True, "Memindai Internal Storage & Info Wallpaper STB...", "Membaca daftar gambar JPG/PNG di /sdcard/ dan metadata wallpaper aktif")
 
         def worker() -> None:
             try:
-                info = get_current_wallpaper(serial)
+                # Phase 1 (<1s): fast metadata + full internal storage scan
+                info = get_wallpaper_metadata(serial)
                 items = list_stb_wallpapers(serial)
             except Exception as exc:
                 info = WallpaperInfo(error=str(exc))
                 items = []
             self.bridge.wp_loaded.emit(info, items)
 
+            # Phase 2 (background, non-blocking): pull active wallpaper preview only if not cached yet
+            if info.exists_on_stb and not info.has_wallpaper:
+                try:
+                    info2 = fetch_current_wallpaper_preview(serial, info)
+                except Exception as exc:
+                    info2 = info
+                    info2.error = str(exc)
+                self.bridge.wp_active_preview_ready.emit(info2)
+
         threading.Thread(target=worker, daemon=True).start()
+
+    def _render_wallpaper_preview_only(self, info: WallpaperInfo) -> None:
+        self._wp_info = info
+        self.wp_save_btn.setEnabled(bool(info.has_wallpaper and info.preview_path))
+        if info.has_wallpaper and info.preview_path and Path(info.preview_path).exists():
+            if not self._wp_selected_local and not self._wp_selected_preset and not self._wp_selected_remote:
+                self._set_wp_preview_image(info.preview_path)
+                self.wp_mode_pill.setText("Wallpaper Aktif TV")
+            sz_txt = f"{info.size_bytes / 1024:.0f} KB" if info.size_bytes < 1024 * 1024 else f"{info.size_bytes / (1024 * 1024):.2f} MB"
+            dim_txt = f"{info.width}×{info.height}" if (info.width and info.height) else "Resolusi otomatis"
+            bak_txt = "Backup Awal Siap" if info.has_backup else "Backup otomatis saat ganti pertama"
+            self.wp_meta_lbl.setText(f"{info.launcher_note}  •  {dim_txt}  •  {sz_txt}  •  {bak_txt}")
+        elif info.error:
+            sz_txt = f"{info.size_bytes / (1024 * 1024):.2f} MB" if info.size_bytes >= 1024 * 1024 else f"{info.size_bytes / 1024:.0f} KB"
+            dim_txt = f"{info.width}×{info.height}" if (info.width and info.height) else ""
+            prefix = f"{info.launcher_note} ({dim_txt}, {sz_txt}) — " if dim_txt else ""
+            self.wp_meta_lbl.setText(prefix + info.error)
 
     def _render_wallpaper_page(self, info: WallpaperInfo, items: list[StbWallpaperItem]) -> None:
         self._wp_loading = False
@@ -4675,29 +4759,42 @@ class RifStbControlWindow(QMainWindow):
         self.wp_restore_btn.setEnabled(bool(info.has_backup))
         self.wp_save_btn.setEnabled(bool(info.has_wallpaper and info.preview_path))
 
+        sz_txt = f"{info.size_bytes / 1024:.0f} KB" if info.size_bytes < 1024 * 1024 else f"{info.size_bytes / (1024 * 1024):.2f} MB"
+        dim_txt = f"{info.width}×{info.height}" if (info.width and info.height) else "Resolusi otomatis"
+        bak_txt = "Backup Awal Siap" if info.has_backup else "Backup otomatis saat ganti pertama"
+
         if info.has_wallpaper and info.preview_path and Path(info.preview_path).exists():
             if not self._wp_selected_local and not self._wp_selected_preset and not self._wp_selected_remote:
                 self._set_wp_preview_image(info.preview_path)
                 self.wp_mode_pill.setText("Wallpaper Aktif TV")
-            sz_txt = f"{info.size_bytes / 1024:.0f} KB" if info.size_bytes < 1024 * 1024 else f"{info.size_bytes / (1024 * 1024):.2f} MB"
-            dim_txt = f"{info.width}×{info.height}" if (info.width and info.height) else "Resolusi otomatis"
-            bak_txt = "Backup Awal Siap" if info.has_backup else "Backup otomatis saat ganti pertama"
             self.wp_meta_lbl.setText(f"{info.launcher_note}  •  {dim_txt}  •  {sz_txt}  •  {bak_txt}")
+        elif info.exists_on_stb:
+            self.wp_meta_lbl.setText(f"{info.launcher_note}  •  {dim_txt}  •  {sz_txt}  •  Mengunduh preview di latar belakang...")
         else:
             self.wp_meta_lbl.setText(info.error or "Preview wallpaper aktif belum tersedia (STB mungkin non-root).")
 
+        self._render_wp_stb_list()
+
+    def _render_wp_stb_list(self) -> None:
         _clear_layout(self.wp_list_lay)
-        self.wp_count_lbl.setText(f"{len(items)} file")
-        if not items:
+        q = self.wp_search_edit.text().strip().lower() if hasattr(self, "wp_search_edit") else ""
+        filtered = [
+            it for it in self._wp_items
+            if not q or q in it.name.lower() or q in it.folder.lower() or q in it.remote_path.lower()
+        ]
+        self.wp_count_lbl.setText(f"{len(filtered)} / {len(self._wp_items)} file" if q else f"{len(self._wp_items)} file")
+        if not filtered:
             emp = QLabel(
-                "Belum ada file gambar di /sdcard/Pictures atau /Download STB. Gunakan 'Upload Foto PC' atau pilih koleksi Studio HD di atas."
+                "Tidak ada gambar yang cocok dengan pencarian."
+                if q
+                else "Belum ada file gambar (.jpg/.jpeg/.png/.webp) di internal storage /sdcard/ STB. Gunakan 'Upload Foto PC' atau pilih koleksi Studio HD di atas."
             )
             emp.setProperty("role", "muted")
             emp.setWordWrap(True)
             self.wp_list_lay.addWidget(emp)
             return
 
-        for it in items:
+        for it in filtered:
             row = QFrame()
             row.setProperty("card", "row")
             rl = QHBoxLayout(row)
