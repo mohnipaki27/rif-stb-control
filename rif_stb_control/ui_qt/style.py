@@ -30,11 +30,41 @@ QScrollBar::handle:vertical:hover {
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
     height: 0px;
 }
+QScrollBar:horizontal {
+    background: transparent;
+    height: 7px;
+    margin: 2px 4px;
+}
+QScrollBar::handle:horizontal {
+    background: rgba(148, 163, 184, 0.25);
+    border-radius: 3px;
+    min-width: 28px;
+}
+QScrollBar::handle:horizontal:hover {
+    background: rgba(56, 189, 248, 0.45);
+}
+QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {
+    width: 0px;
+}
 
 /* Top Header Bar */
 QFrame#TopBar {
     background-color: #0c111b;
     border-bottom: 1px solid rgba(148, 163, 184, 0.14);
+}
+QPushButton[btn="sidebarToggle"] {
+    background-color: rgba(148, 163, 184, 0.10);
+    border: 1px solid rgba(148, 163, 184, 0.22);
+    border-radius: 8px;
+    color: #e2e8f0;
+    font-size: 14px;
+    font-weight: 700;
+    padding: 3px 9px;
+}
+QPushButton[btn="sidebarToggle"]:hover {
+    background-color: rgba(56, 189, 248, 0.18);
+    border-color: rgba(56, 189, 248, 0.45);
+    color: #ffffff;
 }
 QLabel#HeaderTitle {
     font-size: 14px;

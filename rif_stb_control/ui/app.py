@@ -163,8 +163,15 @@ SUPPORT_QRIS_PATH = ASSETS_DIR / "support-qris.jpeg"
 class RifStbControlWindow(Adw.ApplicationWindow):
     def __init__(self, app: Adw.Application) -> None:
         super().__init__(application=app, title=__app_name__)
-        self.set_default_size(1220, 790)
-        self.set_size_request(760, 560)
+        self.set_default_size(1180, 750)
+        self.set_size_request(620, 500)
+        self._resp_tier: str = ""
+        self._resp_timer_id: Optional[int] = None
+        self._sidebar_user_override: Optional[bool] = None
+        self._fleet_row_splits: list[Gtk.Box] = []
+        self._billing_row_splits: list[Gtk.Box] = []
+        self._apps_row_splits: list[Gtk.Box] = []
+        self._wp_preview_dims: tuple[int, int] = (384, 216)
 
         self.cfg = AppConfig.load()
         self.fleet = FleetStore.load()
@@ -491,8 +498,15 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         toolbar_view = Adw.ToolbarView()
 
         header = Adw.HeaderBar()
+        self.sidebar_toggle_btn = Gtk.Button(icon_name="sidebar-show-symbolic")
+        self.sidebar_toggle_btn.add_css_class("sidebar-toggle-btn")
+        self.sidebar_toggle_btn.set_tooltip_text("Tampilkan / Sembunyikan Menu Sidebar (hemat ruang di layar kecil)")
+        self.sidebar_toggle_btn.connect("clicked", self._on_toggle_sidebar)
+        header.pack_start(self.sidebar_toggle_btn)
+
         self.header_title_lbl = Gtk.Label(label=__app_name__)
         self.header_title_lbl.add_css_class("heading")
+        self.header_title_lbl.set_ellipsize(Pango.EllipsizeMode.END)
         header.set_title_widget(self.header_title_lbl)
 
         right_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
@@ -505,7 +519,7 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         self.header_update_btn.set_visible(False)
         ub_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         ub_row.append(Gtk.Image.new_from_icon_name("software-update-available-symbolic"))
-        self.header_update_lbl = Gtk.Label(label="Versi Baru Tersedia")
+        self.header_update_lbl = Gtk.Label(label="Versi Baru")
         ub_row.append(self.header_update_lbl)
         self.header_update_btn.set_child(ub_row)
         self.header_update_btn.set_tooltip_text("Klik untuk melihat catatan rilis dan pasang pembaruan otomatis")
@@ -524,8 +538,7 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         header.pack_end(right_box)
         toolbar_view.add_top_bar(header)
 
-        body = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
-        body.append(self._build_sidebar())
+        self._sidebar_widget = self._build_sidebar()
 
         content_col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         content_col.set_hexpand(True)
@@ -534,6 +547,8 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         self.page_stack = Gtk.Stack()
         self.page_stack.set_hexpand(True)
         self.page_stack.set_vexpand(True)
+        self.page_stack.set_hhomogeneous(False)
+        self.page_stack.set_vhomogeneous(False)
         self.page_stack.set_transition_type(Gtk.StackTransitionType.SLIDE_UP_DOWN)
         self.page_stack.set_transition_duration(210)
 
@@ -551,8 +566,30 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         self.page_stack.add_named(self._build_settings_page(), "settings")
 
         content_col.append(self.page_stack)
-        body.append(content_col)
-        toolbar_view.set_content(body)
+
+        # Collapsible Responsive Sidebar via Adw.OverlaySplitView (with Gtk.Revealer fallback on older Adw)
+        self._split_view = None
+        self._sidebar_revealer = None
+        if hasattr(Adw, "OverlaySplitView"):
+            split = Adw.OverlaySplitView()
+            split.set_sidebar(self._sidebar_widget)
+            split.set_content(content_col)
+            split.set_min_sidebar_width(220)
+            split.set_max_sidebar_width(254)
+            split.set_pin_sidebar(True)
+            split.set_show_sidebar(True)
+            self._split_view = split
+            toolbar_view.set_content(split)
+        else:
+            body = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
+            rev = Gtk.Revealer()
+            rev.set_transition_type(Gtk.RevealerTransitionType.SLIDE_RIGHT)
+            rev.set_reveal_child(True)
+            rev.set_child(self._sidebar_widget)
+            self._sidebar_revealer = rev
+            body.append(rev)
+            body.append(content_col)
+            toolbar_view.set_content(body)
 
         self.root_overlay = Gtk.Overlay()
         self.root_overlay.set_child(toolbar_view)
@@ -561,6 +598,222 @@ class RifStbControlWindow(Adw.ApplicationWindow):
 
         self.toast_overlay.set_child(self.root_overlay)
         self.set_content(self.toast_overlay)
+
+        # Listen to all window width/maximize changes (Wayland & X11)
+        self.connect("notify::default-width", lambda *_: self._schedule_responsive_layout())
+        self.connect("notify::maximized", lambda *_: self._schedule_responsive_layout())
+        self.connect("realize", self._on_window_realized)
+        GLib.idle_add(self._apply_responsive_layout)
+
+    def _on_window_realized(self, *_args) -> None:
+        surf = self.get_surface()
+        if surf is not None:
+            try:
+                surf.connect("notify::width", lambda *_: self._schedule_responsive_layout())
+            except Exception:
+                pass
+        self._schedule_responsive_layout()
+
+    def _on_toggle_sidebar(self, *_args) -> None:
+        if self._split_view is not None:
+            want = not self._split_view.get_show_sidebar()
+            self._sidebar_user_override = want
+            self._split_view.set_show_sidebar(want)
+        elif self._sidebar_revealer is not None:
+            want = not self._sidebar_revealer.get_reveal_child()
+            self._sidebar_user_override = want
+            self._sidebar_revealer.set_reveal_child(want)
+        self._resp_tier = ""
+        self._schedule_responsive_layout()
+
+    def _schedule_responsive_layout(self) -> None:
+        if self._resp_timer_id is not None:
+            try:
+                GLib.source_remove(self._resp_timer_id)
+            except Exception:
+                pass
+        self._resp_timer_id = GLib.timeout_add(40, self._on_resp_timer)
+
+    def _on_resp_timer(self) -> bool:
+        self._resp_timer_id = None
+        self._apply_responsive_layout()
+        return False
+
+    def _content_width(self) -> int:
+        pw = self.page_stack.get_width() if hasattr(self, "page_stack") else 0
+        if pw > 120:
+            return pw
+        w = self.get_width() or self.get_default_size()[0] or 1180
+        sb_vis = False
+        if self._split_view is not None:
+            sb_vis = self._split_view.get_show_sidebar() and not self._split_view.get_collapsed()
+        elif self._sidebar_revealer is not None:
+            sb_vis = self._sidebar_revealer.get_reveal_child()
+        return max(420, w - (242 if sb_vis else 0))
+
+    def _make_wrap_box(self, h_spacing: int = 6, v_spacing: int = 6) -> Gtk.Widget:
+        """Cross-version wrapping container: Adw.WrapBox on Libadwaita >=1.7, Gtk.FlowBox fallback."""
+        if hasattr(Adw, "WrapBox"):
+            wb = Adw.WrapBox(child_spacing=h_spacing, line_spacing=v_spacing)
+            wb.set_hexpand(True)
+            return wb
+        fb = Gtk.FlowBox()
+        fb.add_css_class("wrap-flow")
+        fb.set_selection_mode(Gtk.SelectionMode.NONE)
+        fb.set_homogeneous(False)
+        fb.set_column_spacing(h_spacing)
+        fb.set_row_spacing(v_spacing)
+        fb.set_min_children_per_line(1)
+        fb.set_max_children_per_line(20)
+        fb.set_halign(Gtk.Align.FILL)
+        fb.set_hexpand(True)
+        return fb
+
+    def _apply_responsive_layout(self) -> bool:
+        win_w = self.get_width() or self.get_default_size()[0] or 1180
+        if win_w < 300:
+            win_w = 1180
+
+        # Auto-collapse sidebar into overlay drawer on narrow / half-tiled windows (<960px)
+        narrow_shell = win_w < 960
+        if self._split_view is not None:
+            if self._split_view.get_collapsed() != narrow_shell:
+                self._split_view.set_collapsed(narrow_shell)
+                if self._sidebar_user_override is None:
+                    self._split_view.set_show_sidebar(not narrow_shell)
+        elif self._sidebar_revealer is not None:
+            want = (not narrow_shell) if self._sidebar_user_override is None else self._sidebar_user_override
+            if self._sidebar_revealer.get_reveal_child() != want:
+                self._sidebar_revealer.set_reveal_child(want)
+
+        sb_pinned = (
+            (self._split_view.get_show_sidebar() and not self._split_view.get_collapsed())
+            if self._split_view is not None
+            else (self._sidebar_revealer.get_reveal_child() if self._sidebar_revealer is not None else True)
+        )
+        cw = max(420, win_w - (242 if sb_pinned else 0))
+
+        hero_vert = cw < 860
+        dash_mid_vert = cw < 840
+        gauge_sz = 128 if cw >= 1040 else (106 if cw >= 840 else 96)
+        fleet_tb_vert = cw < 760
+        fleet_row_vert = cw < 820
+        bill_row_vert = cw < 900
+        apps_hdr_vert = cw < 780
+        apps_tb_vert = cw < 760
+        apps_row_vert = cw < 1040
+        apk_hdr_vert = cw < 740
+        remote_vert = cw < 820
+        lock_top_vert = cw < 860
+        lock_cols_vert = cw < 840
+        files_path_vert = cw < 680
+        files_net_vert = cw < 920
+        wp_top_vert = cw < 860
+        wp_studio_vert = cw < 860
+        wp_prev_dims = (384, 216) if cw >= 680 else (288, 162)
+        upd_top_vert = cw < 820
+        upd_meta_vert = cw < 700
+        compact_pad = cw < 920
+
+        tier = (
+            f"{int(hero_vert)}|{int(dash_mid_vert)}|{gauge_sz}|{int(fleet_tb_vert)}|"
+            f"{int(fleet_row_vert)}|{int(bill_row_vert)}|{int(apps_hdr_vert)}|{int(apps_tb_vert)}|"
+            f"{int(apps_row_vert)}|{int(apk_hdr_vert)}|{int(remote_vert)}|{int(lock_top_vert)}|"
+            f"{int(lock_cols_vert)}|{int(files_path_vert)}|{int(files_net_vert)}|{int(wp_top_vert)}|"
+            f"{int(wp_studio_vert)}|{wp_prev_dims[0]}|{int(upd_top_vert)}|{int(upd_meta_vert)}|{int(compact_pad)}"
+        )
+        if tier == self._resp_tier:
+            return False
+        self._resp_tier = tier
+
+        H, V = Gtk.Orientation.HORIZONTAL, Gtk.Orientation.VERTICAL
+
+        # 1. Dashboard
+        if hasattr(self, "_dash_root_box"):
+            m = 12 if compact_pad else 20
+            self._dash_root_box.set_margin_start(m)
+            self._dash_root_box.set_margin_end(m)
+        if hasattr(self, "_dash_hero_strip"):
+            self._dash_hero_strip.set_orientation(V if hero_vert else H)
+        if hasattr(self, "_dash_offline_banner"):
+            self._dash_offline_banner.set_orientation(V if cw < 680 else H)
+        if hasattr(self, "_dash_mid_row"):
+            self._dash_mid_row.set_orientation(V if dash_mid_vert else H)
+        for g_attr in ("gauge_temp", "gauge_ram", "gauge_disk"):
+            g = getattr(self, g_attr, None)
+            if g is not None:
+                g.set_gauge_size(gauge_sz)
+
+        # 2. Fleet
+        if hasattr(self, "_fleet_tb_box"):
+            self._fleet_tb_box.set_orientation(V if fleet_tb_vert else H)
+        self._sync_gtk_row_splits(self._fleet_row_splits, fleet_row_vert)
+
+        # 3. Billing
+        self._sync_gtk_row_splits(self._billing_row_splits, bill_row_vert)
+
+        # 4. Apps
+        if hasattr(self, "_apps_hdr_box"):
+            self._apps_hdr_box.set_orientation(V if apps_hdr_vert else H)
+        if hasattr(self, "_apps_tb_box"):
+            self._apps_tb_box.set_orientation(V if apps_tb_vert else H)
+        self._sync_gtk_row_splits(self._apps_row_splits, apps_row_vert)
+
+        # 5. APK
+        if hasattr(self, "_apk_hdr_card"):
+            self._apk_hdr_card.set_orientation(V if apk_hdr_vert else H)
+
+        # 6. Remote
+        if hasattr(self, "_remote_outer_box") and hasattr(self, "_remote_left_card"):
+            self._remote_outer_box.set_orientation(V if remote_vert else H)
+            self._remote_left_card.set_size_request(-1 if remote_vert else 320, -1)
+
+        # 7. Lock & Schedule
+        if hasattr(self, "_lock_top_row"):
+            self._lock_top_row.set_orientation(V if lock_top_vert else H)
+        if hasattr(self, "_lock_reason_row"):
+            self._lock_reason_row.set_orientation(V if cw < 780 else H)
+        if hasattr(self, "_lock_img_row"):
+            self._lock_img_row.set_orientation(V if cw < 760 else H)
+        if hasattr(self, "_lock_cols_box"):
+            self._lock_cols_box.set_orientation(V if lock_cols_vert else H)
+            self._lock_cols_box.set_homogeneous(not lock_cols_vert)
+
+        # 8. Files, Network & System
+        if hasattr(self, "_files_path_row"):
+            self._files_path_row.set_orientation(V if files_path_vert else H)
+        if hasattr(self, "_files_net_cols"):
+            self._files_net_cols.set_orientation(V if files_net_vert else H)
+            self._files_net_cols.set_homogeneous(not files_net_vert)
+
+        # 9. Wallpaper
+        if hasattr(self, "_wp_top_box"):
+            self._wp_top_box.set_orientation(V if wp_top_vert else H)
+        if hasattr(self, "_wp_studio_row"):
+            self._wp_studio_row.set_orientation(V if wp_studio_vert else H)
+        if hasattr(self, "_wp_ov_box") and wp_prev_dims != self._wp_preview_dims:
+            self._wp_preview_dims = wp_prev_dims
+            pw, ph = wp_prev_dims
+            self._wp_ov_box.set_size_request(pw, ph)
+            self.wp_preview_pic.set_size_request(pw, ph)
+
+        # 10. Updates
+        if hasattr(self, "_upd_hero_top"):
+            self._upd_hero_top.set_orientation(V if upd_top_vert else H)
+        if hasattr(self, "_upd_meta_row"):
+            self._upd_meta_row.set_orientation(V if upd_meta_vert else H)
+            self._upd_meta_row.set_homogeneous(not upd_meta_vert)
+
+        return False
+
+    def _sync_gtk_row_splits(self, splits: list[Gtk.Box], vertical: bool) -> None:
+        orient = Gtk.Orientation.VERTICAL if vertical else Gtk.Orientation.HORIZONTAL
+        alive: list[Gtk.Box] = []
+        for box in splits:
+            if box.get_parent() is not None:
+                box.set_orientation(orient)
+                alive.append(box)
+        splits[:] = alive
 
     def _build_scrcpy_launch_overlay(self) -> Gtk.Widget:
         backdrop = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
@@ -633,7 +886,7 @@ class RifStbControlWindow(Adw.ApplicationWindow):
     def _build_sidebar(self) -> Gtk.Widget:
         rail = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
         rail.add_css_class("sidebar-rail")
-        rail.set_size_request(256, -1)
+        rail.set_size_request(238, -1)
 
         # Brand Header
         brand = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
@@ -1169,7 +1422,7 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         hdr_top.append(ht)
         hdr.append(hdr_top)
 
-        hdr_acts = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        hdr_acts = self._make_wrap_box(8, 6)
         b_ts = self._make_btn("Import Tailscale", "network-vpn-symbolic", emerald=True)
         b_ts.connect("clicked", self._on_import_tailscale)
         b_lan = self._make_btn("Scan LAN / Wi-Fi", "network-wireless-symbolic")
@@ -1184,41 +1437,44 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         hdr.append(hdr_acts)
         root.append(hdr)
 
-        # Toolbar: Search + Group Filter + Backup/Restore
-        tb = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        # Toolbar: Search + Group Filter + Backup/Restore (wraps cleanly at any width!)
+        tb = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         tb.add_css_class("surface-card-tight")
+        self._fleet_tb_box = tb
 
         self.fleet_search_entry = Gtk.SearchEntry()
         self.fleet_search_entry.set_placeholder_text("Cari nama klien, IP, grup, atau model STB...")
         self.fleet_search_entry.set_hexpand(True)
-        self.fleet_search_entry.connect("search-changed", lambda *_: self._render_fleet_list())
         tb.append(self.fleet_search_entry)
+        self.fleet_search_entry.connect("search-changed", lambda *_: self._render_fleet_list())
 
+        tb_r = self._make_wrap_box(6, 6)
         self.fleet_group_dropdown = Gtk.DropDown.new_from_strings(["Semua Grup"])
         self.fleet_group_dropdown.connect("notify::selected", self._on_fleet_group_changed)
-        tb.append(self.fleet_group_dropdown)
+        tb_r.append(self.fleet_group_dropdown)
 
         b_exp = self._make_btn("Export JSON", "document-save-symbolic")
         b_exp.set_tooltip_text("Backup seluruh daftar STB ke file JSON (aman untuk pindah / install ulang PC)")
         b_exp.connect("clicked", self._on_export_fleet)
-        tb.append(b_exp)
+        tb_r.append(b_exp)
 
         b_imp = self._make_btn("Import JSON", "document-open-symbolic")
         b_imp.set_tooltip_text("Restore daftar STB dari file backup JSON")
         b_imp.connect("clicked", self._on_import_fleet_json)
-        tb.append(b_imp)
+        tb_r.append(b_imp)
+        tb.append(tb_r)
         root.append(tb)
 
-        # Batch Action Bar (appears when 1+ STB is checked)
-        self.batch_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        # Batch Action Bar (wraps cleanly so 7 batch buttons never overflow narrow screens!)
+        self.batch_bar = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         self.batch_bar.add_css_class("batch-bar")
         self.batch_bar.set_visible(False)
 
         self.batch_sel_lbl = Gtk.Label(label="0 STB dipilih", xalign=0)
         self.batch_sel_lbl.add_css_class("card-title")
-        self.batch_sel_lbl.set_hexpand(True)
         self.batch_bar.append(self.batch_sel_lbl)
 
+        bb_wrap = self._make_wrap_box(6, 6)
         for lbl, ico, cb, style in [
             ("Batch APK (Multi)", "package-x-generic-symbolic", self._on_batch_apk, "emerald"),
             ("Batch Pesan TV", "mail-send-symbolic", self._on_batch_tv_banner, "primary"),
@@ -1235,12 +1491,13 @@ class RifStbControlWindow(Adw.ApplicationWindow):
                 danger=(style == "danger"),
             )
             b.connect("clicked", cb)
-            self.batch_bar.append(b)
+            bb_wrap.append(b)
 
         b_clr_sel = Gtk.Button(label="Batal Pilih")
         b_clr_sel.add_css_class("flat")
         b_clr_sel.connect("clicked", self._clear_fleet_selection)
-        self.batch_bar.append(b_clr_sel)
+        bb_wrap.append(b_clr_sel)
+        self.batch_bar.append(bb_wrap)
         root.append(self.batch_bar)
 
         # Device List Container
@@ -1248,17 +1505,15 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         list_card.add_css_class("surface-card")
         list_card.set_vexpand(True)
 
-        # Select-all top strip
-        sel_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        # Select-all top strip (wraps smoothly on small screens)
+        sel_row = self._make_wrap_box(8, 4)
         sel_row.set_margin_bottom(8)
-        self.fleet_select_all_chk = Gtk.CheckButton(label="Pilih semua STB yang tampil untuk Aksi Massal")
+        self.fleet_select_all_chk = Gtk.CheckButton(label="Pilih semua STB untuk Aksi Massal")
         self.fleet_select_all_chk.connect("toggled", self._on_fleet_select_all_toggled)
         sel_row.append(self.fleet_select_all_chk)
 
         self.fleet_count_badge = Gtk.Label(label="0 STB")
         self.fleet_count_badge.add_css_class("badge-neutral")
-        self.fleet_count_badge.set_hexpand(True)
-        self.fleet_count_badge.set_halign(Gtk.Align.END)
         sel_row.append(self.fleet_count_badge)
         list_card.append(sel_row)
 
@@ -1354,25 +1609,34 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         online_cnt = sum(1 for d in self.fleet.devices if self._fleet_statuses.get(d.id, StbStatus()).connected)
         self.fleet_count_badge.set_label(f"{len(devs)} STB • {online_cnt} Online")
 
+        self._fleet_row_splits = []
+        fleet_vert = self._content_width() < 820
         for dev in devs:
             st = self._fleet_statuses.get(dev.id)
-            row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+            row = Gtk.Box(
+                orientation=Gtk.Orientation.VERTICAL if fleet_vert else Gtk.Orientation.HORIZONTAL,
+                spacing=10,
+            )
             row.add_css_class("list-row-pad")
             if dev.id == active_id:
                 row.add_css_class("fleet-row-active")
+            self._fleet_row_splits.append(row)
+
+            info_top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+            info_top.set_hexpand(True)
 
             chk = Gtk.CheckButton()
             chk.set_active(dev.id in self._fleet_selected_ids)
             chk.connect("toggled", self._on_fleet_row_checked, dev.id)
-            row.append(chk)
+            info_top.append(chk)
 
             ico_cls = "ico-emerald" if (st and st.connected) else ("ico-coral" if st else "ico-sky")
-            row.append(self._make_icon_badge("tv-symbolic", ico_cls))
+            info_top.append(self._make_icon_badge("tv-symbolic", ico_cls))
 
             info = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
             info.set_hexpand(True)
 
-            line1 = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            line1 = self._make_wrap_box(6, 4)
             nl = Gtk.Label(label=dev.name, xalign=0)
             nl.add_css_class("card-title")
             line1.append(nl)
@@ -1416,11 +1680,13 @@ class RifStbControlWindow(Adw.ApplicationWindow):
             line2.add_css_class("card-muted")
             line2.set_ellipsize(3)
             info.append(line2)
-            row.append(info)
+            info_top.append(info)
+            row.append(info_top)
 
             # Row actions
-            acts = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            acts = self._make_wrap_box(6, 5)
             acts.set_valign(Gtk.Align.CENTER)
+            acts.set_hexpand(False)
 
             b_ctrl = self._make_btn(
                 "Kontrol" if dev.id != active_id else "Aktif",
@@ -1896,7 +2162,7 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         hdr_top.append(ht)
         hdr.append(hdr_top)
 
-        hdr_acts = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        hdr_acts = self._make_wrap_box(8, 6)
         b_lock_due = self._make_btn("Kunci Semua Telat (Banner TV)", "changes-prevent-symbolic", danger=True)
         b_lock_due.connect("clicked", self._on_billing_lock_all_overdue)
         b_rem_soon = self._make_btn("Kirim Pengingat H-3 ke TV", "mail-send-symbolic", primary=True)
@@ -1908,15 +2174,21 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         hdr.append(hdr_acts)
         root.append(hdr)
 
-        # 4 KPI Cards Row
-        kpi_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        # 4 KPI Cards Row (FlowBox auto-reflows 4x1 on desktop -> 2x2 on laptop!)
+        kpi_row = Gtk.FlowBox()
+        kpi_row.add_css_class("wrap-flow")
+        kpi_row.set_selection_mode(Gtk.SelectionMode.NONE)
         kpi_row.set_homogeneous(True)
+        kpi_row.set_column_spacing(10)
+        kpi_row.set_row_spacing(10)
+        kpi_row.set_min_children_per_line(2)
+        kpi_row.set_max_children_per_line(4)
 
         def _make_kpi(cls: str, kicker: str) -> tuple[Gtk.Label, Gtk.Label]:
             card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
             card.add_css_class("kpi-card")
             card.add_css_class(cls)
-            k = Gtk.Label(label=kicker, xalign=0)
+            k = Gtk.Label(label=kicker, xalign=0, wrap=True)
             k.add_css_class("card-kicker")
             num = Gtk.Label(label="0", xalign=0)
             num.add_css_class("kpi-num")
@@ -1935,11 +2207,10 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         self.kpi_locked_num, self.kpi_locked_sub = _make_kpi("kpi-sky", "DIKUNCI BANNER / SLEEP")
         root.append(kpi_row)
 
-        # Filter + Search Bar
-        fbar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        # Filter + Search Bar (wrapping pills + full-width search so it never clips!)
+        fbar = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         fbar.add_css_class("surface-card-tight")
-        seg = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
-        seg.add_css_class("seg-bar")
+        seg = self._make_wrap_box(4, 4)
         for key, lbl in [
             ("all", "Semua Sewa"),
             ("overdue", "Telat Bayar"),
@@ -2062,21 +2333,29 @@ class RifStbControlWindow(Adw.ApplicationWindow):
             rows_data.append((prio.get(ev.status, 9), ev.days_remaining if ev.days_remaining is not None else 9999, dev, ev))
         rows_data.sort(key=lambda x: (x[0], x[1], x[2].name.lower()))
 
+        self._billing_row_splits = []
+        bill_vert = self._content_width() < 900
         for _, _, dev, ev in rows_data:
-            row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+            row = Gtk.Box(
+                orientation=Gtk.Orientation.VERTICAL if bill_vert else Gtk.Orientation.HORIZONTAL,
+                spacing=10,
+            )
             row.add_css_class("list-row-pad")
+            self._billing_row_splits.append(row)
+
+            info_top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+            info_top.set_hexpand(True)
 
             tone = "ico-coral" if ev.is_overdue else ("ico-amber" if ev.is_due_soon else ("ico-emerald" if ev.status == "active" else "ico-sky"))
             ico_n = "changes-prevent-symbolic" if dev.is_locked else ("dialog-warning-symbolic" if ev.is_overdue else "x-office-calendar-symbolic")
-            row.append(self._make_icon_badge(ico_n, tone))
+            info_top.append(self._make_icon_badge(ico_n, tone))
 
             col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
             col.set_hexpand(True)
 
-            top_l = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            top_l = self._make_wrap_box(6, 4)
             nm = Gtk.Label(label=dev.name, xalign=0)
             nm.add_css_class("card-title")
-            nm.set_ellipsize(3)
             top_l.append(nm)
 
             grp = Gtk.Label(label=dev.group or "Umum")
@@ -2108,10 +2387,12 @@ class RifStbControlWindow(Adw.ApplicationWindow):
             sub.add_css_class("card-muted")
             sub.set_ellipsize(3)
             col.append(sub)
-            row.append(col)
+            info_top.append(col)
+            row.append(info_top)
 
-            acts = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            acts = self._make_wrap_box(6, 5)
             acts.set_valign(Gtk.Align.CENTER)
+            acts.set_hexpand(False)
 
             b_paid = self._make_btn(
                 f"Lunas (+{dev.rental_cycle_days or 30}h)",
@@ -2463,7 +2744,7 @@ class RifStbControlWindow(Adw.ApplicationWindow):
     # ------------------------------------------------------------------
     def _build_provision_page(self) -> Gtk.Widget:
         scrolled = Gtk.ScrolledWindow()
-        scrolled.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scrolled.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
 
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
         root.set_margin_top(18)
@@ -2594,7 +2875,7 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         s2_top.append(s2_k)
         step2.append(s2_top)
 
-        mode_sw = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        mode_sw = self._make_wrap_box(8, 6)
         self.prov_mode_browser_btn = Gtk.Button(label="Mode Pemula — Login Browser 1-Klik (0 Auth Key)")
         self.prov_mode_browser_btn.add_css_class("mode-pill")
         self.prov_mode_browser_btn.add_css_class("mode-pill-active")
@@ -2646,7 +2927,7 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         self.prov_authkey_wrap.add_css_class("sub-panel")
         self.prov_authkey_wrap.set_visible(False)
 
-        ak_tools = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        ak_tools = self._make_wrap_box(6, 6)
         b_acl = self._make_btn("1. Buka Web JSON Editor", "web-browser-symbolic")
         b_acl.connect("clicked", lambda *_: self._open_web_url("https://login.tailscale.com/admin/acls/file"))
         b_copy_tag = self._make_btn("2. Salin JSON tag:stb", "edit-copy-symbolic", primary=True)
@@ -3015,13 +3296,14 @@ class RifStbControlWindow(Adw.ApplicationWindow):
     # ------------------------------------------------------------------
     def _build_dashboard_page(self) -> Gtk.Widget:
         scrolled = Gtk.ScrolledWindow()
-        scrolled.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scrolled.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
 
-        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
-        root.set_margin_top(18)
-        root.set_margin_bottom(24)
-        root.set_margin_start(22)
-        root.set_margin_end(22)
+        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        root.set_margin_top(14)
+        root.set_margin_bottom(20)
+        root.set_margin_start(18)
+        root.set_margin_end(18)
+        self._dash_root_box = root
 
         # Row 1: Animated Hero Banner
         self.hero_shell = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
@@ -3033,20 +3315,24 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         self.hero_wave = HeroWaveCanvas()
         hero_overlay.set_child(self.hero_wave)
 
-        top_strip = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=18)
+        top_strip = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=14)
         top_strip.add_css_class("hero-content")
+        self._dash_hero_strip = top_strip
+
+        hero_left_grp = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=14)
+        hero_left_grp.set_hexpand(True)
 
         if ICON_PNG.exists():
             hero_ico = Gtk.Image.new_from_file(str(ICON_PNG))
-            hero_ico.set_pixel_size(58)
-            hero_ico.set_valign(Gtk.Align.CENTER)
-            top_strip.append(hero_ico)
+            hero_ico.set_pixel_size(52)
+            hero_ico.set_valign(Gtk.Align.START)
+            hero_left_grp.append(hero_ico)
 
         left_info = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         left_info.set_hexpand(True)
         left_info.set_valign(Gtk.Align.CENTER)
 
-        title_line = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        title_line = self._make_wrap_box(8, 4)
         self.hero_title = Gtk.Label(label=__app_name__, xalign=0)
         self.hero_title.add_css_class("page-title")
         title_line.append(self.hero_title)
@@ -3064,12 +3350,12 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         title_line.append(self.status_badge)
         left_info.append(title_line)
 
-        self.hero_subtitle = Gtk.Label(label="Pilih perangkat STB dari Daftar STB untuk mulai mengontrol.", xalign=0)
+        self.hero_subtitle = Gtk.Label(label="Pilih perangkat STB dari Daftar STB untuk mulai mengontrol.", xalign=0, wrap=True)
         self.hero_subtitle.add_css_class("page-subtitle")
         left_info.append(self.hero_subtitle)
 
-        chips = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        chips.set_margin_top(6)
+        chips = self._make_wrap_box(6, 5)
+        chips.set_margin_top(4)
         self.chip_ip = Gtk.Label(label="IP: —")
         self.chip_ip.add_css_class("mono-chip")
         self.chip_route = Gtk.Label(label="Jalur: —")
@@ -3081,9 +3367,10 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         for c in (self.chip_ip, self.chip_route, self.chip_ping, self.chip_uptime):
             chips.append(c)
         left_info.append(chips)
-        top_strip.append(left_info)
+        hero_left_grp.append(left_info)
+        top_strip.append(hero_left_grp)
 
-        hero_actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        hero_actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         hero_actions.set_valign(Gtk.Align.CENTER)
 
         self.scrcpy_btn = Gtk.Button()
@@ -3121,7 +3408,10 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         self.offline_banner = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
         self.offline_banner.add_css_class("offline-banner")
         self.offline_banner.set_visible(False)
-        self.offline_banner.append(self._make_icon_badge("dialog-warning-symbolic", "ico-coral"))
+        self._dash_offline_banner = self.offline_banner
+        ob_l = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        ob_l.set_hexpand(True)
+        ob_l.append(self._make_icon_badge("dialog-warning-symbolic", "ico-coral"))
 
         ob_txt = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
         ob_txt.set_hexpand(True)
@@ -3136,7 +3426,8 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         self.offline_banner_sub.add_css_class("offline-banner-sub")
         ob_txt.append(self.offline_banner_title)
         ob_txt.append(self.offline_banner_sub)
-        self.offline_banner.append(ob_txt)
+        ob_l.append(ob_txt)
+        self.offline_banner.append(ob_l)
 
         b_retry = self._make_btn("Coba Sambungkan Ulang", "view-refresh-symbolic", primary=True)
         b_retry.set_valign(Gtk.Align.CENTER)
@@ -3144,8 +3435,9 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         self.offline_banner.append(b_retry)
         root.append(self.offline_banner)
 
-        # Row 2: Active TV App + Hardware Gauges
-        mid_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=14)
+        # Row 2: Active TV App + Hardware Gauges (auto-stacks vertically on narrow screens!)
+        mid_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        self._dash_mid_row = mid_row
 
         now_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         now_card.add_css_class("surface-card")
@@ -3291,7 +3583,7 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         g_row.append(self.gauge_disk)
         hw_card.append(g_row)
 
-        self.cpu_freq_lbl = Gtk.Label(label="CPU: —  •  Scrcpy: Auto", xalign=0)
+        self.cpu_freq_lbl = Gtk.Label(label="CPU: —  •  Scrcpy: Auto", xalign=0, wrap=True)
         self.cpu_freq_lbl.add_css_class("card-muted")
         hw_card.append(self.cpu_freq_lbl)
         mid_row.append(hw_card)
@@ -3386,13 +3678,16 @@ class RifStbControlWindow(Adw.ApplicationWindow):
     # ------------------------------------------------------------------
     def _build_apps_page(self) -> Gtk.Widget:
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
-        root.set_margin_top(18)
-        root.set_margin_bottom(18)
-        root.set_margin_start(22)
-        root.set_margin_end(22)
+        root.set_margin_top(14)
+        root.set_margin_bottom(16)
+        root.set_margin_start(18)
+        root.set_margin_end(18)
 
-        hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
-        hdr.append(self._make_icon_badge("application-x-executable-symbolic", "ico-blue"))
+        hdr = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        self._apps_hdr_box = hdr
+        hdr_l = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        hdr_l.set_hexpand(True)
+        hdr_l.append(self._make_icon_badge("application-x-executable-symbolic", "ico-blue"))
         ht = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
         ht.set_hexpand(True)
         t1 = Gtk.Label(label="Aplikasi Terinstall di STB", xalign=0)
@@ -3405,22 +3700,28 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         t2.add_css_class("page-subtitle")
         ht.append(t1)
         ht.append(t2)
-        hdr.append(ht)
+        hdr_l.append(ht)
+        hdr.append(hdr_l)
 
+        hdr_btns = self._make_wrap_box(6, 6)
+        hdr_btns.set_hexpand(False)
+        hdr_btns.set_valign(Gtk.Align.CENTER)
         inst_btn = self._make_btn("Install / Update APK", "list-add-symbolic", emerald=True)
         inst_btn.connect("clicked", lambda *_: (self._switch_page("apk"), self._on_install_apk()))
-        hdr.append(inst_btn)
+        hdr_btns.append(inst_btn)
 
         ref_btn = self._make_btn("Muat Ulang", "view-refresh-symbolic")
         ref_btn.connect("clicked", lambda *_: self._load_installed_apps())
-        hdr.append(ref_btn)
+        hdr_btns.append(ref_btn)
+        hdr.append(hdr_btns)
         root.append(hdr)
 
-        toolbar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        toolbar = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         toolbar.add_css_class("surface-card-tight")
+        self._apps_tb_box = toolbar
 
-        seg = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
-        seg.add_css_class("seg-container")
+        seg = self._make_wrap_box(4, 4)
+        seg.set_hexpand(False)
         for fkey, flbl in [
             ("user", "Aplikasi Biasa"),
             ("system", "Aplikasi Sistem"),
@@ -3435,15 +3736,18 @@ class RifStbControlWindow(Adw.ApplicationWindow):
             seg.append(b)
         toolbar.append(seg)
 
+        srow = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        srow.set_hexpand(True)
         self.app_search_entry = Gtk.SearchEntry()
         self.app_search_entry.set_placeholder_text("Cari nama aplikasi, paket, atau versi...")
         self.app_search_entry.set_hexpand(True)
         self.app_search_entry.connect("search-changed", lambda *_: self._render_installed_apps())
-        toolbar.append(self.app_search_entry)
+        srow.append(self.app_search_entry)
 
         self.apps_count_badge = Gtk.Label(label="0 aplikasi")
         self.apps_count_badge.add_css_class("badge-neutral")
-        toolbar.append(self.apps_count_badge)
+        srow.append(self.apps_count_badge)
+        toolbar.append(srow)
         root.append(toolbar)
 
         list_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
@@ -3713,15 +4017,24 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         ]
         self.apps_count_badge.set_label(f"{len(filtered)} aplikasi")
 
+        self._apps_row_splits = []
+        apps_vert = self._content_width() < 1040
         for app in filtered:
-            row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+            row = Gtk.Box(
+                orientation=Gtk.Orientation.VERTICAL if apps_vert else Gtk.Orientation.HORIZONTAL,
+                spacing=10,
+            )
             row.add_css_class("list-row-pad")
-            row.append(self._make_app_icon_slot(app))
+            self._apps_row_splits.append(row)
+
+            info_top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+            info_top.set_hexpand(True)
+            info_top.append(self._make_app_icon_slot(app))
 
             info_col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
             info_col.set_hexpand(True)
 
-            name_line = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            name_line = self._make_wrap_box(6, 3)
             nl = Gtk.Label(label=app.name, xalign=0)
             nl.add_css_class("card-title")
             nl.set_ellipsize(3)
@@ -3740,10 +4053,12 @@ class RifStbControlWindow(Adw.ApplicationWindow):
             pl.add_css_class("card-muted")
             pl.set_ellipsize(3)
             info_col.append(pl)
-            row.append(info_col)
+            info_top.append(info_col)
+            row.append(info_top)
 
-            act = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            act = self._make_wrap_box(5, 5)
             act.set_valign(Gtk.Align.CENTER)
+            act.set_hexpand(False)
 
             ob_tv = self._make_btn("Buka di TV", "tv-symbolic")
             ob_tv.set_tooltip_text(f"Buka {app.name} langsung di layar TV")
@@ -3875,17 +4190,20 @@ class RifStbControlWindow(Adw.ApplicationWindow):
     # ------------------------------------------------------------------
     def _build_apk_page(self) -> Gtk.Widget:
         scrolled = Gtk.ScrolledWindow()
-        scrolled.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scrolled.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
 
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
-        root.set_margin_top(18)
-        root.set_margin_bottom(24)
-        root.set_margin_start(22)
-        root.set_margin_end(22)
+        root.set_margin_top(14)
+        root.set_margin_bottom(20)
+        root.set_margin_start(18)
+        root.set_margin_end(18)
 
-        card = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=16)
+        card = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=14)
         card.add_css_class("surface-card")
-        card.append(self._make_icon_badge("package-x-generic-symbolic", "ico-emerald"))
+        self._apk_hdr_card = card
+        card_l = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        card_l.set_hexpand(True)
+        card_l.append(self._make_icon_badge("package-x-generic-symbolic", "ico-emerald"))
 
         txt = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         txt.set_hexpand(True)
@@ -3899,7 +4217,8 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         t2.add_css_class("page-subtitle")
         txt.append(t1)
         txt.append(t2)
-        card.append(txt)
+        card_l.append(txt)
+        card.append(card_l)
 
         self.apk_pick_btn = self._make_btn("Pilih File APK", "document-open-symbolic", emerald=True)
         self.apk_pick_btn.set_valign(Gtk.Align.CENTER)
@@ -3987,17 +4306,19 @@ class RifStbControlWindow(Adw.ApplicationWindow):
     # ------------------------------------------------------------------
     def _build_remote_page(self) -> Gtk.Widget:
         scrolled = Gtk.ScrolledWindow()
-        scrolled.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scrolled.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
 
-        outer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=16)
-        outer.set_margin_top(18)
-        outer.set_margin_bottom(24)
-        outer.set_margin_start(22)
-        outer.set_margin_end(22)
+        outer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=14)
+        outer.set_margin_top(14)
+        outer.set_margin_bottom(20)
+        outer.set_margin_start(18)
+        outer.set_margin_end(18)
+        self._remote_outer_box = outer
 
         left_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
         left_card.add_css_class("surface-card")
-        left_card.set_size_request(330, -1)
+        left_card.set_size_request(320, -1)
+        self._remote_left_card = left_card
 
         lhdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
         lhdr.append(self._make_icon_badge("input-gaming-symbolic", "ico-sky", small=True))
@@ -4214,25 +4535,28 @@ class RifStbControlWindow(Adw.ApplicationWindow):
     # ------------------------------------------------------------------
     def _build_lock_page(self) -> Gtk.Widget:
         scrolled = Gtk.ScrolledWindow()
-        scrolled.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scrolled.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
 
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
-        root.set_margin_top(18)
-        root.set_margin_bottom(24)
-        root.set_margin_start(22)
-        root.set_margin_end(22)
+        root.set_margin_top(14)
+        root.set_margin_bottom(20)
+        root.set_margin_start(18)
+        root.set_margin_end(18)
 
         # 1. MODERN LOCK STATUS HERO CARD
         self.lock_hero_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
         self.lock_hero_card.add_css_class("lock-hero-open")
 
-        top_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=14)
+        top_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        self._lock_top_row = top_row
+        top_l = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        top_l.set_hexpand(True)
         self.lock_hero_icon = self._make_icon_badge("changes-allow-symbolic", "ico-emerald")
-        top_row.append(self.lock_hero_icon)
+        top_l.append(self.lock_hero_icon)
 
         htxt = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
         htxt.set_hexpand(True)
-        h_line = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        h_line = self._make_wrap_box(8, 4)
         self.lock_hero_title = Gtk.Label(label="STB Normal — Semua Aplikasi Aktif", xalign=0)
         self.lock_hero_title.add_css_class("page-title")
         h_line.append(self.lock_hero_title)
@@ -4254,10 +4578,12 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         self.lock_due_meta_lbl = Gtk.Label(label="", xalign=0, wrap=True)
         self.lock_due_meta_lbl.add_css_class("card-muted")
         htxt.append(self.lock_due_meta_lbl)
-        top_row.append(htxt)
+        top_l.append(htxt)
+        top_row.append(top_l)
 
-        h_acts = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        h_acts = self._make_wrap_box(6, 6)
         h_acts.set_valign(Gtk.Align.CENTER)
+        h_acts.set_hexpand(False)
         b_chk_lock = self._make_btn("Cek Status", "view-refresh-symbolic")
         b_chk_lock.connect("clicked", lambda *_: self._load_lock_state())
         self.lock_primary_btn = self._make_btn("Kunci STB Sekarang", "changes-prevent-symbolic", danger=True)
@@ -4280,7 +4606,7 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         cfg_panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         cfg_panel.add_css_class("sub-panel")
 
-        mode_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        mode_row = self._make_wrap_box(8, 6)
         mk = Gtk.Label(label="MODE KUNCI:", xalign=0)
         mk.add_css_class("card-kicker")
         mk.set_valign(Gtk.Align.CENTER)
@@ -4298,10 +4624,6 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         mode_row.append(self.lock_mode_banner_btn)
         mode_row.append(self.lock_mode_sleep_btn)
 
-        sp = Gtk.Box()
-        sp.set_hexpand(True)
-        mode_row.append(sp)
-
         b_shutdown = self._make_btn("Matikan STB", "system-shutdown-symbolic", danger=True)
         b_shutdown.set_tooltip_text("Matikan daya STB total (Shutdown)")
         b_shutdown.connect("clicked", self._on_shutdown_stb)
@@ -4309,47 +4631,58 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         cfg_panel.append(mode_row)
 
         reason_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self._lock_reason_row = reason_row
         self.lock_reason_entry = Gtk.Entry()
         self.lock_reason_entry.set_placeholder_text("Alasan kunci / catatan di banner TV (mis. Masa sewa belum diperpanjang)")
         self.lock_reason_entry.set_hexpand(True)
         reason_row.append(self.lock_reason_entry)
+        r_presets = self._make_wrap_box(6, 5)
+        r_presets.set_hexpand(False)
         for preset_r in ("Sewa Jatuh Tempo", "Waktunya Tidur", "STB Dalam Perbaikan"):
             rb = Gtk.Button(label=preset_r)
             rb.add_css_class("recent-chip")
             rb.connect("clicked", lambda _, txt=preset_r: self.lock_reason_entry.set_text(txt))
-            reason_row.append(rb)
+            r_presets.append(rb)
+        reason_row.append(r_presets)
         cfg_panel.append(reason_row)
 
         # Optional Banner Image / Photo Row (e.g. QRIS or "STB Dalam Perbaikan")
         img_lock_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self._lock_img_row = img_lock_row
+        il_txt = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        il_txt.set_hexpand(True)
         ilk = Gtk.Label(label="GAMBAR BANNER TV (OPSIONAL):", xalign=0)
         ilk.add_css_class("card-kicker")
         ilk.set_valign(Gtk.Align.CENTER)
-        img_lock_row.append(ilk)
+        il_txt.append(ilk)
 
         self.lock_img_lbl = Gtk.Label(label="Mengikuti foto QRIS template (atau tanpa gambar)", xalign=0)
         self.lock_img_lbl.add_css_class("card-muted")
         self.lock_img_lbl.set_hexpand(True)
         self.lock_img_lbl.set_ellipsize(3)
-        img_lock_row.append(self.lock_img_lbl)
+        il_txt.append(self.lock_img_lbl)
+        img_lock_row.append(il_txt)
 
+        il_btns = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         b_lock_img = self._make_btn("Pilih Gambar / Foto", "insert-image-symbolic", primary=True)
         b_lock_img.set_tooltip_text("Upload gambar QRIS, info perbaikan, atau pengumuman untuk ditampilkan penuh di layar TV saat dikunci")
         b_lock_img.connect("clicked", self._on_pick_lock_image)
-        img_lock_row.append(b_lock_img)
+        il_btns.append(b_lock_img)
 
         self.lock_img_clr_btn = Gtk.Button(label="Hapus")
         self.lock_img_clr_btn.add_css_class("btn-secondary")
         self.lock_img_clr_btn.set_visible(False)
         self.lock_img_clr_btn.connect("clicked", self._on_clear_lock_image)
-        img_lock_row.append(self.lock_img_clr_btn)
+        il_btns.append(self.lock_img_clr_btn)
+        img_lock_row.append(il_btns)
         cfg_panel.append(img_lock_row)
         self.lock_hero_card.append(cfg_panel)
         root.append(self.lock_hero_card)
 
         # 2. TWO BALANCED MODERN CARDS: COUNTDOWN TIMER + 24H NIGHT SCHEDULE
-        cols = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=14)
+        cols = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
         cols.set_homogeneous(True)
+        self._lock_cols_box = cols
 
         # Left: Autonomous Countdown Timer
         t_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=11)
@@ -4857,13 +5190,13 @@ class RifStbControlWindow(Adw.ApplicationWindow):
     # ------------------------------------------------------------------
     def _build_files_system_page(self) -> Gtk.Widget:
         scrolled = Gtk.ScrolledWindow()
-        scrolled.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scrolled.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
 
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
-        root.set_margin_top(18)
-        root.set_margin_bottom(24)
-        root.set_margin_start(22)
-        root.set_margin_end(22)
+        root.set_margin_top(14)
+        root.set_margin_bottom(20)
+        root.set_margin_start(18)
+        root.set_margin_end(18)
 
         file_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         file_card.add_css_class("surface-card")
@@ -4875,6 +5208,16 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         fk.set_hexpand(True)
         f_top.append(fk)
 
+        b_mkdir = self._make_btn("Folder Baru", "folder-new-symbolic")
+        b_mkdir.connect("clicked", self._on_mkdir_remote)
+        f_top.append(b_mkdir)
+
+        up_here = self._make_btn("Upload", "document-send-symbolic", primary=True)
+        up_here.connect("clicked", lambda *_: self._on_push_file(target_dir=self._current_remote_dir))
+        f_top.append(up_here)
+        file_card.append(f_top)
+
+        qdirs = self._make_wrap_box(6, 5)
         for label, d in [
             ("Download", "/sdcard/Download"),
             ("Internal", "/sdcard"),
@@ -4885,16 +5228,8 @@ class RifStbControlWindow(Adw.ApplicationWindow):
             b = Gtk.Button(label=label)
             b.add_css_class("btn-secondary")
             b.connect("clicked", lambda _, target=d: self._load_remote_dir(target))
-            f_top.append(b)
-
-        b_mkdir = self._make_btn("Folder Baru", "folder-new-symbolic")
-        b_mkdir.connect("clicked", self._on_mkdir_remote)
-        f_top.append(b_mkdir)
-
-        up_here = self._make_btn("Upload", "document-send-symbolic", primary=True)
-        up_here.connect("clicked", lambda *_: self._on_push_file(target_dir=self._current_remote_dir))
-        f_top.append(up_here)
-        file_card.append(f_top)
+            qdirs.append(b)
+        file_card.append(qdirs)
 
         self.files_loading = ModernLoadingBanner(
             "Membaca Isi Folder STB...",
@@ -4903,28 +5238,35 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         file_card.append(self.files_loading)
 
         path_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self._files_path_row = path_row
+        p_left = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        p_left.set_hexpand(True)
         go_up = Gtk.Button(icon_name="go-up-symbolic")
         go_up.add_css_class("btn-secondary")
         go_up.set_tooltip_text("Naik ke folder induk")
         go_up.connect("clicked", self._on_file_go_up)
-        path_row.append(go_up)
+        p_left.append(go_up)
 
         self.path_lbl = Gtk.Label(label=self._current_remote_dir, xalign=0)
         self.path_lbl.add_css_class("path-chip")
+        self.path_lbl.set_ellipsize(Pango.EllipsizeMode.START)
         self.path_lbl.set_hexpand(True)
-        path_row.append(self.path_lbl)
+        p_left.append(self.path_lbl)
+        path_row.append(p_left)
 
+        p_right = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         self.files_search_entry = Gtk.SearchEntry()
         self.files_search_entry.set_placeholder_text("Cari file/folder...")
-        self.files_search_entry.set_size_request(200, -1)
+        self.files_search_entry.set_hexpand(True)
         self.files_search_entry.connect("search-changed", lambda *_: self._filter_remote_dir_ui())
-        path_row.append(self.files_search_entry)
+        p_right.append(self.files_search_entry)
 
         ref_dir = Gtk.Button(icon_name="view-refresh-symbolic")
         ref_dir.add_css_class("btn-secondary")
         ref_dir.set_tooltip_text("Muat ulang folder")
         ref_dir.connect("clicked", lambda *_: self._load_remote_dir(self._current_remote_dir))
-        path_row.append(ref_dir)
+        p_right.append(ref_dir)
+        path_row.append(p_right)
         file_card.append(path_row)
 
         f_scroll = Gtk.ScrolledWindow()
@@ -4963,8 +5305,14 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         )
         sys_card.append(self.sys_loading)
 
-        grid = Gtk.Grid(row_spacing=10, column_spacing=20)
-        grid.set_column_homogeneous(True)
+        grid = Gtk.FlowBox()
+        grid.add_css_class("wrap-flow")
+        grid.set_selection_mode(Gtk.SelectionMode.NONE)
+        grid.set_homogeneous(True)
+        grid.set_row_spacing(10)
+        grid.set_column_spacing(14)
+        grid.set_min_children_per_line(2)
+        grid.set_max_children_per_line(4)
         self._sys_vals: dict[str, Gtk.Label] = {}
         fields = [
             ("model", "Model"),
@@ -4979,7 +5327,7 @@ class RifStbControlWindow(Adw.ApplicationWindow):
             ("root", "Root / Magisk"),
             ("tailscaled", "Daemon Tailscale"),
         ]
-        for idx, (key, title) in enumerate(fields):
+        for key, title in fields:
             box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
             kl = Gtk.Label(label=title, xalign=0)
             kl.add_css_class("kv-key")
@@ -4989,11 +5337,11 @@ class RifStbControlWindow(Adw.ApplicationWindow):
             vl.set_ellipsize(3)
             box.append(kl)
             box.append(vl)
-            grid.attach(box, idx % 4, idx // 4, 1, 1)
+            grid.append(box)
             self._sys_vals[key] = vl
         sys_card.append(grid)
 
-        maint_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        maint_row = self._make_wrap_box(6, 6)
         maint_row.set_margin_top(6)
         for label, icon, cb, danger in [
             ("Log Tailscale", "utilities-terminal-symbolic", self._on_view_tailscale_log, False),
@@ -5014,7 +5362,7 @@ class RifStbControlWindow(Adw.ApplicationWindow):
 
         nhdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
         nhdr.append(self._make_icon_badge("network-wireless-symbolic", "ico-teal", small=True))
-        nk = Gtk.Label(label="JARINGAN, PRIVATE DNS (BLOKIR IKLAN), LAYAR HDMI & BOOT APP", xalign=0)
+        nk = Gtk.Label(label="JARINGAN, PRIVATE DNS (BLOKIR IKLAN), LAYAR HDMI & BOOT APP", xalign=0, wrap=True)
         nk.add_css_class("card-kicker")
         nk.set_hexpand(True)
         nhdr.append(nk)
@@ -5025,6 +5373,7 @@ class RifStbControlWindow(Adw.ApplicationWindow):
 
         net_cols = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
         net_cols.set_homogeneous(True)
+        self._files_net_cols = net_cols
 
         # Sub-panel 1: Wi-Fi + Private DNS + Ping Test
         p_wifi = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
@@ -5187,16 +5536,17 @@ class RifStbControlWindow(Adw.ApplicationWindow):
     # ------------------------------------------------------------------
     def _build_wallpaper_page(self) -> Gtk.Widget:
         scrolled = Gtk.ScrolledWindow()
-        scrolled.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scrolled.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
 
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
-        root.set_margin_top(18)
-        root.set_margin_bottom(24)
-        root.set_margin_start(22)
-        root.set_margin_end(22)
+        root.set_margin_top(14)
+        root.set_margin_bottom(20)
+        root.set_margin_start(18)
+        root.set_margin_end(18)
 
         # Header & Quick Actions
         top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        self._wp_top_box = top
         tbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
         tbox.set_hexpand(True)
         h1 = Gtk.Label(label="Wallpaper Layar TV STB", xalign=0)
@@ -5211,6 +5561,9 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         tbox.append(sub)
         top.append(tbox)
 
+        wp_acts = self._make_wrap_box(6, 6)
+        wp_acts.set_hexpand(False)
+        wp_acts.set_valign(Gtk.Align.CENTER)
         b_pick = self._make_btn("Upload Foto PC", "insert-image-symbolic", primary=True)
         b_pick.connect("clicked", self._on_wp_pick_local)
         b_ref = self._make_btn("Refresh", "view-refresh-symbolic")
@@ -5222,16 +5575,17 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         self.wp_restore_btn.set_sensitive(False)
         self.wp_restore_btn.connect("clicked", self._on_wp_restore_original)
         for b in (b_pick, b_ref, self.wp_save_btn, self.wp_restore_btn):
-            b.set_valign(Gtk.Align.CENTER)
-            top.append(b)
+            wp_acts.append(b)
+        top.append(wp_acts)
         root.append(top)
 
         self.wp_loading = ModernLoadingBanner()
         root.append(self.wp_loading)
 
         # Top Studio Grid: Active Preview (Left) + Apply Controls (Right)
-        studio_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=14)
+        studio_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
         studio_row.set_homogeneous(False)
+        self._wp_studio_row = studio_row
 
         prev_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         prev_card.add_css_class("surface-card")
@@ -5252,6 +5606,7 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         bezel.set_halign(Gtk.Align.CENTER)
         wp_ov = Gtk.Overlay()
         wp_ov.set_size_request(384, 216)
+        self._wp_ov_box = wp_ov
 
         self.wp_preview_pic = Gtk.Picture()
         self.wp_preview_pic.set_content_fit(Gtk.ContentFit.CONTAIN)
@@ -5379,10 +5734,14 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         pk2.add_css_class("card-kicker")
         preset_card.append(pk2)
 
-        pgrid = Gtk.Grid()
+        pgrid = Gtk.FlowBox()
+        pgrid.add_css_class("wrap-flow")
+        pgrid.set_selection_mode(Gtk.SelectionMode.NONE)
+        pgrid.set_homogeneous(True)
         pgrid.set_row_spacing(10)
         pgrid.set_column_spacing(10)
-        pgrid.set_column_homogeneous(True)
+        pgrid.set_min_children_per_line(1)
+        pgrid.set_max_children_per_line(3)
         for idx, preset in enumerate(PRESET_WALLPAPERS):
             thumb_p = render_preset_wallpaper(preset, 260, 146)
             pc = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
@@ -5393,7 +5752,7 @@ class RifStbControlWindow(Adw.ApplicationWindow):
             tp = Gtk.Picture.new_for_filename(str(thumb_p))
             tp.set_content_fit(Gtk.ContentFit.COVER)
             tp.set_can_shrink(True)
-            tp.set_size_request(200, 108)
+            tp.set_size_request(180, 102)
             tp.set_hexpand(True)
             tf.append(tp)
             pc.append(tf)
@@ -5417,7 +5776,7 @@ class RifStbControlWindow(Adw.ApplicationWindow):
             pb_row.append(b_prv)
             pb_row.append(b_use)
             pc.append(pb_row)
-            pgrid.attach(pc, idx % 3, idx // 3, 1, 1)
+            pgrid.append(pc)
         preset_card.append(pgrid)
         root.append(preset_card)
 
@@ -5907,29 +6266,33 @@ class RifStbControlWindow(Adw.ApplicationWindow):
     # ------------------------------------------------------------------
     def _build_updates_page(self) -> Gtk.Widget:
         scrolled = Gtk.ScrolledWindow()
-        scrolled.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scrolled.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
 
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
-        root.set_margin_top(18)
-        root.set_margin_bottom(24)
-        root.set_margin_start(22)
-        root.set_margin_end(22)
+        root.set_margin_top(14)
+        root.set_margin_bottom(20)
+        root.set_margin_start(18)
+        root.set_margin_end(18)
 
         # 1. MODERN GRADIENT HERO CARD
         self.upd_hero_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
         self.upd_hero_card.add_css_class("update-hero-latest")
 
-        hero_top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=16)
+        hero_top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=14)
+        self._upd_hero_top = hero_top
+        ht_l = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=14)
+        ht_l.set_hexpand(True)
         if ICON_PNG.exists():
             pic = Gtk.Image.new_from_file(str(ICON_PNG))
-            pic.set_pixel_size(58)
-            hero_top.append(pic)
+            pic.set_pixel_size(52)
+            pic.set_valign(Gtk.Align.START)
+            ht_l.append(pic)
         else:
-            hero_top.append(self._make_icon_badge("software-update-available-symbolic", "ico-sky"))
+            ht_l.append(self._make_icon_badge("software-update-available-symbolic", "ico-sky"))
 
         ht = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         ht.set_hexpand(True)
-        h_l1 = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        h_l1 = self._make_wrap_box(8, 4)
         t1 = Gtk.Label(label=__app_name__, xalign=0)
         t1.add_css_class("page-title")
         h_l1.append(t1)
@@ -5946,10 +6309,12 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         )
         self.upd_sub_lbl.add_css_class("page-subtitle")
         ht.append(self.upd_sub_lbl)
-        hero_top.append(ht)
+        ht_l.append(ht)
+        hero_top.append(ht_l)
 
-        hero_btns = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        hero_btns = self._make_wrap_box(6, 6)
         hero_btns.set_valign(Gtk.Align.CENTER)
+        hero_btns.set_hexpand(False)
         self.upd_install_btn = self._make_btn("Pasang Update Otomatis", "emblem-ok-symbolic", emerald=True)
         self.upd_install_btn.set_visible(False)
         self.upd_install_btn.connect("clicked", self._on_install_app_update)
@@ -5969,6 +6334,7 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         # 3 Clean Meta Tiles inside Hero
         meta_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
         meta_row.set_homogeneous(True)
+        self._upd_meta_row = meta_row
 
         def _upd_meta(kicker: str, initial: str) -> Gtk.Label:
             b = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
@@ -6377,9 +6743,11 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         col.set_hexpand(True)
         tl = Gtk.Label(label=title, xalign=0)
         tl.add_css_class("tile-title")
+        tl.set_ellipsize(3)
         sl = Gtk.Label(label=subtitle, xalign=0)
         sl.add_css_class("tile-sub")
         sl.set_ellipsize(3)
+        btn.set_tooltip_text(f"{title} — {subtitle}")
         col.append(tl)
         col.append(sl)
         row.append(col)

@@ -14,6 +14,7 @@ from PySide6.QtCore import QObject, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QGuiApplication, QIcon, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
+    QBoxLayout,
     QCheckBox,
     QComboBox,
     QCompleter,
@@ -32,6 +33,7 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QSpinBox,
     QStackedWidget,
     QVBoxLayout,
@@ -172,6 +174,7 @@ from .dialogs import (
 from .style import APP_QSS
 from .widgets import (
     AnimatedAppIconWidget,
+    FlowLayout,
     HeroWaveWidget,
     IconBadge,
     LiveActivityBarsWidget,
@@ -196,6 +199,38 @@ def _make_btn(text: str, kind: str = "secondary") -> QPushButton:
     b.setProperty("btn", kind)
     b.setCursor(Qt.CursorShape.PointingHandCursor)
     return b
+
+
+def _compact_combo(cb: QComboBox, min_chars: int = 16) -> QComboBox:
+    """Prevent long dropdown text from inflating page minimum width on small laptops."""
+    cb.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+    cb.setMinimumContentsLength(min_chars)
+    cb.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+    cb.setMinimumWidth(0)
+    return cb
+
+
+def _make_scroll_page(host: QWidget) -> QScrollArea:
+    """Standard responsive page scroll host that never forces window wider than laptop screen."""
+    sc = QScrollArea()
+    sc.setWidgetResizable(True)
+    sc.setFrameShape(QFrame.Shape.NoFrame)
+    sc.setMinimumWidth(0)
+    sc.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+    sc.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+    host.setMinimumWidth(0)
+    sc.setWidget(host)
+    return sc
+
+
+def _reflow_grid(grid: QGridLayout, widgets: list[QWidget], cols: int) -> None:
+    cols = max(1, int(cols))
+    while grid.count():
+        grid.takeAt(0)
+    for c in range(max(cols + 2, 6)):
+        grid.setColumnStretch(c, 1 if c < cols else 0)
+    for idx, w in enumerate(widgets):
+        grid.addWidget(w, idx // cols, idx % cols)
 
 
 def _clear_layout(lay) -> None:
@@ -260,8 +295,15 @@ class RifStbControlWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
         self.setWindowTitle(f"{__app_name__} — {__developer__}")
-        self.resize(1220, 790)
-        self.setMinimumSize(860, 600)
+        self.resize(1180, 740)
+        self.setMinimumSize(640, 500)
+        self._sidebar_user_override: Optional[bool] = None
+        self._resp_tier: str = ""
+        self._apps_row_splits: list[QBoxLayout] = []
+        self._fleet_row_splits: list[QBoxLayout] = []
+        self._billing_row_splits: list[QBoxLayout] = []
+        self._wp_preview_dims: tuple[int, int] = (368, 207)
+        self._wp_last_preview_path: str = ""
 
         assets = app_base_dir() / "assets"
         self._icon_png = assets / "rif-stb-control-256.png"
@@ -404,16 +446,27 @@ class RifStbControlWindow(QMainWindow):
         dlg.setObjectName("SupportDialog")
         dlg.setWindowTitle("Traktir Kopi — RIF STB Control")
         dlg.setModal(True)
-        dlg.setFixedSize(670, 395)
+        scr = self.screen()
+        avail = scr.availableGeometry() if scr is not None else None
+        avail_w = avail.width() if avail is not None else 1280
+        avail_h = avail.height() if avail is not None else 720
+        compact_dlg = avail_w < 740 or avail_h < 500
+        dw = min(670, max(360, avail_w - 36))
+        dh = min(405, max(340, avail_h - 48))
+        dlg.setMaximumSize(dw, dh)
+        dlg.resize(dw, dh)
 
         outer = QVBoxLayout(dlg)
-        outer.setContentsMargins(14, 14, 14, 14)
+        outer.setContentsMargins(12, 12, 12, 12)
 
         card = QFrame()
         card.setObjectName("SupportCard")
-        cl = QHBoxLayout(card)
-        cl.setContentsMargins(20, 18, 20, 18)
-        cl.setSpacing(20)
+        cl = QBoxLayout(
+            QBoxLayout.Direction.TopToBottom if compact_dlg else QBoxLayout.Direction.LeftToRight,
+            card,
+        )
+        cl.setContentsMargins(16 if compact_dlg else 20, 14 if compact_dlg else 18, 16 if compact_dlg else 20, 14 if compact_dlg else 18)
+        cl.setSpacing(14 if compact_dlg else 20)
 
         # Left column: badge, title, copy, buttons
         left = QVBoxLayout()
@@ -476,7 +529,9 @@ class RifStbControlWindow(QMainWindow):
         qpic.setCursor(Qt.CursorShape.PointingHandCursor)
         qpm = QPixmap(str(self._support_qris_path))
         if not qpm.isNull():
-            qpic.setPixmap(qpm.scaled(205, 290, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
+            qr_h = min(285, max(165, dh - 115))
+            qr_w = int(qr_h * 0.71)
+            qpic.setPixmap(qpm.scaled(qr_w, qr_h, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
         qpic.mousePressEvent = lambda _ev: self._open_qris_zoom_dialog(dlg)
         qframe.mousePressEvent = lambda _ev: self._open_qris_zoom_dialog(dlg)
         qfl.addWidget(qpic)
@@ -617,20 +672,26 @@ class RifStbControlWindow(QMainWindow):
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
 
-        # Top Bar (Modern & Compact: Title + Realtime Update Pill + Refresh STB)
+        # Top Bar (Modern & Compact: Sidebar Toggle + Title + Realtime Update Pill + Refresh STB)
         top_bar = QFrame()
         top_bar.setObjectName("TopBar")
         top_bar.setFixedHeight(42)
         tl = QHBoxLayout(top_bar)
-        tl.setContentsMargins(16, 0, 16, 0)
-        tl.setSpacing(10)
+        tl.setContentsMargins(12, 0, 12, 0)
+        tl.setSpacing(8)
+
+        self.sidebar_toggle_btn = _make_btn("☰", "sidebarToggle")
+        self.sidebar_toggle_btn.setToolTip("Tampilkan / Sembunyikan Menu Sidebar (hemat ruang di layar laptop kecil)")
+        self.sidebar_toggle_btn.clicked.connect(self._toggle_sidebar)
+        tl.addWidget(self.sidebar_toggle_btn)
 
         self.header_title_lbl = QLabel(__app_name__)
         self.header_title_lbl.setObjectName("HeaderTitle")
+        self.header_title_lbl.setMinimumWidth(0)
         tl.addWidget(self.header_title_lbl)
         tl.addStretch(1)
 
-        self.header_update_btn = _make_btn("⬆  Versi Baru Tersedia", "updatePill")
+        self.header_update_btn = _make_btn("⬆  Versi Baru", "updatePill")
         self.header_update_btn.setToolTip("Klik untuk melihat catatan rilis dan pasang pembaruan otomatis")
         self.header_update_btn.hide()
         self.header_update_btn.clicked.connect(lambda: self._switch_page("updates"))
@@ -642,17 +703,20 @@ class RifStbControlWindow(QMainWindow):
         tl.addWidget(ref_btn)
         outer.addWidget(top_bar)
 
-        # Body: Sidebar + Stacked Pages
+        # Body: Collapsible Sidebar + Stacked Pages
         body = QHBoxLayout()
         body.setContentsMargins(0, 0, 0, 0)
         body.setSpacing(0)
-        body.addWidget(self._build_sidebar())
+        self._sidebar_scroll = self._build_sidebar()
+        body.addWidget(self._sidebar_scroll)
 
         content_col = QVBoxLayout()
         content_col.setContentsMargins(0, 0, 0, 0)
         content_col.setSpacing(0)
 
         self.page_stack = QStackedWidget()
+        self.page_stack.setMinimumWidth(0)
+        self.page_stack.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         pages = [
             ("fleet", self._build_fleet_page()),
             ("billing", self._build_billing_page()),
@@ -673,6 +737,12 @@ class RifStbControlWindow(QMainWindow):
         body.addLayout(content_col, 1)
         outer.addLayout(body, 1)
 
+        # Debounced responsive layout updater for smooth 60 FPS resize across any laptop/desktop screen
+        self._resp_timer = QTimer(self)
+        self._resp_timer.setSingleShot(True)
+        self._resp_timer.setInterval(35)
+        self._resp_timer.timeout.connect(self._apply_responsive_layout)
+
         # Floating toast banner
         self.toast_lbl = QLabel(root_widget)
         self.toast_lbl.setObjectName("ToastBanner")
@@ -680,6 +750,7 @@ class RifStbControlWindow(QMainWindow):
 
         # Modern full-window glass loading overlay while Scrcpy connects
         self._build_scrcpy_launch_overlay(root_widget)
+        QTimer.singleShot(0, self._apply_responsive_layout)
 
     def _build_scrcpy_launch_overlay(self, parent: QWidget) -> None:
         self.scrcpy_launch_overlay = QFrame(parent)
@@ -692,7 +763,9 @@ class RifStbControlWindow(QMainWindow):
 
         card = QFrame()
         card.setObjectName("ScrcpyLaunchCard")
-        card.setFixedWidth(420)
+        card.setMinimumWidth(280)
+        card.setMaximumWidth(420)
+        card.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         cl = QVBoxLayout(card)
         cl.setContentsMargins(24, 20, 24, 20)
         cl.setSpacing(12)
@@ -766,6 +839,216 @@ class RifStbControlWindow(QMainWindow):
                 self.scrcpy_launch_overlay.raise_()
         if hasattr(self, "toast_lbl") and self.toast_lbl.isVisible():
             self._position_toast()
+        if hasattr(self, "_resp_timer"):
+            self._resp_timer.start()
+
+    def _toggle_sidebar(self) -> None:
+        if not hasattr(self, "_sidebar_scroll"):
+            return
+        want_show = not self._sidebar_scroll.isVisible()
+        self._sidebar_user_override = want_show
+        self._sidebar_scroll.setVisible(want_show)
+        self._resp_tier = ""
+        self._apply_responsive_layout()
+
+    def _content_width(self) -> int:
+        if hasattr(self, "page_stack") and self.page_stack.width() > 120:
+            return self.page_stack.width()
+        sb_w = self._sidebar_scroll.width() if (hasattr(self, "_sidebar_scroll") and self._sidebar_scroll.isVisible()) else 0
+        return max(420, self.width() - sb_w)
+
+    def _apply_responsive_layout(self) -> None:
+        if not hasattr(self, "_sidebar_scroll"):
+            return
+        win_w = max(640, self.width())
+
+        # Auto-collapse sidebar on very narrow screens unless user toggled it explicitly
+        if self._sidebar_user_override is None:
+            should_show_sb = win_w >= 920
+        else:
+            should_show_sb = self._sidebar_user_override
+        if self._sidebar_scroll.isVisible() != should_show_sb:
+            self._sidebar_scroll.setVisible(should_show_sb)
+
+        sb_w = 212 if win_w < 1180 else 228
+        if hasattr(self, "_sidebar_frame"):
+            self._sidebar_frame.setFixedWidth(sb_w - 2)
+        self._sidebar_scroll.setFixedWidth(sb_w)
+
+        cw = max(420, win_w - (sb_w if should_show_sb else 0))
+
+        # Quantize breakpoints so we never thrash layouts on 1px mouse drags
+        dash_cols = 4 if cw >= 920 else (3 if cw >= 640 else 2)
+        dash_mid_vert = cw < 840
+        hero_vert = cw < 860
+        gauge_sz = 108 if cw >= 1020 else (94 if cw >= 840 else 96)
+        kpi_cols = 4 if cw >= 840 else 2
+        fleet_tb_vert = cw < 740
+        apps_tb_vert = cw < 760
+        apps_row_vert = cw < 1080
+        fleet_row_vert = cw < 820
+        bill_row_vert = cw < 900
+        prov_cols = 2 if cw >= 680 else 1
+        remote_vert = cw < 800
+        lock_vert = cw < 840
+        lock_top_vert = cw < 860
+        files_sys_cols = 4 if cw >= 820 else 2
+        files_net_vert = cw < 920
+        wp_studio_vert = cw < 860
+        wp_cols = 3 if cw >= 820 else (2 if cw >= 540 else 1)
+        wp_prev_dims = (368, 207) if cw >= 680 else (288, 162)
+        upd_top_vert = cw < 800
+        upd_meta_vert = cw < 700
+        compact_pad = cw < 920
+
+        tier = (
+            f"{dash_cols}|{int(dash_mid_vert)}|{int(hero_vert)}|{gauge_sz}|{kpi_cols}|"
+            f"{int(fleet_tb_vert)}|{int(apps_tb_vert)}|{int(apps_row_vert)}|"
+            f"{int(fleet_row_vert)}|{int(bill_row_vert)}|{prov_cols}|{int(remote_vert)}|"
+            f"{int(lock_vert)}|{int(lock_top_vert)}|{files_sys_cols}|{int(files_net_vert)}|"
+            f"{int(wp_studio_vert)}|{wp_cols}|{wp_prev_dims[0]}|{int(upd_top_vert)}|"
+            f"{int(upd_meta_vert)}|{int(compact_pad)}"
+        )
+        if tier == self._resp_tier:
+            return
+        self._resp_tier = tier
+
+        # 1. Dashboard
+        if hasattr(self, "_dash_root_lay"):
+            m = (10, 8, 10, 10) if compact_pad else (16, 10, 16, 12)
+            self._dash_root_lay.setContentsMargins(*m)
+        if hasattr(self, "_hero_main_lay"):
+            self._hero_main_lay.setDirection(
+                QBoxLayout.Direction.TopToBottom if hero_vert else QBoxLayout.Direction.LeftToRight
+            )
+        if hasattr(self, "_offline_lay"):
+            self._offline_lay.setDirection(
+                QBoxLayout.Direction.TopToBottom if cw < 680 else QBoxLayout.Direction.LeftToRight
+            )
+        if hasattr(self, "_dash_mid_lay"):
+            self._dash_mid_lay.setDirection(
+                QBoxLayout.Direction.TopToBottom if dash_mid_vert else QBoxLayout.Direction.LeftToRight
+            )
+        for g_attr in ("gauge_temp", "gauge_ram", "gauge_disk"):
+            g = getattr(self, g_attr, None)
+            if g is not None:
+                g.set_gauge_size(gauge_sz)
+        if hasattr(self, "_dash_tile_grid") and hasattr(self, "_dash_tile_widgets"):
+            _reflow_grid(self._dash_tile_grid, self._dash_tile_widgets, dash_cols)
+
+        # 2. Fleet
+        if hasattr(self, "_fleet_tb_lay"):
+            self._fleet_tb_lay.setDirection(
+                QBoxLayout.Direction.TopToBottom if fleet_tb_vert else QBoxLayout.Direction.LeftToRight
+            )
+        self._sync_row_splits(self._fleet_row_splits, fleet_row_vert)
+
+        # 3. Billing
+        if hasattr(self, "_billing_kpi_grid") and hasattr(self, "_billing_kpi_cards"):
+            _reflow_grid(self._billing_kpi_grid, self._billing_kpi_cards, kpi_cols)
+        self._sync_row_splits(self._billing_row_splits, bill_row_vert)
+
+        # 4. Provision
+        if hasattr(self, "_prov_grid") and hasattr(self, "_prov_field_widgets"):
+            _reflow_grid(self._prov_grid, self._prov_field_widgets, prov_cols)
+
+        # 5. Apps
+        if hasattr(self, "_apps_hdr_lay"):
+            self._apps_hdr_lay.setDirection(
+                QBoxLayout.Direction.TopToBottom if cw < 760 else QBoxLayout.Direction.LeftToRight
+            )
+        if hasattr(self, "_apps_tb_lay"):
+            self._apps_tb_lay.setDirection(
+                QBoxLayout.Direction.TopToBottom if apps_tb_vert else QBoxLayout.Direction.LeftToRight
+            )
+        self._sync_row_splits(self._apps_row_splits, apps_row_vert)
+
+        # 6. APK
+        if hasattr(self, "_apk_hdr_lay"):
+            self._apk_hdr_lay.setDirection(
+                QBoxLayout.Direction.TopToBottom if cw < 720 else QBoxLayout.Direction.LeftToRight
+            )
+
+        # 7. Remote
+        if hasattr(self, "_remote_outer_lay") and hasattr(self, "_remote_left_card"):
+            self._remote_outer_lay.setDirection(
+                QBoxLayout.Direction.TopToBottom if remote_vert else QBoxLayout.Direction.LeftToRight
+            )
+            if remote_vert:
+                self._remote_left_card.setMinimumWidth(0)
+                self._remote_left_card.setMaximumWidth(16777215)
+            else:
+                self._remote_left_card.setFixedWidth(320)
+
+        # 8. Lock & Schedule
+        if hasattr(self, "_lock_top_lay"):
+            self._lock_top_lay.setDirection(
+                QBoxLayout.Direction.TopToBottom if lock_top_vert else QBoxLayout.Direction.LeftToRight
+            )
+        if hasattr(self, "_lock_reason_lay"):
+            self._lock_reason_lay.setDirection(
+                QBoxLayout.Direction.TopToBottom if cw < 780 else QBoxLayout.Direction.LeftToRight
+            )
+        if hasattr(self, "_lock_img_lay"):
+            self._lock_img_lay.setDirection(
+                QBoxLayout.Direction.TopToBottom if cw < 760 else QBoxLayout.Direction.LeftToRight
+            )
+        if hasattr(self, "_lock_cols_lay"):
+            self._lock_cols_lay.setDirection(
+                QBoxLayout.Direction.TopToBottom if lock_vert else QBoxLayout.Direction.LeftToRight
+            )
+
+        # 9. Files, Network & System
+        if hasattr(self, "_files_path_lay"):
+            self._files_path_lay.setDirection(
+                QBoxLayout.Direction.TopToBottom if cw < 660 else QBoxLayout.Direction.LeftToRight
+            )
+        if hasattr(self, "_sys_grid") and hasattr(self, "_sys_items"):
+            _reflow_grid(self._sys_grid, self._sys_items, files_sys_cols)
+        if hasattr(self, "_net_cols_lay"):
+            self._net_cols_lay.setDirection(
+                QBoxLayout.Direction.TopToBottom if files_net_vert else QBoxLayout.Direction.LeftToRight
+            )
+
+        # 10. Wallpaper
+        if hasattr(self, "_wp_top_lay"):
+            self._wp_top_lay.setDirection(
+                QBoxLayout.Direction.TopToBottom if wp_studio_vert else QBoxLayout.Direction.LeftToRight
+            )
+        if hasattr(self, "_wp_studio_lay"):
+            self._wp_studio_lay.setDirection(
+                QBoxLayout.Direction.TopToBottom if wp_studio_vert else QBoxLayout.Direction.LeftToRight
+            )
+        if hasattr(self, "wp_preview_stack") and wp_prev_dims != self._wp_preview_dims:
+            self._wp_preview_dims = wp_prev_dims
+            pw, ph = wp_prev_dims
+            self.wp_preview_stack.setFixedSize(pw, ph)
+            self.wp_preview_lbl.setFixedSize(pw, ph)
+            if self._wp_last_preview_path and Path(self._wp_last_preview_path).exists():
+                self._set_wp_preview_image(self._wp_last_preview_path)
+        if hasattr(self, "_wp_preset_grid") and hasattr(self, "_wp_preset_cards"):
+            _reflow_grid(self._wp_preset_grid, self._wp_preset_cards, wp_cols)
+
+        # 11. Updates
+        if hasattr(self, "_upd_hero_top_lay"):
+            self._upd_hero_top_lay.setDirection(
+                QBoxLayout.Direction.TopToBottom if upd_top_vert else QBoxLayout.Direction.LeftToRight
+            )
+        if hasattr(self, "_upd_meta_lay"):
+            self._upd_meta_lay.setDirection(
+                QBoxLayout.Direction.TopToBottom if upd_meta_vert else QBoxLayout.Direction.LeftToRight
+            )
+
+    def _sync_row_splits(self, splits: list[QBoxLayout], vertical: bool) -> None:
+        alive: list[QBoxLayout] = []
+        target = QBoxLayout.Direction.TopToBottom if vertical else QBoxLayout.Direction.LeftToRight
+        for lay in splits:
+            try:
+                lay.setDirection(target)
+                alive.append(lay)
+            except RuntimeError:
+                pass
+        splits[:] = alive
 
     def _position_toast(self) -> None:
         self.toast_lbl.adjustSize()
@@ -777,7 +1060,8 @@ class RifStbControlWindow(QMainWindow):
     def _build_sidebar(self) -> QWidget:
         sb = QFrame()
         sb.setObjectName("Sidebar")
-        sb.setFixedWidth(234)
+        sb.setFixedWidth(226)
+        self._sidebar_frame = sb
         lay = QVBoxLayout(sb)
         lay.setContentsMargins(10, 10, 10, 8)
         lay.setSpacing(2)
@@ -817,7 +1101,7 @@ class RifStbControlWindow(QMainWindow):
         sw_top.addWidget(b_ren_sw)
         swl.addLayout(sw_top)
 
-        self.device_switcher = QComboBox()
+        self.device_switcher = _compact_combo(QComboBox(), 10)
         self.device_switcher.setEditable(True)
         self.device_switcher.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
         self.device_switcher.lineEdit().setPlaceholderText("Cari atau pilih STB...")
@@ -1044,7 +1328,7 @@ class RifStbControlWindow(QMainWindow):
         sb_scroll = QScrollArea()
         sb_scroll.setWidgetResizable(True)
         sb_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        sb_scroll.setFixedWidth(236)
+        sb_scroll.setFixedWidth(228)
         sb_scroll.setFrameShape(QFrame.Shape.NoFrame)
         sb_scroll.setWidget(sb)
         return sb_scroll
@@ -1238,9 +1522,10 @@ class RifStbControlWindow(QMainWindow):
     # ------------------------------------------------------------------
     def _build_fleet_page(self) -> QWidget:
         page = QWidget()
+        page.setMinimumWidth(0)
         root = QVBoxLayout(page)
-        root.setContentsMargins(22, 18, 22, 18)
-        root.setSpacing(12)
+        root.setContentsMargins(16, 14, 16, 14)
+        root.setSpacing(10)
 
         hdr_top = QHBoxLayout()
         hdr_top.setSpacing(12)
@@ -1249,6 +1534,7 @@ class RifStbControlWindow(QMainWindow):
         ht.setSpacing(2)
         t1 = QLabel("Daftar Armada STB (Multi-STB)")
         t1.setProperty("role", "pageTitle")
+        t1.setWordWrap(True)
         t2 = QLabel("Kelola 1 hingga 100+ STB lintas jaringan (Tailscale / Wi-Fi / LAN) serta jalankan aksi massal dalam sekali klik.")
         t2.setProperty("role", "pageSub")
         t2.setWordWrap(True)
@@ -1257,8 +1543,7 @@ class RifStbControlWindow(QMainWindow):
         hdr_top.addLayout(ht, 1)
         root.addLayout(hdr_top)
 
-        acts = QHBoxLayout()
-        acts.setSpacing(8)
+        acts = FlowLayout(h_spacing=8, v_spacing=6)
         for text, kind, cb in [
             ("Import Tailscale", "emerald", self._on_import_tailscale),
             ("Scan LAN / Wi-Fi", "secondary", self._on_scan_lan_for_fleet),
@@ -1268,25 +1553,26 @@ class RifStbControlWindow(QMainWindow):
             b = _make_btn(text, kind)
             b.clicked.connect(cb)
             acts.addWidget(b)
-        acts.addStretch(1)
         root.addLayout(acts)
 
-        # Toolbar
+        # Toolbar (starts vertical so initial minimumSizeHint stays ultra-compact; switches horizontal on wide)
         tb = QFrame()
         tb.setProperty("card", "surface")
-        tbl = QHBoxLayout(tb)
-        tbl.setContentsMargins(12, 10, 12, 10)
-        tbl.setSpacing(8)
+        self._fleet_tb_lay = QBoxLayout(QBoxLayout.Direction.TopToBottom, tb)
+        self._fleet_tb_lay.setContentsMargins(12, 9, 12, 9)
+        self._fleet_tb_lay.setSpacing(8)
 
         self.fleet_search_edit = QLineEdit()
         self.fleet_search_edit.setPlaceholderText("Cari nama klien, IP, grup, atau model STB...")
+        self.fleet_search_edit.setMinimumWidth(0)
         self.fleet_search_edit.textChanged.connect(lambda _: self._render_fleet_list())
-        tbl.addWidget(self.fleet_search_edit, 1)
+        self._fleet_tb_lay.addWidget(self.fleet_search_edit, 1)
 
-        self.fleet_group_combo = QComboBox()
+        tb_right = FlowLayout(h_spacing=6, v_spacing=6)
+        self.fleet_group_combo = _compact_combo(QComboBox(), 10)
         self.fleet_group_combo.addItem("Semua Grup")
         self.fleet_group_combo.currentIndexChanged.connect(self._on_fleet_group_changed)
-        tbl.addWidget(self.fleet_group_combo)
+        tb_right.addWidget(self.fleet_group_combo)
 
         b_exp = _make_btn("Export JSON", "secondary")
         b_exp.setToolTip("Backup seluruh daftar STB ke file .json")
@@ -1294,21 +1580,23 @@ class RifStbControlWindow(QMainWindow):
         b_imp = _make_btn("Import JSON", "secondary")
         b_imp.setToolTip("Restore daftar STB dari file backup .json")
         b_imp.clicked.connect(self._on_import_fleet_json)
-        tbl.addWidget(b_exp)
-        tbl.addWidget(b_imp)
+        tb_right.addWidget(b_exp)
+        tb_right.addWidget(b_imp)
+        self._fleet_tb_lay.addLayout(tb_right)
         root.addWidget(tb)
 
-        # Batch Bar
+        # Batch Bar (wraps cleanly so 7 batch buttons never overflow narrow laptops)
         self.batch_bar = QFrame()
         self.batch_bar.setProperty("card", "batch")
         self.batch_bar.hide()
-        bbl = QHBoxLayout(self.batch_bar)
+        bbl = QVBoxLayout(self.batch_bar)
         bbl.setContentsMargins(12, 9, 12, 9)
-        bbl.setSpacing(8)
+        bbl.setSpacing(6)
         self.batch_sel_lbl = QLabel("0 STB dipilih")
         self.batch_sel_lbl.setProperty("role", "cardTitle")
-        bbl.addWidget(self.batch_sel_lbl, 1)
+        bbl.addWidget(self.batch_sel_lbl)
 
+        bb_flow = FlowLayout(h_spacing=6, v_spacing=6)
         for lbl, kind, cb in [
             ("Batch APK (Multi)", "emerald", self._on_batch_apk),
             ("Batch Pesan TV", "primary", self._on_batch_tv_banner),
@@ -1320,7 +1608,8 @@ class RifStbControlWindow(QMainWindow):
         ]:
             b = _make_btn(lbl, kind)
             b.clicked.connect(cb)
-            bbl.addWidget(b)
+            bb_flow.addWidget(b)
+        bbl.addLayout(bb_flow)
         root.addWidget(self.batch_bar)
 
         # List Card
@@ -1330,11 +1619,10 @@ class RifStbControlWindow(QMainWindow):
         cl.setContentsMargins(14, 12, 14, 14)
         cl.setSpacing(10)
 
-        sel_row = QHBoxLayout()
-        self.fleet_select_all_chk = QCheckBox("Pilih semua STB yang tampil untuk Aksi Massal")
+        sel_row = FlowLayout(h_spacing=8, v_spacing=4)
+        self.fleet_select_all_chk = QCheckBox("Pilih semua STB untuk Aksi Massal")
         self.fleet_select_all_chk.toggled.connect(self._on_fleet_select_all_toggled)
         sel_row.addWidget(self.fleet_select_all_chk)
-        sel_row.addStretch(1)
         self.fleet_count_badge = QLabel("0 STB")
         self.fleet_count_badge.setProperty("badge", "neutral")
         sel_row.addWidget(self.fleet_count_badge)
@@ -1415,27 +1703,34 @@ class RifStbControlWindow(QMainWindow):
             self._update_batch_bar()
             return
 
+        self._fleet_row_splits = []
+        fleet_vert = self._content_width() < 820
         for dev in devs:
             st = self._fleet_statuses.get(dev.id)
             row = QFrame()
             row.setProperty("rowItem", True)
             row.setProperty("activeRow", dev.id == active_id)
-            rl = QHBoxLayout(row)
-            rl.setContentsMargins(12, 10, 12, 10)
-            rl.setSpacing(10)
+            rl = QBoxLayout(
+                QBoxLayout.Direction.TopToBottom if fleet_vert else QBoxLayout.Direction.LeftToRight,
+                row,
+            )
+            rl.setContentsMargins(12, 9, 12, 9)
+            rl.setSpacing(8)
+            self._fleet_row_splits.append(rl)
 
+            info_top = QHBoxLayout()
+            info_top.setSpacing(10)
             chk = QCheckBox()
             chk.setChecked(dev.id in self._fleet_selected_ids)
             chk.toggled.connect(lambda checked, did=dev.id: self._on_fleet_row_checked(did, checked))
-            rl.addWidget(chk)
+            info_top.addWidget(chk)
 
             tone = "emerald" if (st and st.connected) else ("coral" if st else "sky")
-            rl.addWidget(IconBadge("tv", tone))
+            info_top.addWidget(IconBadge("tv", tone))
 
             col = QVBoxLayout()
             col.setSpacing(3)
-            l1 = QHBoxLayout()
-            l1.setSpacing(8)
+            l1 = FlowLayout(h_spacing=6, v_spacing=4)
             nl = QLabel(dev.name)
             nl.setProperty("role", "cardTitle")
             l1.addWidget(nl)
@@ -1463,7 +1758,6 @@ class RifStbControlWindow(QMainWindow):
                     sb = QLabel("Offline")
                     sb.setProperty("badge", "offline")
                 l1.addWidget(sb)
-            l1.addStretch(1)
             col.addLayout(l1)
 
             meta = [dev.endpoint_summary()]
@@ -1473,9 +1767,12 @@ class RifStbControlWindow(QMainWindow):
                 meta.append(dev.notes)
             l2 = QLabel("  •  ".join(meta))
             l2.setProperty("role", "muted")
+            l2.setWordWrap(True)
             col.addWidget(l2)
-            rl.addLayout(col, 1)
+            info_top.addLayout(col, 1)
+            rl.addLayout(info_top, 1)
 
+            acts = FlowLayout(h_spacing=6, v_spacing=5)
             b_ctrl = _make_btn("Aktif" if dev.id == active_id else "Kontrol", "primary" if dev.id == active_id else "secondary")
             b_ctrl.clicked.connect(lambda _=False, did=dev.id: self._select_active_device(did, open_dashboard=True))
             b_ren = _make_btn("Rename", "secondary")
@@ -1484,10 +1781,9 @@ class RifStbControlWindow(QMainWindow):
             b_edit.clicked.connect(lambda _=False, d=dev: self._open_device_editor(d))
             b_del = _make_btn("Hapus", "danger")
             b_del.clicked.connect(lambda _=False, d=dev: self._confirm_delete_device(d))
-            rl.addWidget(b_ctrl)
-            rl.addWidget(b_ren)
-            rl.addWidget(b_edit)
-            rl.addWidget(b_del)
+            for ab in (b_ctrl, b_ren, b_edit, b_del):
+                acts.addWidget(ab)
+            rl.addLayout(acts)
             self.fleet_list_lay.addWidget(row)
 
         self.fleet_list_lay.addStretch(1)
@@ -1789,9 +2085,10 @@ class RifStbControlWindow(QMainWindow):
     # ------------------------------------------------------------------
     def _build_billing_page(self) -> QWidget:
         page = QWidget()
+        page.setMinimumWidth(0)
         root = QVBoxLayout(page)
-        root.setContentsMargins(22, 18, 22, 18)
-        root.setSpacing(12)
+        root.setContentsMargins(16, 14, 16, 14)
+        root.setSpacing(10)
 
         hdr = QHBoxLayout()
         hdr.setSpacing(12)
@@ -1800,6 +2097,7 @@ class RifStbControlWindow(QMainWindow):
         ht.setSpacing(2)
         t1 = QLabel("Tagihan & Monitoring Sewa STB")
         t1.setProperty("role", "pageTitle")
+        t1.setWordWrap(True)
         t2 = QLabel("Pantau siapa yang telat bayar, hampir jatuh tempo, atau sudah lunas. Kunci Banner Tagihan menampilkan layar info pembayaran di TV (layar tetap hidup) dengan verifikasi ketat per STB agar tidak pernah salah kunci.")
         t2.setProperty("role", "pageSub")
         t2.setWordWrap(True)
@@ -1808,8 +2106,7 @@ class RifStbControlWindow(QMainWindow):
         hdr.addLayout(ht, 1)
         root.addLayout(hdr)
 
-        acts = QHBoxLayout()
-        acts.setSpacing(8)
+        acts = FlowLayout(h_spacing=8, v_spacing=6)
         for lbl, kind, cb in [
             ("Kunci Semua Telat (Banner TV)", "danger", self._on_billing_lock_all_overdue),
             ("Kirim Pengingat H-3 ke TV", "primary", self._on_billing_remind_due_soon),
@@ -1818,43 +2115,48 @@ class RifStbControlWindow(QMainWindow):
             b = _make_btn(lbl, kind)
             b.clicked.connect(cb)
             acts.addWidget(b)
-        acts.addStretch(1)
         root.addLayout(acts)
 
-        # 4 KPI Cards
-        kpi_row = QHBoxLayout()
-        kpi_row.setSpacing(10)
+        # 4 KPI Cards (reflows 4x1 on wide -> 2x2 on laptop/compact!)
+        self._billing_kpi_grid = QGridLayout()
+        self._billing_kpi_grid.setSpacing(10)
+        self._billing_kpi_cards: list[QWidget] = []
 
         def _make_kpi(tone: str, kicker: str) -> tuple[QLabel, QLabel]:
             card = QFrame()
             card.setProperty("kpi", tone)
+            card.setMinimumWidth(0)
             cl = QVBoxLayout(card)
-            cl.setContentsMargins(14, 12, 14, 12)
+            cl.setContentsMargins(12, 10, 12, 10)
             cl.setSpacing(3)
             k = QLabel(kicker)
             k.setProperty("role", "kicker")
+            k.setWordWrap(True)
             num = QLabel("0 STB")
             num.setProperty("role", "kpiNum")
             sub = QLabel("—")
             sub.setProperty("role", "kpiSub")
+            sub.setWordWrap(True)
             cl.addWidget(k)
             cl.addWidget(num)
             cl.addWidget(sub)
-            kpi_row.addWidget(card, 1)
+            self._billing_kpi_cards.append(card)
             return num, sub
 
         self.kpi_overdue_num, self.kpi_overdue_sub = _make_kpi("danger", "TELAT BAYAR")
         self.kpi_soon_num, self.kpi_soon_sub = _make_kpi("amber", "SEGERA JATUH TEMPO (H-3)")
         self.kpi_active_num, self.kpi_active_sub = _make_kpi("emerald", "AKTIF / LUNAS")
         self.kpi_locked_num, self.kpi_locked_sub = _make_kpi("sky", "DIKUNCI BANNER / SLEEP")
-        root.addLayout(kpi_row)
+        _reflow_grid(self._billing_kpi_grid, self._billing_kpi_cards, 4)
+        root.addLayout(self._billing_kpi_grid)
 
-        # Filter + Search Bar
+        # Filter + Search Bar (wrapping pills + full-width search so it NEVER overflows!)
         fbar = QFrame()
         fbar.setProperty("card", "surface")
-        fl = QHBoxLayout(fbar)
+        fl = QVBoxLayout(fbar)
         fl.setContentsMargins(12, 9, 12, 9)
         fl.setSpacing(8)
+        f_pills = FlowLayout(h_spacing=5, v_spacing=5)
         for key, lbl in [
             ("all", "Semua Sewa"),
             ("overdue", "Telat"),
@@ -1869,12 +2171,13 @@ class RifStbControlWindow(QMainWindow):
             b.setProperty("active", key == "all")
             b.setCursor(Qt.CursorShape.PointingHandCursor)
             b.clicked.connect(lambda _=False, k=key: self._set_billing_filter(k))
-            fl.addWidget(b)
+            f_pills.addWidget(b)
             self._billing_filter_btns[key] = b
+        fl.addLayout(f_pills)
         self.billing_search_edit = QLineEdit()
         self.billing_search_edit.setPlaceholderText("Cari nama klien, grup, no WA, atau IP...")
         self.billing_search_edit.textChanged.connect(lambda _: self._render_billing_page())
-        fl.addWidget(self.billing_search_edit, 1)
+        fl.addWidget(self.billing_search_edit)
         root.addWidget(fbar)
 
         # List Card
@@ -1971,20 +2274,27 @@ class RifStbControlWindow(QMainWindow):
             self.billing_list_lay.addStretch(1)
             return
 
+        self._billing_row_splits = []
+        bill_vert = self._content_width() < 900
         for _, _, dev, ev in rows_data:
             row = QFrame()
             row.setProperty("rowItem", True)
-            rl = QHBoxLayout(row)
+            rl = QBoxLayout(
+                QBoxLayout.Direction.TopToBottom if bill_vert else QBoxLayout.Direction.LeftToRight,
+                row,
+            )
             rl.setContentsMargins(12, 9, 12, 9)
-            rl.setSpacing(10)
+            rl.setSpacing(8)
+            self._billing_row_splits.append(rl)
 
+            info_top = QHBoxLayout()
+            info_top.setSpacing(10)
             tone = "coral" if ev.is_overdue else ("amber" if ev.is_due_soon else ("emerald" if ev.status == "active" else "sky"))
-            rl.addWidget(IconBadge("key", tone, small=True))
+            info_top.addWidget(IconBadge("key", tone, small=True))
 
             col = QVBoxLayout()
             col.setSpacing(3)
-            l1 = QHBoxLayout()
-            l1.setSpacing(8)
+            l1 = FlowLayout(h_spacing=6, v_spacing=4)
             nm = QLabel(dev.name)
             nm.setProperty("role", "cardTitle")
             grp = QLabel(dev.group or "Umum")
@@ -1998,7 +2308,6 @@ class RifStbControlWindow(QMainWindow):
                 lb = QLabel("Terkunci Banner TV" if dev.lock_mode == "banner" else "Terkunci Sleep")
                 lb.setProperty("badge", "offline")
                 l1.addWidget(lb)
-            l1.addStretch(1)
             col.addLayout(l1)
 
             meta_parts = [ev.detail_text]
@@ -2011,12 +2320,15 @@ class RifStbControlWindow(QMainWindow):
             meta_parts.append(dev.preferred_ip() or "Belum ada IP")
             sub = QLabel("  •  ".join(meta_parts))
             sub.setProperty("role", "muted")
+            sub.setWordWrap(True)
             col.addWidget(sub)
-            rl.addLayout(col, 1)
+            info_top.addLayout(col, 1)
+            rl.addLayout(info_top, 1)
 
+            acts = FlowLayout(h_spacing=6, v_spacing=5)
             b_paid = _make_btn(f"Lunas (+{dev.rental_cycle_days or 30}h)", "emerald")
             b_paid.clicked.connect(lambda _=False, d=dev: self._on_billing_mark_paid(d))
-            rl.addWidget(b_paid)
+            acts.addWidget(b_paid)
 
             if dev.is_locked:
                 b_lk = _make_btn("Buka Kunci", "primary")
@@ -2024,16 +2336,16 @@ class RifStbControlWindow(QMainWindow):
             else:
                 b_lk = _make_btn("Kunci Banner", "danger")
                 b_lk.clicked.connect(lambda _=False, d=dev: self._on_billing_toggle_lock(d, unlock=False))
-            rl.addWidget(b_lk)
+            acts.addWidget(b_lk)
 
             b_rem = _make_btn("Ingatkan", "secondary")
             b_rem.setToolTip("Kirim banner pengingat sopan ke layar TV (tanpa mengunci app)")
             b_rem.clicked.connect(lambda _=False, d=dev: self._on_billing_send_reminder(d))
-            rl.addWidget(b_rem)
+            acts.addWidget(b_rem)
 
             b_ed = _make_btn("Edit", "secondary")
             b_ed.clicked.connect(lambda _=False, d=dev: self._open_device_editor(d))
-            rl.addWidget(b_ed)
+            acts.addWidget(b_ed)
 
             is_priv_dev = bool(getattr(dev, "exclude_from_billing", False))
             b_priv = _make_btn("Masuk Sewa" if is_priv_dev else "Pribadi", "secondary")
@@ -2043,7 +2355,8 @@ class RifStbControlWindow(QMainWindow):
                 else "Tandai sebagai STB Pribadi (keluarkan dari daftar sewa)"
             )
             b_priv.clicked.connect(lambda _=False, d=dev: self._toggle_device_billing_exclude(d))
-            rl.addWidget(b_priv)
+            acts.addWidget(b_priv)
+            rl.addLayout(acts)
 
             self.billing_list_lay.addWidget(row)
         self.billing_list_lay.addStretch(1)
@@ -2284,12 +2597,10 @@ class RifStbControlWindow(QMainWindow):
     # PAGE 1: 1-CLICK TAILSCALE & MAGISK PROVISIONING WIZARD
     # ------------------------------------------------------------------
     def _build_provision_page(self) -> QWidget:
-        sc = QScrollArea()
-        sc.setWidgetResizable(True)
         host = QWidget()
         root = QVBoxLayout(host)
-        root.setContentsMargins(22, 18, 22, 24)
-        root.setSpacing(14)
+        root.setContentsMargins(16, 14, 16, 18)
+        root.setSpacing(12)
 
         hdr = QFrame()
         hdr.setProperty("card", "surface")
@@ -2409,8 +2720,7 @@ class RifStbControlWindow(QMainWindow):
         s2h.addWidget(k2, 1)
         s2l.addLayout(s2h)
 
-        msw = QHBoxLayout()
-        msw.setSpacing(8)
+        msw = FlowLayout(h_spacing=8, v_spacing=6)
         self.prov_mode_browser_btn = QPushButton("Mode Pemula — Login Browser 1-Klik (0 Auth Key)")
         self.prov_mode_browser_btn.setProperty("modePill", True)
         self.prov_mode_browser_btn.setProperty("active", True)
@@ -2424,7 +2734,6 @@ class RifStbControlWindow(QMainWindow):
         self.prov_mode_key_btn.clicked.connect(lambda: self._set_prov_auth_mode("authkey"))
         msw.addWidget(self.prov_mode_browser_btn)
         msw.addWidget(self.prov_mode_key_btn)
-        msw.addStretch(1)
         s2l.addLayout(msw)
 
         self.prov_mode_hint = QLabel(
@@ -2434,8 +2743,9 @@ class RifStbControlWindow(QMainWindow):
         self.prov_mode_hint.setWordWrap(True)
         s2l.addWidget(self.prov_mode_hint)
 
-        grid = QGridLayout()
-        grid.setSpacing(10)
+        self._prov_grid = QGridLayout()
+        self._prov_grid.setSpacing(10)
+        self._prov_field_widgets: list[QWidget] = []
         self.prov_name_edit = QLineEdit()
         self.prov_name_edit.setPlaceholderText("Nama Klien (mis. STB Ruang Tamu / Pak Budi)")
         self.prov_group_edit = QLineEdit("Klien")
@@ -2444,19 +2754,22 @@ class RifStbControlWindow(QMainWindow):
         self.prov_tags_edit = QLineEdit()
         self.prov_tags_edit.setPlaceholderText("Opsional Tag (mis. tag:stb — bebas expiry!)")
 
-        for idx, (lbl, w) in enumerate([
+        for lbl, w in [
             ("Nama di Daftar Aplikasi", self.prov_name_edit),
             ("Grup / Lokasi", self.prov_group_edit),
             ("Hostname Tailscale", self.prov_host_edit),
-        ]):
-            box = QVBoxLayout()
+        ]:
+            wrap = QWidget()
+            box = QVBoxLayout(wrap)
+            box.setContentsMargins(0, 0, 0, 0)
             box.setSpacing(4)
             kl = QLabel(lbl)
             kl.setProperty("role", "kvKey")
             box.addWidget(kl)
             box.addWidget(w)
-            grid.addLayout(box, idx // 2, idx % 2)
-        s2l.addLayout(grid)
+            self._prov_field_widgets.append(wrap)
+        _reflow_grid(self._prov_grid, self._prov_field_widgets, 2)
+        s2l.addLayout(self._prov_grid)
 
         self.prov_authkey_wrap = QFrame()
         self.prov_authkey_wrap.setProperty("card", "subPanel")
@@ -2464,7 +2777,7 @@ class RifStbControlWindow(QMainWindow):
         akl = QVBoxLayout(self.prov_authkey_wrap)
         akl.setContentsMargins(12, 10, 12, 10)
         akl.setSpacing(8)
-        ak_btns = QHBoxLayout()
+        ak_btns = FlowLayout(h_spacing=6, v_spacing=6)
         b_acl = _make_btn("1. Buka Web JSON Editor", "secondary")
         b_acl.clicked.connect(lambda: self._open_web_url("https://login.tailscale.com/admin/acls/file"))
         b_copy = _make_btn("2. Salin JSON tag:stb", "primary")
@@ -2474,7 +2787,6 @@ class RifStbControlWindow(QMainWindow):
         ak_btns.addWidget(b_acl)
         ak_btns.addWidget(b_copy)
         ak_btns.addWidget(b_keys)
-        ak_btns.addStretch(1)
         akl.addLayout(ak_btns)
         kl_tag = QLabel("Tailscale Tag (Opsional — kosongkan jika Auth Key sudah dibekali tag:stb di Web Admin):")
         kl_tag.setProperty("role", "kvKey")
@@ -2504,14 +2816,13 @@ class RifStbControlWindow(QMainWindow):
         akl.addLayout(key_row)
         s2l.addWidget(self.prov_authkey_wrap)
 
-        ar = QHBoxLayout()
+        ar = FlowLayout(h_spacing=8, v_spacing=6)
         self.prov_run_btn = _make_btn("Pasang Tailscale (Login Browser 1-Klik)", "emerald")
         self.prov_run_btn.clicked.connect(self._on_prov_run)
         b_rm = _make_btn("Hapus Tailscale dari STB", "danger")
         b_rm.clicked.connect(self._on_prov_remove_ts)
         ar.addWidget(self.prov_run_btn)
         ar.addWidget(b_rm)
-        ar.addStretch(1)
         s2l.addLayout(ar)
         root.addWidget(s2)
 
@@ -2572,8 +2883,7 @@ class RifStbControlWindow(QMainWindow):
         root.addWidget(self.prov_prog_card)
 
         root.addStretch(1)
-        sc.setWidget(host)
-        return sc
+        return _make_scroll_page(host)
 
     def _open_web_url(self, url: str) -> None:
         try:
@@ -2805,17 +3115,16 @@ class RifStbControlWindow(QMainWindow):
     # PAGE 2: DASHBOARD (HERO + LIVE TV + 3 GAUGES + 12 TILES + LOG)
     # ------------------------------------------------------------------
     def _build_dashboard_page(self) -> QWidget:
-        sc = QScrollArea()
-        sc.setWidgetResizable(True)
-        sc.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         host = QWidget()
         root = QVBoxLayout(host)
-        root.setContentsMargins(16, 10, 16, 12)
+        root.setContentsMargins(14, 10, 14, 12)
         root.setSpacing(10)
+        self._dash_root_lay = root
 
         # Hero Banner with live animated HeroWaveWidget underneath
         self.hero_frame = QFrame()
         self.hero_frame.setProperty("card", "hero")
+        self.hero_frame.setMinimumWidth(0)
         hero_grid = QGridLayout(self.hero_frame)
         hero_grid.setContentsMargins(0, 0, 0, 0)
 
@@ -2824,19 +3133,22 @@ class RifStbControlWindow(QMainWindow):
 
         hero_fg = QWidget()
         hero_fg.setStyleSheet("background: transparent;")
-        hl = QHBoxLayout(hero_fg)
-        hl.setContentsMargins(16, 11, 16, 11)
-        hl.setSpacing(12)
+        hero_fg.setMinimumWidth(0)
+        hl = QBoxLayout(QBoxLayout.Direction.LeftToRight, hero_fg)
+        hl.setContentsMargins(14, 11, 14, 11)
+        hl.setSpacing(10)
+        self._hero_main_lay = hl
 
+        h_left = QHBoxLayout()
+        h_left.setSpacing(12)
         if self._icon_png.exists():
             hi = QLabel()
-            hi.setPixmap(QPixmap(str(self._icon_png)).scaled(46, 46, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
-            hl.addWidget(hi)
+            hi.setPixmap(QPixmap(str(self._icon_png)).scaled(44, 44, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
+            h_left.addWidget(hi, 0, Qt.AlignmentFlag.AlignTop)
 
         hinfo = QVBoxLayout()
-        hinfo.setSpacing(3)
-        trow = QHBoxLayout()
-        trow.setSpacing(8)
+        hinfo.setSpacing(4)
+        trow = FlowLayout(h_spacing=8, v_spacing=4)
         self.hero_title = QLabel(__app_name__)
         self.hero_title.setProperty("role", "pageTitle")
         b_ren_hero = _make_btn("Rename", "secondary")
@@ -2847,7 +3159,6 @@ class RifStbControlWindow(QMainWindow):
         trow.addWidget(self.hero_title)
         trow.addWidget(b_ren_hero)
         trow.addWidget(self.status_badge)
-        trow.addStretch(1)
         hinfo.addLayout(trow)
 
         self.hero_subtitle = QLabel("Pilih perangkat STB dari Daftar STB untuk mulai mengontrol.")
@@ -2855,8 +3166,7 @@ class RifStbControlWindow(QMainWindow):
         self.hero_subtitle.setWordWrap(True)
         hinfo.addWidget(self.hero_subtitle)
 
-        chips = QHBoxLayout()
-        chips.setSpacing(8)
+        chips = FlowLayout(h_spacing=6, v_spacing=5)
         self.chip_ip = QLabel("IP: —")
         self.chip_route = QLabel("Jalur: —")
         self.chip_ping = QLabel("Ping: —")
@@ -2866,16 +3176,19 @@ class RifStbControlWindow(QMainWindow):
             chips.addWidget(c)
         self.chip_uptime.setProperty("chip", "uptime")
         chips.addWidget(self.chip_uptime)
-        chips.addStretch(1)
         hinfo.addLayout(chips)
-        hl.addLayout(hinfo, 1)
+        h_left.addLayout(hinfo, 1)
+        hl.addLayout(h_left, 1)
 
+        hero_acts = QHBoxLayout()
+        hero_acts.setSpacing(8)
         self.scrcpy_btn = _make_btn("Akses Layar STB", "primary")
         self.scrcpy_btn.clicked.connect(self._on_scrcpy_clicked)
         self.term_btn = _make_btn("Terminal STB", "emerald")
         self.term_btn.clicked.connect(self._on_terminal_clicked)
-        hl.addWidget(self.scrcpy_btn)
-        hl.addWidget(self.term_btn)
+        hero_acts.addWidget(self.scrcpy_btn)
+        hero_acts.addWidget(self.term_btn)
+        hl.addLayout(hero_acts)
         self._dash_ctrl_widgets.extend([self.scrcpy_btn, self.term_btn])
 
         hero_grid.addWidget(hero_fg, 0, 0)
@@ -2889,10 +3202,13 @@ class RifStbControlWindow(QMainWindow):
         self.offline_banner = QFrame()
         self.offline_banner.setProperty("card", "offlineBanner")
         self.offline_banner.hide()
-        obl = QHBoxLayout(self.offline_banner)
-        obl.setContentsMargins(16, 12, 16, 12)
-        obl.setSpacing(12)
-        obl.addWidget(IconBadge("warn", "coral"))
+        obl = QBoxLayout(QBoxLayout.Direction.LeftToRight, self.offline_banner)
+        obl.setContentsMargins(14, 11, 14, 11)
+        obl.setSpacing(10)
+        self._offline_lay = obl
+        ob_top = QHBoxLayout()
+        ob_top.setSpacing(10)
+        ob_top.addWidget(IconBadge("warn", "coral"))
         ob_txt = QVBoxLayout()
         ob_txt.setSpacing(2)
         self.offline_banner_title = QLabel("STB Sedang Mati / Offline")
@@ -2904,18 +3220,21 @@ class RifStbControlWindow(QMainWindow):
         self.offline_banner_sub.setWordWrap(True)
         ob_txt.addWidget(self.offline_banner_title)
         ob_txt.addWidget(self.offline_banner_sub)
-        obl.addLayout(ob_txt, 1)
+        ob_top.addLayout(ob_txt, 1)
+        obl.addLayout(ob_top, 1)
         b_retry = _make_btn("Coba Sambungkan Ulang", "danger")
         b_retry.clicked.connect(lambda: self.refresh_status(manual=True))
         obl.addWidget(b_retry)
         root.addWidget(self.offline_banner)
 
-        # Row 2: Active TV App + Hardware Gauges
-        mid = QHBoxLayout()
+        # Row 2: Active TV App + Hardware Gauges (auto-stacks vertically on narrow laptop screens!)
+        mid = QBoxLayout(QBoxLayout.Direction.LeftToRight)
         mid.setSpacing(10)
+        self._dash_mid_lay = mid
 
         now_card = QFrame()
         now_card.setProperty("card", "surface")
+        now_card.setMinimumWidth(0)
         nl = QVBoxLayout(now_card)
         nl.setContentsMargins(13, 10, 13, 10)
         nl.setSpacing(8)
@@ -2999,13 +3318,16 @@ class RifStbControlWindow(QMainWindow):
         self.record_btn.setProperty("dock", "rec")
         self.record_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.record_btn.clicked.connect(self._on_record_clicked)
+        self.btn_home_now.setMinimumWidth(0)
+        self.btn_stop_now.setMinimumWidth(0)
+        self.record_btn.setMinimumWidth(0)
         nb.addWidget(self.btn_home_now, 1)
         nb.addWidget(self.btn_stop_now, 1)
         nb.addWidget(self.record_btn, 1)
         self._dash_ctrl_widgets.extend([self.btn_home_now, self.btn_stop_now, self.record_btn])
         nl.addLayout(nb)
 
-        # Clean Recent Apps Shelf
+        # Clean Wrapping Recent Apps Shelf (never stretches card wider than viewport!)
         self.recent_apps_wrap = QFrame()
         self.recent_apps_wrap.setObjectName("NowRecentSep")
         self.recent_apps_wrap.hide()
@@ -3015,8 +3337,7 @@ class RifStbControlWindow(QMainWindow):
         rk = QLabel("TERAKHIR DIBUKA")
         rk.setProperty("role", "kicker")
         rwl.addWidget(rk)
-        self.recent_apps_lay = QHBoxLayout()
-        self.recent_apps_lay.setSpacing(6)
+        self.recent_apps_lay = FlowLayout(h_spacing=6, v_spacing=5)
         rwl.addLayout(self.recent_apps_lay)
         nl.addWidget(self.recent_apps_wrap)
         nl.addStretch(1)
@@ -3025,6 +3346,7 @@ class RifStbControlWindow(QMainWindow):
         # Hardware Gauges Card
         hw_card = QFrame()
         hw_card.setProperty("card", "surface")
+        hw_card.setMinimumWidth(0)
         hwl = QVBoxLayout(hw_card)
         hwl.setContentsMargins(13, 10, 13, 10)
         hwl.setSpacing(6)
@@ -3076,6 +3398,8 @@ class RifStbControlWindow(QMainWindow):
 
         tgrid = QGridLayout()
         tgrid.setSpacing(7)
+        self._dash_tile_grid = tgrid
+        self._dash_tile_widgets: list[QWidget] = []
         tiles = [
             ("Vol -", "Turunkan suara", "vol_down", "sky", lambda: self._send_key("KEYCODE_VOLUME_DOWN"), False),
             ("Mute", "Bisukan audio TV", "vol_mute", "amber", lambda: self._send_key("KEYCODE_VOLUME_MUTE"), False),
@@ -3094,11 +3418,12 @@ class RifStbControlWindow(QMainWindow):
             ("Kirim Pesan", "Pesan, timer & foto TV", "tv", "emerald", self._open_quick_message_dialog, False),
             ("Cek Pembaruan", "Update otomatis 1-klik", "vpn", "sky", lambda: (self._switch_page("updates"), self._check_for_updates(manual=True)), False),
         ]
-        for idx, (title, sub, glyph, tone, cb, danger) in enumerate(tiles):
+        for title, sub, glyph, tone, cb, danger in tiles:
             tb = TileButton(title, sub, glyph, tone, danger=danger)
             tb.clicked.connect(cb)
             self._dash_ctrl_widgets.append(tb)
-            tgrid.addWidget(tb, idx // 4, idx % 4)
+            self._dash_tile_widgets.append(tb)
+        _reflow_grid(tgrid, self._dash_tile_widgets, 4)
         cl.addLayout(tgrid)
         root.addWidget(ctrl)
 
@@ -3122,44 +3447,52 @@ class RifStbControlWindow(QMainWindow):
         ll.addWidget(self.log_view)
         root.addWidget(log_card)
 
-        sc.setWidget(host)
-        return sc
+        return _make_scroll_page(host)
 
     # ------------------------------------------------------------------
     # PAGE 3: APLIKASI TERINSTALL
     # ------------------------------------------------------------------
     def _build_apps_page(self) -> QWidget:
         page = QWidget()
+        page.setMinimumWidth(0)
         root = QVBoxLayout(page)
-        root.setContentsMargins(22, 18, 22, 18)
-        root.setSpacing(12)
+        root.setContentsMargins(16, 14, 16, 14)
+        root.setSpacing(10)
 
-        hdr = QHBoxLayout()
-        hdr.setSpacing(12)
-        hdr.addWidget(IconBadge("apps", "blue"))
+        self._apps_hdr_lay = QBoxLayout(QBoxLayout.Direction.TopToBottom)
+        self._apps_hdr_lay.setSpacing(10)
+        hdr_l = QHBoxLayout()
+        hdr_l.setSpacing(12)
+        hdr_l.addWidget(IconBadge("apps", "blue"))
         ht = QVBoxLayout()
         ht.setSpacing(2)
         t1 = QLabel("Aplikasi Terinstall di STB")
         t1.setProperty("role", "pageTitle")
+        t1.setWordWrap(True)
         t2 = QLabel("Lihat versi aplikasi, buka, bersihkan cache, atau hapus aplikasi pihak ketiga (aplikasi sistem dilindungi).")
         t2.setProperty("role", "pageSub")
         t2.setWordWrap(True)
         ht.addWidget(t1)
         ht.addWidget(t2)
-        hdr.addLayout(ht, 1)
+        hdr_l.addLayout(ht, 1)
+        self._apps_hdr_lay.addLayout(hdr_l, 1)
+
+        hdr_btns = FlowLayout(h_spacing=6, v_spacing=6)
         b_inst = _make_btn("Install / Update APK", "emerald")
         b_inst.clicked.connect(lambda: (self._switch_page("apk"), self._on_install_apk()))
         b_ref = _make_btn("Muat Ulang", "secondary")
         b_ref.clicked.connect(self._load_installed_apps)
-        hdr.addWidget(b_inst)
-        hdr.addWidget(b_ref)
-        root.addLayout(hdr)
+        hdr_btns.addWidget(b_inst)
+        hdr_btns.addWidget(b_ref)
+        self._apps_hdr_lay.addLayout(hdr_btns)
+        root.addLayout(self._apps_hdr_lay)
 
         tb = QFrame()
         tb.setProperty("card", "surface")
-        tbl = QHBoxLayout(tb)
-        tbl.setContentsMargins(12, 9, 12, 9)
-        tbl.setSpacing(8)
+        self._apps_tb_lay = QBoxLayout(QBoxLayout.Direction.TopToBottom, tb)
+        self._apps_tb_lay.setContentsMargins(12, 9, 12, 9)
+        self._apps_tb_lay.setSpacing(8)
+        seg_flow = FlowLayout(h_spacing=5, v_spacing=5)
         for fkey, flbl in [("user", "Aplikasi Biasa"), ("system", "Aplikasi Sistem"), ("all", "Semua")]:
             b = QPushButton(flbl)
             b.setProperty("seg", True)
@@ -3167,14 +3500,20 @@ class RifStbControlWindow(QMainWindow):
             b.setCursor(Qt.CursorShape.PointingHandCursor)
             b.clicked.connect(lambda _=False, k=fkey: self._set_app_filter(k))
             self._app_filter_btns[fkey] = b
-            tbl.addWidget(b)
+            seg_flow.addWidget(b)
+        self._apps_tb_lay.addLayout(seg_flow)
+
+        srow = QHBoxLayout()
+        srow.setSpacing(8)
         self.app_search_edit = QLineEdit()
         self.app_search_edit.setPlaceholderText("Cari nama aplikasi, paket, atau versi...")
+        self.app_search_edit.setMinimumWidth(0)
         self.app_search_edit.textChanged.connect(lambda _: self._render_installed_apps())
-        tbl.addWidget(self.app_search_edit, 1)
+        srow.addWidget(self.app_search_edit, 1)
         self.apps_count_badge = QLabel("0 aplikasi")
         self.apps_count_badge.setProperty("badge", "neutral")
-        tbl.addWidget(self.apps_count_badge)
+        srow.addWidget(self.apps_count_badge)
+        self._apps_tb_lay.addLayout(srow, 1)
         root.addWidget(tb)
 
         card = QFrame()
@@ -3406,18 +3745,26 @@ class RifStbControlWindow(QMainWindow):
             self.apps_list_lay.addStretch(1)
             return
 
+        self._apps_row_splits = []
+        apps_vert = self._content_width() < 1080
         for app in filtered:
             row = QFrame()
             row.setProperty("rowItem", True)
-            rl = QHBoxLayout(row)
+            rl = QBoxLayout(
+                QBoxLayout.Direction.TopToBottom if apps_vert else QBoxLayout.Direction.LeftToRight,
+                row,
+            )
             rl.setContentsMargins(10, 8, 10, 8)
-            rl.setSpacing(10)
-            rl.addWidget(self._make_app_icon_slot(app))
+            rl.setSpacing(8)
+            self._apps_row_splits.append(rl)
+
+            info_top = QHBoxLayout()
+            info_top.setSpacing(10)
+            info_top.addWidget(self._make_app_icon_slot(app))
 
             col = QVBoxLayout()
             col.setSpacing(2)
-            l1 = QHBoxLayout()
-            l1.setSpacing(8)
+            l1 = FlowLayout(h_spacing=6, v_spacing=3)
             nl = QLabel(app.name)
             nl.setProperty("role", "cardTitle")
             tb = QLabel("Sistem" if app.is_system else "Biasa")
@@ -3427,13 +3774,15 @@ class RifStbControlWindow(QMainWindow):
             l1.addWidget(nl)
             l1.addWidget(tb)
             l1.addWidget(vl)
-            l1.addStretch(1)
             col.addLayout(l1)
             pl = QLabel(app.package)
             pl.setProperty("role", "muted")
+            pl.setWordWrap(True)
             col.addWidget(pl)
-            rl.addLayout(col, 1)
+            info_top.addLayout(col, 1)
+            rl.addLayout(info_top, 1)
 
+            acts = FlowLayout(h_spacing=5, v_spacing=5)
             b_tv = _make_btn("Buka di TV", "secondary")
             b_tv.setToolTip(f"Buka {app.name} langsung di layar TV")
             b_tv.clicked.connect(lambda _=False, p=app.package: self._run_bg(lambda: launch_app(serial, p)))
@@ -3444,10 +3793,8 @@ class RifStbControlWindow(QMainWindow):
             b_stop.clicked.connect(lambda _=False, p=app.package: self._run_bg(lambda: force_stop_app(serial, p)))
             b_cache = _make_btn("Cache", "secondary")
             b_cache.clicked.connect(lambda _=False, p=app.package: self._run_bg(lambda: clear_app_cache(serial, p)))
-            rl.addWidget(b_tv)
-            rl.addWidget(b_sc)
-            rl.addWidget(b_stop)
-            rl.addWidget(b_cache)
+            for ab in (b_tv, b_sc, b_stop, b_cache):
+                acts.addWidget(ab)
 
             if not app.is_system:
                 b_uapk = _make_btn("Update APK", "emerald")
@@ -3464,15 +3811,13 @@ class RifStbControlWindow(QMainWindow):
                 b_rs.clicked.connect(lambda _=False, a=app: self._on_restore_app_data(serial, a))
                 b_del = _make_btn("Hapus", "danger")
                 b_del.clicked.connect(lambda _=False, a=app: self._confirm_uninstall_app(serial, a))
-                rl.addWidget(b_uapk)
-                rl.addWidget(b_boot)
-                rl.addWidget(b_bk)
-                rl.addWidget(b_rs)
-                rl.addWidget(b_del)
+                for ab in (b_uapk, b_boot, b_bk, b_rs, b_del):
+                    acts.addWidget(ab)
             else:
                 lk = QLabel("Dilindungi")
                 lk.setProperty("badge", "system")
-                rl.addWidget(lk)
+                acts.addWidget(lk)
+            rl.addLayout(acts)
             self.apps_list_lay.addWidget(row)
         self.apps_list_lay.addStretch(1)
 
@@ -3505,31 +3850,33 @@ class RifStbControlWindow(QMainWindow):
     # PAGE 4: INSTALL / UPDATE APK
     # ------------------------------------------------------------------
     def _build_apk_page(self) -> QWidget:
-        sc = QScrollArea()
-        sc.setWidgetResizable(True)
         host = QWidget()
         root = QVBoxLayout(host)
-        root.setContentsMargins(22, 18, 22, 24)
-        root.setSpacing(14)
+        root.setContentsMargins(16, 14, 16, 18)
+        root.setSpacing(12)
 
         card = QFrame()
         card.setProperty("card", "surface")
-        cl = QHBoxLayout(card)
-        cl.setContentsMargins(16, 14, 16, 14)
-        cl.setSpacing(14)
-        cl.addWidget(IconBadge("apk", "emerald"))
+        self._apk_hdr_lay = QBoxLayout(QBoxLayout.Direction.LeftToRight, card)
+        self._apk_hdr_lay.setContentsMargins(16, 14, 16, 14)
+        self._apk_hdr_lay.setSpacing(12)
+        h_in = QHBoxLayout()
+        h_in.setSpacing(12)
+        h_in.addWidget(IconBadge("apk", "emerald"))
         t = QVBoxLayout()
         t1 = QLabel("Install & Update APK Otomatis")
         t1.setProperty("role", "pageTitle")
+        t1.setWordWrap(True)
         t2 = QLabel("Pilih 1 atau beberapa file .apk untuk STB aktif (otomatis silent via Root pm install, atau fallback ADB untuk STB non-root). Untuk 10+ STB sekaligus, gunakan Batch Install APK di Daftar STB.")
         t2.setProperty("role", "pageSub")
         t2.setWordWrap(True)
         t.addWidget(t1)
         t.addWidget(t2)
-        cl.addLayout(t, 1)
+        h_in.addLayout(t, 1)
+        self._apk_hdr_lay.addLayout(h_in, 1)
         self.apk_pick_btn = _make_btn("Pilih File APK", "emerald")
         self.apk_pick_btn.clicked.connect(self._on_install_apk)
-        cl.addWidget(self.apk_pick_btn)
+        self._apk_hdr_lay.addWidget(self.apk_pick_btn)
         root.addWidget(card)
 
         # Smart APK Inspector Queue Card
@@ -3595,23 +3942,22 @@ class RifStbControlWindow(QMainWindow):
         hl.addLayout(self.apk_hist_lay)
         root.addWidget(hc)
         root.addStretch(1)
-        sc.setWidget(host)
-        return sc
+        return _make_scroll_page(host)
 
     # ------------------------------------------------------------------
     # PAGE 5: REMOTE TV
     # ------------------------------------------------------------------
     def _build_remote_page(self) -> QWidget:
-        sc = QScrollArea()
-        sc.setWidgetResizable(True)
         host = QWidget()
-        outer = QHBoxLayout(host)
-        outer.setContentsMargins(22, 18, 22, 24)
-        outer.setSpacing(16)
+        outer = QBoxLayout(QBoxLayout.Direction.LeftToRight, host)
+        outer.setContentsMargins(16, 14, 16, 18)
+        outer.setSpacing(14)
+        self._remote_outer_lay = outer
 
         left = QFrame()
         left.setProperty("card", "surface")
-        left.setFixedWidth(340)
+        left.setFixedWidth(320)
+        self._remote_left_card = left
         ll = QVBoxLayout(left)
         ll.setContentsMargins(16, 16, 16, 16)
         ll.setSpacing(12)
@@ -3688,7 +4034,7 @@ class RifStbControlWindow(QMainWindow):
         self.tv_text_edit.setPlaceholderText("Ketik teks lalu tekan Enter...")
         self.tv_text_edit.returnPressed.connect(lambda: self._on_send_text(True))
         tcl.addWidget(self.tv_text_edit)
-        tb = QHBoxLayout()
+        tb = FlowLayout(h_spacing=8, v_spacing=6)
         for lbl, kind, cb in [
             ("Kirim Teks", "secondary", lambda: self._on_send_text(False)),
             ("Kirim + Enter", "primary", lambda: self._on_send_text(True)),
@@ -3697,7 +4043,6 @@ class RifStbControlWindow(QMainWindow):
             b = _make_btn(lbl, kind)
             b.clicked.connect(cb)
             tb.addWidget(b)
-        tb.addStretch(1)
         tcl.addLayout(tb)
         right.addWidget(tc)
 
@@ -3746,21 +4091,19 @@ class RifStbControlWindow(QMainWindow):
         self.tv_notice_body.returnPressed.connect(self._on_send_tv_notice)
         mcl.addWidget(self.tv_notice_title)
         mcl.addWidget(self.tv_notice_body)
-        mb = QHBoxLayout()
+        mb = FlowLayout(h_spacing=8, v_spacing=6)
         b_sn = _make_btn("Tampilkan Banner di TV", "emerald")
         b_sn.clicked.connect(self._on_send_tv_notice)
         b_cn = _make_btn("Tutup Banner TV", "secondary")
         b_cn.clicked.connect(self._on_dismiss_tv_notice)
         mb.addWidget(b_sn)
         mb.addWidget(b_cn)
-        mb.addStretch(1)
         mcl.addLayout(mb)
         right.addWidget(mc)
 
         right.addStretch(1)
         outer.addLayout(right, 1)
-        sc.setWidget(host)
-        return sc
+        return _make_scroll_page(host)
 
     def keyPressEvent(self, ev) -> None:
         if self._active_page_key == "remote":
@@ -3819,34 +4162,34 @@ class RifStbControlWindow(QMainWindow):
     # PAGE 5B: KUNCI STB, TIMER TIDUR & JADWAL JAM MALAM (MODERN v7.0 REDESIGN)
     # ------------------------------------------------------------------
     def _build_lock_page(self) -> QWidget:
-        sc = QScrollArea()
-        sc.setWidgetResizable(True)
         host = QWidget()
         root = QVBoxLayout(host)
-        root.setContentsMargins(22, 18, 22, 24)
-        root.setSpacing(14)
+        root.setContentsMargins(16, 14, 16, 18)
+        root.setSpacing(12)
 
         # 1. MODERN LOCK STATUS HERO CARD
         self.lock_hero_card = QFrame()
         self.lock_hero_card.setProperty("card", "lockHeroOpen")
         ll = QVBoxLayout(self.lock_hero_card)
-        ll.setContentsMargins(18, 16, 18, 16)
-        ll.setSpacing(12)
+        ll.setContentsMargins(16, 14, 16, 14)
+        ll.setSpacing(10)
 
-        top = QHBoxLayout()
-        top.setSpacing(14)
-        top.addWidget(IconBadge("key", "emerald"))
+        top = QBoxLayout(QBoxLayout.Direction.LeftToRight)
+        top.setSpacing(12)
+        self._lock_top_lay = top
+        top_l = QHBoxLayout()
+        top_l.setSpacing(12)
+        top_l.addWidget(IconBadge("key", "emerald"))
         htxt = QVBoxLayout()
         htxt.setSpacing(3)
-        hline = QHBoxLayout()
-        hline.setSpacing(8)
+        hline = FlowLayout(h_spacing=8, v_spacing=4)
         self.lock_hero_title = QLabel("STB Normal — Semua Aplikasi Aktif")
         self.lock_hero_title.setProperty("role", "pageTitle")
+        self.lock_hero_title.setWordWrap(True)
         self.lock_status_badge = QLabel("Normal / Terbuka")
         self.lock_status_badge.setProperty("badge", "online")
         hline.addWidget(self.lock_hero_title)
         hline.addWidget(self.lock_status_badge)
-        hline.addStretch(1)
         htxt.addLayout(hline)
 
         self.lock_detail_lbl = QLabel("Tailscale, ADB, & akses admin tetap aktif 100% walaupun STB dikunci. Klik 'Cek Status' untuk membaca status dari STB.")
@@ -3858,17 +4201,20 @@ class RifStbControlWindow(QMainWindow):
         self.lock_due_meta_lbl.setProperty("role", "muted")
         self.lock_due_meta_lbl.setWordWrap(True)
         htxt.addWidget(self.lock_due_meta_lbl)
-        top.addLayout(htxt, 1)
+        top_l.addLayout(htxt, 1)
+        top.addLayout(top_l, 1)
 
+        top_btns = FlowLayout(h_spacing=6, v_spacing=6)
         b_chk = _make_btn("Cek Status", "secondary")
         b_chk.clicked.connect(self._load_lock_state)
         self.lock_primary_btn = _make_btn("Kunci STB Sekarang", "danger")
         self.lock_primary_btn.clicked.connect(self._on_lock_primary_clicked)
         self.lock_unlock_btn = _make_btn("Buka Kunci STB", "emerald")
         self.lock_unlock_btn.clicked.connect(self._on_unlock_stb)
-        top.addWidget(b_chk)
-        top.addWidget(self.lock_primary_btn)
-        top.addWidget(self.lock_unlock_btn)
+        top_btns.addWidget(b_chk)
+        top_btns.addWidget(self.lock_primary_btn)
+        top_btns.addWidget(self.lock_unlock_btn)
+        top.addLayout(top_btns)
         ll.addLayout(top)
 
         self.lock_loading = ModernLoadingBannerWidget(
@@ -3881,10 +4227,9 @@ class RifStbControlWindow(QMainWindow):
         cfg_p.setProperty("card", "subPanel")
         cpl = QVBoxLayout(cfg_p)
         cpl.setContentsMargins(12, 10, 12, 10)
-        cpl.setSpacing(10)
+        cpl.setSpacing(9)
 
-        mrow = QHBoxLayout()
-        mrow.setSpacing(8)
+        mrow = FlowLayout(h_spacing=8, v_spacing=6)
         mk = QLabel("MODE KUNCI:")
         mk.setProperty("role", "kicker")
         mrow.addWidget(mk)
@@ -3901,47 +4246,56 @@ class RifStbControlWindow(QMainWindow):
         self.lock_mode_sleep_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.lock_mode_sleep_btn.clicked.connect(lambda: self._set_lock_mode_ui("sleep"))
 
-        mrow.addWidget(self.lock_mode_banner_btn)
-        mrow.addWidget(self.lock_mode_sleep_btn)
-        mrow.addStretch(1)
         b_sd = _make_btn("Matikan STB", "danger")
         b_sd.clicked.connect(self._on_shutdown_stb)
+        mrow.addWidget(self.lock_mode_banner_btn)
+        mrow.addWidget(self.lock_mode_sleep_btn)
         mrow.addWidget(b_sd)
         cpl.addLayout(mrow)
 
-        rrow = QHBoxLayout()
-        rrow.setSpacing(8)
+        self._lock_reason_lay = QBoxLayout(QBoxLayout.Direction.LeftToRight)
+        self._lock_reason_lay.setSpacing(8)
         self.lock_reason_edit = QLineEdit()
         self.lock_reason_edit.setPlaceholderText("Alasan kunci / catatan di banner TV (mis. Sewa jatuh tempo)")
-        rrow.addWidget(self.lock_reason_edit, 1)
+        self._lock_reason_lay.addWidget(self.lock_reason_edit, 1)
+        r_presets = FlowLayout(h_spacing=6, v_spacing=5)
         for pr in ("Sewa Jatuh Tempo", "Waktunya Tidur", "STB Dalam Perbaikan"):
             rb = _make_btn(pr, "secondary")
             rb.clicked.connect(lambda _=False, t=pr: self.lock_reason_edit.setText(t))
-            rrow.addWidget(rb)
-        cpl.addLayout(rrow)
+            r_presets.addWidget(rb)
+        self._lock_reason_lay.addLayout(r_presets)
+        cpl.addLayout(self._lock_reason_lay)
 
-        irow = QHBoxLayout()
-        irow.setSpacing(8)
+        self._lock_img_lay = QBoxLayout(QBoxLayout.Direction.LeftToRight)
+        self._lock_img_lay.setSpacing(8)
+        i_txt = QHBoxLayout()
+        i_txt.setSpacing(8)
         ik = QLabel("GAMBAR BANNER TV (OPSIONAL):")
         ik.setProperty("role", "kicker")
-        irow.addWidget(ik)
+        i_txt.addWidget(ik)
         self.lock_img_lbl = QLabel("Mengikuti foto QRIS template (atau tanpa gambar)")
         self.lock_img_lbl.setProperty("role", "muted")
-        irow.addWidget(self.lock_img_lbl, 1)
+        self.lock_img_lbl.setWordWrap(True)
+        i_txt.addWidget(self.lock_img_lbl, 1)
+        self._lock_img_lay.addLayout(i_txt, 1)
+        i_btns = QHBoxLayout()
+        i_btns.setSpacing(6)
         b_limg = _make_btn("Pilih Gambar / Foto", "primary")
         b_limg.clicked.connect(self._on_pick_lock_image)
         self.lock_img_clr_btn = _make_btn("Hapus", "secondary")
         self.lock_img_clr_btn.hide()
         self.lock_img_clr_btn.clicked.connect(self._on_clear_lock_image)
-        irow.addWidget(b_limg)
-        irow.addWidget(self.lock_img_clr_btn)
-        cpl.addLayout(irow)
+        i_btns.addWidget(b_limg)
+        i_btns.addWidget(self.lock_img_clr_btn)
+        self._lock_img_lay.addLayout(i_btns)
+        cpl.addLayout(self._lock_img_lay)
         ll.addWidget(cfg_p)
         root.addWidget(self.lock_hero_card)
 
-        # 2. TWO BALANCED CARDS: TIMER + 24H NIGHT SCHEDULE
-        cols = QHBoxLayout()
-        cols.setSpacing(14)
+        # 2. TWO BALANCED CARDS: TIMER + 24H NIGHT SCHEDULE (stacks cleanly on narrow screens)
+        cols = QBoxLayout(QBoxLayout.Direction.LeftToRight)
+        cols.setSpacing(12)
+        self._lock_cols_lay = cols
 
         # Left: Timer
         tc = QFrame()
@@ -3981,7 +4335,7 @@ class RifStbControlWindow(QMainWindow):
         tcl.addLayout(tchips)
 
         self.timer_action_keys = ["lock_sleep", "sleep", "shutdown"]
-        self.timer_action_combo = QComboBox()
+        self.timer_action_combo = _compact_combo(QComboBox(), 16)
         self.timer_action_combo.addItems([
             "Kunci Semua App + Tidurkan Layar",
             "Hanya Tidurkan Layar (Sleep)",
@@ -4093,8 +4447,7 @@ class RifStbControlWindow(QMainWindow):
         root.addWidget(selc)
 
         root.addStretch(1)
-        sc.setWidget(host)
-        return sc
+        return _make_scroll_page(host)
 
     def _set_lock_mode_ui(self, mode: str) -> None:
         self._lock_mode_selected = mode
@@ -4343,24 +4696,32 @@ class RifStbControlWindow(QMainWindow):
     # PAGE 6: FILE EXPLORER & SYSTEM INFO
     # ------------------------------------------------------------------
     def _build_files_system_page(self) -> QWidget:
-        sc = QScrollArea()
-        sc.setWidgetResizable(True)
         host = QWidget()
         root = QVBoxLayout(host)
-        root.setContentsMargins(22, 18, 22, 24)
-        root.setSpacing(14)
+        root.setContentsMargins(16, 14, 16, 18)
+        root.setSpacing(12)
 
         fc = QFrame()
         fc.setProperty("card", "surface")
         fl = QVBoxLayout(fc)
-        fl.setContentsMargins(16, 14, 16, 14)
-        fl.setSpacing(10)
+        fl.setContentsMargins(14, 12, 14, 12)
+        fl.setSpacing(9)
 
         ft = QHBoxLayout()
+        ft.setSpacing(8)
         ft.addWidget(IconBadge("folder", "sky", small=True))
         fk = QLabel("FILE EXPLORER STB")
         fk.setProperty("role", "kicker")
         ft.addWidget(fk, 1)
+        b_mkdir = _make_btn("Folder Baru", "secondary")
+        b_mkdir.clicked.connect(self._on_mkdir_remote)
+        ft.addWidget(b_mkdir)
+        b_up = _make_btn("Upload", "primary")
+        b_up.clicked.connect(lambda: self._on_push_file(target_dir=self._current_remote_dir))
+        ft.addWidget(b_up)
+        fl.addLayout(ft)
+
+        qdirs = FlowLayout(h_spacing=6, v_spacing=5)
         for lbl, d in [
             ("Download", "/sdcard/Download"),
             ("Internal", "/sdcard"),
@@ -4370,14 +4731,8 @@ class RifStbControlWindow(QMainWindow):
         ]:
             b = _make_btn(lbl, "secondary")
             b.clicked.connect(lambda _=False, t=d: self._load_remote_dir(t))
-            ft.addWidget(b)
-        b_mkdir = _make_btn("Folder Baru", "secondary")
-        b_mkdir.clicked.connect(self._on_mkdir_remote)
-        ft.addWidget(b_mkdir)
-        b_up = _make_btn("Upload", "primary")
-        b_up.clicked.connect(lambda: self._on_push_file(target_dir=self._current_remote_dir))
-        ft.addWidget(b_up)
-        fl.addLayout(ft)
+            qdirs.addWidget(b)
+        fl.addLayout(qdirs)
 
         self.files_loading = ModernLoadingBannerWidget(
             "Membaca Isi Folder STB...",
@@ -4385,22 +4740,32 @@ class RifStbControlWindow(QMainWindow):
         )
         fl.addWidget(self.files_loading)
 
-        pr = QHBoxLayout()
+        self._files_path_lay = QBoxLayout(QBoxLayout.Direction.LeftToRight)
+        self._files_path_lay.setSpacing(8)
+        p_left = QHBoxLayout()
+        p_left.setSpacing(6)
         b_parent = _make_btn("Naik", "secondary")
         b_parent.clicked.connect(self._on_file_go_up)
         self.path_lbl = QLabel(self._current_remote_dir)
         self.path_lbl.setProperty("role", "monoChip")
+        self.path_lbl.setMinimumWidth(0)
+        p_left.addWidget(b_parent)
+        p_left.addWidget(self.path_lbl, 1)
+        self._files_path_lay.addLayout(p_left, 1)
+
+        p_right = QHBoxLayout()
+        p_right.setSpacing(6)
         self.files_search_edit = QLineEdit()
         self.files_search_edit.setPlaceholderText("Cari file/folder...")
-        self.files_search_edit.setFixedWidth(200)
+        self.files_search_edit.setMinimumWidth(110)
+        self.files_search_edit.setMaximumWidth(220)
         self.files_search_edit.textChanged.connect(lambda _: self._filter_remote_dir_ui())
         b_ref = _make_btn("Refresh", "secondary")
         b_ref.clicked.connect(lambda: self._load_remote_dir(self._current_remote_dir))
-        pr.addWidget(b_parent)
-        pr.addWidget(self.path_lbl, 1)
-        pr.addWidget(self.files_search_edit)
-        pr.addWidget(b_ref)
-        fl.addLayout(pr)
+        p_right.addWidget(self.files_search_edit, 1)
+        p_right.addWidget(b_ref)
+        self._files_path_lay.addLayout(p_right)
+        fl.addLayout(self._files_path_lay)
 
         fsc = QScrollArea()
         fsc.setWidgetResizable(True)
@@ -4435,29 +4800,35 @@ class RifStbControlWindow(QMainWindow):
         )
         sl.addWidget(self.sys_loading)
 
-        grid = QGridLayout()
-        grid.setSpacing(10)
+        self._sys_grid = QGridLayout()
+        self._sys_grid.setSpacing(10)
+        self._sys_items: list[QWidget] = []
         self._sys_vals: dict[str, QLabel] = {}
         fields = [
             ("model", "Model"), ("board", "Chipset / Board"), ("android", "OS / SDK"), ("abi", "Arsitektur"),
             ("kernel", "Kernel"), ("cpu", "CPU Freq"), ("res", "Resolusi HDMI"), ("lan_ip", "IP LAN"),
             ("ts_ip", "IP Tailscale"), ("root", "Root / Magisk"), ("tailscaled", "Daemon Tailscale"),
         ]
-        for idx, (key, title) in enumerate(fields):
-            box = QVBoxLayout()
+        for key, title in fields:
+            cell = QWidget()
+            cell.setMinimumWidth(0)
+            box = QVBoxLayout(cell)
+            box.setContentsMargins(0, 0, 0, 0)
             box.setSpacing(2)
             kl = QLabel(title)
             kl.setProperty("role", "kvKey")
             vl = QLabel("—")
             vl.setProperty("role", "kvVal")
+            vl.setWordWrap(True)
             vl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
             box.addWidget(kl)
             box.addWidget(vl)
-            grid.addLayout(box, idx // 4, idx % 4)
+            self._sys_items.append(cell)
             self._sys_vals[key] = vl
-        sl.addLayout(grid)
+        _reflow_grid(self._sys_grid, self._sys_items, 4)
+        sl.addLayout(self._sys_grid)
 
-        mr = QHBoxLayout()
+        mr = FlowLayout(h_spacing=6, v_spacing=6)
         for lbl, kind, cb in [
             ("Log Tailscale", "secondary", self._on_view_tailscale_log),
             ("Log Magisk", "secondary", self._on_view_magisk_log),
@@ -4468,7 +4839,6 @@ class RifStbControlWindow(QMainWindow):
             b = _make_btn(lbl, kind)
             b.clicked.connect(cb)
             mr.addWidget(b)
-        mr.addStretch(1)
         sl.addLayout(mr)
         root.addWidget(sysc)
 
@@ -4482,14 +4852,16 @@ class RifStbControlWindow(QMainWindow):
         nh.addWidget(IconBadge("vpn", "teal", small=True))
         nk = QLabel("JARINGAN, PRIVATE DNS (BLOKIR IKLAN), LAYAR HDMI & BOOT APP")
         nk.setProperty("role", "kicker")
+        nk.setWordWrap(True)
         nh.addWidget(nk, 1)
         b_rn = _make_btn("Muat Info", "secondary")
         b_rn.clicked.connect(self._load_network_and_display_info)
         nh.addWidget(b_rn)
         nl.addLayout(nh)
 
-        ncols = QHBoxLayout()
+        ncols = QBoxLayout(QBoxLayout.Direction.LeftToRight)
         ncols.setSpacing(10)
+        self._net_cols_lay = ncols
 
         # Panel 1: Wi-Fi / DNS / Ping
         pw = QFrame()
@@ -4504,7 +4876,7 @@ class RifStbControlWindow(QMainWindow):
         self.net_wifi_lbl.setWordWrap(True)
         pwl.addWidget(wk)
         pwl.addWidget(self.net_wifi_lbl)
-        drow = QHBoxLayout()
+        drow = FlowLayout(h_spacing=5, v_spacing=5)
         for ld, md, hd in [
             ("AdGuard DNS", "hostname", "dns.adguard-dns.com"),
             ("Cloudflare", "hostname", "1dot1dot1dot1.cloudflare-dns.com"),
@@ -4532,13 +4904,13 @@ class RifStbControlWindow(QMainWindow):
         self.net_disp_lbl.setWordWrap(True)
         pdl.addWidget(dk)
         pdl.addWidget(self.net_disp_lbl)
-        rrow = QHBoxLayout()
+        rrow = FlowLayout(h_spacing=5, v_spacing=5)
         for lr, sz in [("1080p", "1920x1080"), ("720p", "1280x720"), ("Reset Res", "reset")]:
             br = _make_btn(lr, "secondary")
             br.clicked.connect(lambda _=False, s=sz: self._on_set_display_size(s))
             rrow.addWidget(br)
         pdl.addLayout(rrow)
-        dprow = QHBoxLayout()
+        dprow = FlowLayout(h_spacing=5, v_spacing=5)
         for ldp, dv in [("DPI 240", "240"), ("DPI 320", "320"), ("Reset DPI", "reset")]:
             bdp = _make_btn(ldp, "secondary")
             bdp.clicked.connect(lambda _=False, v=dv: self._on_set_display_dpi(v))
@@ -4559,7 +4931,7 @@ class RifStbControlWindow(QMainWindow):
         self.net_boot_lbl.setWordWrap(True)
         pbl.addWidget(bk)
         pbl.addWidget(self.net_boot_lbl)
-        brow = QHBoxLayout()
+        brow = FlowLayout(h_spacing=6, v_spacing=5)
         b_ga = _make_btn("Pilih dari App", "emerald")
         b_ga.clicked.connect(lambda: self._switch_page("apps"))
         b_cb = _make_btn("Matikan", "secondary")
@@ -4573,8 +4945,7 @@ class RifStbControlWindow(QMainWindow):
         root.addWidget(netc)
 
         root.addStretch(1)
-        sc.setWidget(host)
-        return sc
+        return _make_scroll_page(host)
 
     def _load_network_and_display_info(self) -> None:
         serial = self._require_connected()
@@ -4654,20 +5025,20 @@ class RifStbControlWindow(QMainWindow):
     # PAGE 6A-2: WALLPAPER STB STUDIO (PREVIEW, PRESET HD & GALERI STB)
     # ------------------------------------------------------------------
     def _build_wallpaper_page(self) -> QWidget:
-        sc = QScrollArea()
-        sc.setWidgetResizable(True)
         host = QWidget()
         root = QVBoxLayout(host)
-        root.setContentsMargins(20, 16, 20, 22)
+        root.setContentsMargins(16, 14, 16, 18)
         root.setSpacing(12)
 
         # Header & Quick Actions
-        top = QHBoxLayout()
-        top.setSpacing(8)
+        top = QBoxLayout(QBoxLayout.Direction.LeftToRight)
+        top.setSpacing(10)
+        self._wp_top_lay = top
         tbox = QVBoxLayout()
         tbox.setSpacing(2)
         h1 = QLabel("Wallpaper Layar TV STB")
         h1.setProperty("role", "heroTitle")
+        h1.setWordWrap(True)
         sub = QLabel(
             "Lihat wallpaper aktif, pilih koleksi HD siap pakai, atau unggah gambar sendiri dari PC (aman anti-bootloop, Android 7–14)."
         )
@@ -4677,6 +5048,7 @@ class RifStbControlWindow(QMainWindow):
         tbox.addWidget(sub)
         top.addLayout(tbox, 1)
 
+        wp_acts = FlowLayout(h_spacing=6, v_spacing=6)
         b_pick = _make_btn("Upload Foto PC", "primary")
         b_pick.clicked.connect(self._on_wp_pick_local)
         b_ref = _make_btn("Refresh", "secondary")
@@ -4688,16 +5060,18 @@ class RifStbControlWindow(QMainWindow):
         self.wp_restore_btn.setEnabled(False)
         self.wp_restore_btn.clicked.connect(self._on_wp_restore_original)
         for b in (b_pick, b_ref, self.wp_save_btn, self.wp_restore_btn):
-            top.addWidget(b)
+            wp_acts.addWidget(b)
+        top.addLayout(wp_acts)
         root.addLayout(top)
 
         self.wp_loading = ModernLoadingBannerWidget()
         self.wp_loading.hide()
         root.addWidget(self.wp_loading)
 
-        # Studio Top Row: Active Preview + Apply Controls
-        studio = QHBoxLayout()
+        # Studio Top Row: Active Preview + Apply Controls (auto-stacks cleanly on narrow screens)
+        studio = QBoxLayout(QBoxLayout.Direction.LeftToRight)
         studio.setSpacing(12)
+        self._wp_studio_lay = studio
 
         prev_card = QFrame()
         prev_card.setProperty("card", "surface")
@@ -4795,10 +5169,11 @@ class RifStbControlWindow(QMainWindow):
         cl.addWidget(self.wp_selected_lbl)
 
         form = QFormLayout()
+        form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
         form.setSpacing(8)
-        self.wp_target_combo = QComboBox()
+        self.wp_target_combo = _compact_combo(QComboBox(), 14)
         self.wp_target_combo.addItems(["Layar Utama (Home TV)", "Layar Utama + Lockscreen"])
-        self.wp_fit_combo = QComboBox()
+        self.wp_fit_combo = _compact_combo(QComboBox(), 14)
         self.wp_fit_combo.addItems(["Isi Layar Penuh 16:9 (Cover — Disarankan)", "Muat Utuh Tanpa Potong (Fit)"])
         form.addRow("Target Layar:", self.wp_target_combo)
         form.addRow("Mode 16:9:", self.wp_fit_combo)
@@ -4837,10 +5212,13 @@ class RifStbControlWindow(QMainWindow):
 
         pgrid = QGridLayout()
         pgrid.setSpacing(10)
+        self._wp_preset_grid = pgrid
+        self._wp_preset_cards: list[QWidget] = []
         for idx, preset in enumerate(PRESET_WALLPAPERS):
             thumb_p = render_preset_wallpaper(preset, 260, 146)
             item_card = QFrame()
             item_card.setProperty("card", "wpPreset")
+            item_card.setMinimumWidth(0)
             il = QVBoxLayout(item_card)
             il.setContentsMargins(9, 9, 9, 9)
             il.setSpacing(6)
@@ -4871,7 +5249,8 @@ class RifStbControlWindow(QMainWindow):
             pb.addWidget(b_prv, 1)
             pb.addWidget(b_use, 1)
             il.addLayout(pb)
-            pgrid.addWidget(item_card, idx // 3, idx % 3)
+            self._wp_preset_cards.append(item_card)
+        _reflow_grid(pgrid, self._wp_preset_cards, 3)
         pcl.addLayout(pgrid)
         root.addWidget(pcard)
 
@@ -4884,6 +5263,7 @@ class RifStbControlWindow(QMainWindow):
         sh = QHBoxLayout()
         sk = QLabel("DAFTAR GAMBAR DI INTERNAL STORAGE STB (/sdcard/ — JPG, JPEG, PNG, WebP)")
         sk.setProperty("role", "kicker")
+        sk.setWordWrap(True)
         self.wp_count_lbl = QLabel("0 file")
         self.wp_count_lbl.setProperty("role", "muted")
         sh.addWidget(sk, 1)
@@ -4901,14 +5281,15 @@ class RifStbControlWindow(QMainWindow):
         root.addWidget(scard)
         root.addStretch(1)
 
-        sc.setWidget(host)
-        return sc
+        return _make_scroll_page(host)
 
     def _set_wp_preview_image(self, img_path: str) -> None:
+        self._wp_last_preview_path = img_path
+        pw, ph = self._wp_preview_dims
         pm = QPixmap(img_path)
         if not pm.isNull():
             self.wp_preview_lbl.setPixmap(
-                pm.scaled(368, 207, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+                pm.scaled(pw, ph, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
             )
             self.wp_preview_lbl.setText("")
             self.wp_preview_stack.setCurrentIndex(0)
@@ -5315,60 +5696,64 @@ class RifStbControlWindow(QMainWindow):
     # PAGE 6B: CEK PEMBARUAN & 1-KLIK AUTO-UPDATER (MODERN v7.2 REDESIGN)
     # ------------------------------------------------------------------
     def _build_updates_page(self) -> QWidget:
-        sc = QScrollArea()
-        sc.setWidgetResizable(True)
         host = QWidget()
         root = QVBoxLayout(host)
-        root.setContentsMargins(22, 18, 22, 24)
-        root.setSpacing(14)
+        root.setContentsMargins(16, 14, 16, 18)
+        root.setSpacing(12)
 
         # 1. MODERN GRADIENT HERO CARD
         self.upd_hero_card = QFrame()
         self.upd_hero_card.setProperty("card", "updateHeroLatest")
         hl_outer = QVBoxLayout(self.upd_hero_card)
-        hl_outer.setContentsMargins(20, 18, 20, 18)
-        hl_outer.setSpacing(14)
+        hl_outer.setContentsMargins(16, 14, 16, 14)
+        hl_outer.setSpacing(12)
 
-        hl = QHBoxLayout()
-        hl.setSpacing(16)
+        hl = QBoxLayout(QBoxLayout.Direction.LeftToRight)
+        hl.setSpacing(12)
+        self._upd_hero_top_lay = hl
+
+        hl_l = QHBoxLayout()
+        hl_l.setSpacing(14)
         if self._icon_png.exists():
             pic = QLabel()
-            pic.setPixmap(QPixmap(str(self._icon_png)).scaled(56, 56, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
-            hl.addWidget(pic)
+            pic.setPixmap(QPixmap(str(self._icon_png)).scaled(52, 52, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
+            hl_l.addWidget(pic, 0, Qt.AlignmentFlag.AlignTop)
         else:
-            hl.addWidget(IconBadge("vpn", "sky"))
+            hl_l.addWidget(IconBadge("vpn", "sky"))
 
         ht = QVBoxLayout()
         ht.setSpacing(4)
-        hl1 = QHBoxLayout()
-        hl1.setSpacing(10)
+        hl1 = FlowLayout(h_spacing=8, v_spacing=4)
         t1 = QLabel(__app_name__)
         t1.setProperty("role", "pageTitle")
         self.upd_status_badge = QLabel("Memeriksa...")
         self.upd_status_badge.setProperty("badge", "checking")
         hl1.addWidget(t1)
         hl1.addWidget(self.upd_status_badge)
-        hl1.addStretch(1)
         ht.addLayout(hl1)
         self.upd_sub_lbl = QLabel("Pembaruan dicek otomatis secara realtime. Bila ada versi baru, kamu bisa memasangnya dalam 1 klik tanpa repot.")
         self.upd_sub_lbl.setProperty("role", "pageSub")
         self.upd_sub_lbl.setWordWrap(True)
         ht.addWidget(self.upd_sub_lbl)
-        hl.addLayout(ht, 1)
+        hl_l.addLayout(ht, 1)
+        hl.addLayout(hl_l, 1)
 
+        upd_btns = FlowLayout(h_spacing=6, v_spacing=6)
         self.upd_install_btn = _make_btn("Pasang Update Otomatis", "emerald")
         self.upd_install_btn.hide()
         self.upd_install_btn.clicked.connect(self._on_install_app_update)
-        hl.addWidget(self.upd_install_btn)
+        upd_btns.addWidget(self.upd_install_btn)
 
         self.upd_check_btn = _make_btn("Cek Sekarang", "primary")
         self.upd_check_btn.clicked.connect(lambda: self._check_for_updates(manual=True, force=True))
-        hl.addWidget(self.upd_check_btn)
+        upd_btns.addWidget(self.upd_check_btn)
+        hl.addLayout(upd_btns)
         hl_outer.addLayout(hl)
 
-        # 3 Clean Meta Tiles inside Hero
-        meta_row = QHBoxLayout()
+        # 3 Clean Meta Tiles inside Hero (stacks cleanly on compact screens)
+        meta_row = QBoxLayout(QBoxLayout.Direction.LeftToRight)
         meta_row.setSpacing(10)
+        self._upd_meta_lay = meta_row
 
         def _upd_meta(kicker: str, initial: str) -> QLabel:
             b = QFrame()
@@ -5438,8 +5823,7 @@ class RifStbControlWindow(QMainWindow):
         dl.addStretch(1)
 
         root.addWidget(dc, 1)
-        sc.setWidget(host)
-        return sc
+        return _make_scroll_page(host)
 
     def _render_update_highlights(self, items: list[tuple[str, str]], fallback_text: str) -> None:
         if not hasattr(self, "upd_highlights_lay"):
@@ -5516,23 +5900,22 @@ class RifStbControlWindow(QMainWindow):
     # PAGE 7: SETTINGS
     # ------------------------------------------------------------------
     def _build_settings_page(self) -> QWidget:
-        sc = QScrollArea()
-        sc.setWidgetResizable(True)
         host = QWidget()
         root = QVBoxLayout(host)
-        root.setContentsMargins(22, 18, 22, 24)
-        root.setSpacing(14)
+        root.setContentsMargins(16, 14, 16, 18)
+        root.setSpacing(12)
 
         # Power & Polling
         c1 = QFrame()
         c1.setProperty("card", "surface")
         f1 = QFormLayout(c1)
-        f1.setContentsMargins(16, 14, 16, 14)
+        f1.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
+        f1.setContentsMargins(14, 12, 14, 12)
         f1.setSpacing(10)
         k1 = QLabel("KEBIJAKAN HEMAT DAYA STB (DEFAULT 0% LOOP)")
         k1.setProperty("role", "kicker")
         f1.addRow(k1)
-        self.auto_ref_chk = QCheckBox("Aktifkan Auto-Refresh Berkala (opsional — biarkan mati untuk 0% loop)")
+        self.auto_ref_chk = QCheckBox("Aktifkan Auto-Refresh Berkala (biarkan mati untuk 0% loop)")
         self.auto_ref_chk.toggled.connect(self._on_settings_changed)
         self.pause_unfocus_chk = QCheckBox("Jeda Auto-Refresh saat jendela tidak aktif")
         self.pause_unfocus_chk.toggled.connect(self._on_settings_changed)
@@ -5540,7 +5923,7 @@ class RifStbControlWindow(QMainWindow):
         self.interval_spin.setRange(10, 180)
         self.interval_spin.setSingleStep(5)
         self.interval_spin.valueChanged.connect(self._on_settings_changed)
-        self.hw_accel_chk = QCheckBox("Akselerasi Perangkat Keras (GPU Direct3D 11 — berlaku setelah buka ulang)")
+        self.hw_accel_chk = QCheckBox("Akselerasi GPU Direct3D 11 (berlaku setelah buka ulang)")
         self.hw_accel_chk.toggled.connect(self._on_settings_changed)
         f1.addRow(self.auto_ref_chk)
         f1.addRow(self.pause_unfocus_chk)
@@ -5552,13 +5935,14 @@ class RifStbControlWindow(QMainWindow):
         c2 = QFrame()
         c2.setProperty("card", "surface")
         f2 = QFormLayout(c2)
-        f2.setContentsMargins(16, 14, 16, 14)
+        f2.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
+        f2.setContentsMargins(14, 12, 14, 12)
         f2.setSpacing(10)
         k2 = QLabel("REMOTE LAYAR SCRCPY (PINTAR ADAPTIF & ANTI-FORCE CLOSE)")
         k2.setProperty("role", "kicker")
         f2.addRow(k2)
         self.preset_keys = ["fast", "relay", "ultra", "balanced", "hd", "custom"]
-        self.preset_combo = QComboBox()
+        self.preset_combo = _compact_combo(QComboBox(), 18)
         self.preset_combo.addItems([
             "Pintar Adaptif (Disarankan — otomatis bedakan Relay/Tethering vs Direct/LAN)",
             "Khusus Relay / Tethering HP (512p / 500K / 12 FPS + Buffer 90ms)",
@@ -5569,7 +5953,7 @@ class RifStbControlWindow(QMainWindow):
         ])
         self.preset_combo.currentIndexChanged.connect(self._on_settings_changed)
         self.codec_keys = ["auto", "h264_amlogic", "vp8", "h264_sw", "h264", "h265"]
-        self.codec_combo = QComboBox()
+        self.codec_combo = _compact_combo(QComboBox(), 18)
         self.codec_combo.addItems([
             "Otomatis Pintar (Adaptif chipset dan jaringan)",
             "H.264 — Hardware Amlogic (16x16 ringan CPU + auto-fallback VP8)",
@@ -5580,27 +5964,27 @@ class RifStbControlWindow(QMainWindow):
         ])
         self.codec_combo.currentIndexChanged.connect(self._on_settings_changed)
         self.res_keys = ["480", "512", "640", "768", "1080", "0"]
-        self.res_combo = QComboBox()
+        self.res_combo = _compact_combo(QComboBox(), 16)
         self.res_combo.addItems(["480p (Paling ringan)", "512p (16x16 Relay)", "640p (Ringan)", "768p (16x16 HD)", "1080p", "Asli (Original)"])
         self.res_combo.currentIndexChanged.connect(self._on_settings_changed)
         self.bitrate_keys = ["400K", "550K", "1M", "1500K", "2M", "4M", "8M"]
-        self.bitrate_combo = QComboBox()
+        self.bitrate_combo = _compact_combo(QComboBox(), 16)
         self.bitrate_combo.addItems(["400 Kbps (Ultra hemat)", "550 Kbps (Relay)", "1 Mbps", "1.5 Mbps", "2 Mbps", "4 Mbps", "8 Mbps"])
         self.bitrate_combo.currentIndexChanged.connect(self._on_settings_changed)
         self.fps_keys = ["10", "12", "15", "20", "24", "30", "60"]
-        self.fps_combo = QComboBox()
+        self.fps_combo = _compact_combo(QComboBox(), 16)
         self.fps_combo.addItems(["10 FPS (Ultra hemat)", "12 FPS (Relay)", "15 FPS", "20 FPS", "24 FPS", "30 FPS", "60 FPS"])
         self.fps_combo.currentIndexChanged.connect(self._on_settings_changed)
-        self.audio_chk = QCheckBox("Teruskan Audio TV (otomatis aktif hanya untuk Android 11 ke atas)")
+        self.audio_chk = QCheckBox("Teruskan Audio TV (otomatis untuk Android 11+)")
         self.audio_chk.toggled.connect(self._on_settings_changed)
         self.fs_chk = QCheckBox("Akses Layar STB Fullscreen")
         self.fs_chk.toggled.connect(self._on_settings_changed)
         self.awake_chk = QCheckBox("Tetap Nyala (Stay Awake) saat Remote")
         self.awake_chk.toggled.connect(self._on_settings_changed)
-        self.auto_reconn_chk = QCheckBox("Auto-Reconnect (hingga 3x) dan Auto-Fallback VP8 jika Scrcpy putus/crash")
+        self.auto_reconn_chk = QCheckBox("Auto-Reconnect (3x) & Auto-Fallback VP8 jika Scrcpy putus")
         self.auto_reconn_chk.toggled.connect(self._on_settings_changed)
         self.amlogic_osd_chk = QCheckBox(
-            "Anti-Blank Live Video Amlogic (mode OSD/ionvideo agar YouTube & IPTV tidak hitam di Scrcpy — Root Magisk)"
+            "Anti-Blank Live Video Amlogic (mode OSD/ionvideo YouTube & IPTV — Root)"
         )
         self.amlogic_osd_chk.toggled.connect(self._on_settings_changed)
         self.root_chk = QCheckBox("Terminal STB otomatis masuk Root (Magisk su) jika tersedia")
@@ -5623,7 +6007,8 @@ class RifStbControlWindow(QMainWindow):
         c_bill = QFrame()
         c_bill.setProperty("card", "surface")
         fb = QFormLayout(c_bill)
-        fb.setContentsMargins(16, 14, 16, 14)
+        fb.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
+        fb.setContentsMargins(14, 12, 14, 12)
         fb.setSpacing(10)
         kb = QLabel("IDENTITAS TAGIHAN & TEMPLATE BANNER JATUH TEMPO TV")
         kb.setProperty("role", "kicker")
@@ -5707,13 +6092,13 @@ class RifStbControlWindow(QMainWindow):
             l3.addLayout(r)
         ab = QLabel(f"{__app_name__} v{__version__}  •  {__developer__}  •  MIT License")
         ab.setProperty("role", "cardTitle")
+        ab.setWordWrap(True)
         ab.setContentsMargins(0, 8, 0, 0)
         l3.addWidget(ab)
         root.addWidget(c3)
 
         root.addStretch(1)
-        sc.setWidget(host)
-        return sc
+        return _make_scroll_page(host)
 
     # ------------------------------------------------------------------
     # Config & Probing
@@ -6102,7 +6487,6 @@ class RifStbControlWindow(QMainWindow):
                     self._recent_icon_btns[pkg] = chip
                     chip.clicked.connect(lambda _=False, p=pkg: self._run_bg(lambda: launch_app(st.serial, p)))
                     self.recent_apps_lay.addWidget(chip)
-                self.recent_apps_lay.addStretch(1)
                 self.recent_apps_wrap.show()
             else:
                 self.recent_apps_wrap.hide()
@@ -7161,13 +7545,21 @@ def main() -> int:
     app.setStyleSheet(APP_QSS)
     win = RifStbControlWindow()
     if smoke:
-        # Verify every single page switches & lays out cleanly without exceptions
+        # Verify every single page switches, lays out cleanly, and fits small laptops (1366x768 @ 125% = 1092x614, 800x600)
         for key in ("fleet", "billing", "provision", "dashboard", "apps", "apk", "remote", "lock", "files", "wallpaper", "updates", "settings"):
             win._switch_page(key)
         win.show()
+        for w_sz, h_sz in ((1092, 614), (800, 600), (1366, 728), (1600, 900)):
+            win.resize(w_sz, h_sz)
+            win._apply_responsive_layout()
+            app.processEvents()
+        min_w = win.minimumSizeHint().width()
+        if min_w > 780:
+            print(f"WINDOWS_SMOKE_TEST_FAIL: minimumSizeHint width too wide ({min_w}px)")
+            return 2
         QTimer.singleShot(350, app.quit)
         rc = app.exec()
-        print("WINDOWS_SMOKE_TEST_OK")
+        print(f"WINDOWS_SMOKE_TEST_OK min_w={min_w}")
         return rc
     win.showMaximized()
     return app.exec()

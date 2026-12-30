@@ -2,6 +2,15 @@
 
 Catatan perubahan setiap rilis **RIF STB Control** (*Developed by Ruang Rifai*).
 
+## [8.6.0] — Tata Letak Responsif Penuh di Semua Ukuran Layar (Linux & Windows) + Collapsible Sidebar
+- **Anti Terpotong di Laptop Layar Kecil (1366×768, 1280×720, DPI 125%–150%, & Half-Screen Tiling):**
+  - Menghapus batasan lebar minimum berlebih (`ScrollBarAlwaysOff` pada Dashboard Qt6, `QComboBox` tanpa batas minimum, dan `hhomogeneous` pada `Gtk.Stack`) sehingga lebar minimum jendela kini hanya `~620–640 px` (sebelumnya `~1.400 px` yang keluar batas layar laptop Windows).
+  - Menambahkan tombol **`☰` Toggle Sidebar** di Top Bar (Linux `Adw.OverlaySplitView` & Windows Qt6) yang otomatis melipat sidebar di layar sempit (`< 920–960 px`) namun tetap bisa dibuka/tutup 1-klik kapan saja.
+- **Auto-Wrap & Reflow Adaptif di Seluruh 12 Halaman (Linux GTK4 & Windows Qt6):**
+  - **Dashboard:** Chip info Hero (`IP`, `Jalur`, `Ping`, `Uptime`) & daftar *Terakhir Dibuka* kini membungkus otomatis (`FlowLayout` / `Adw.WrapBox`), kartu *Aktif di Layar TV* & *Kondisi Hardware STB* otomatis menumpuk vertikal saat ruang sempit, ukuran 3 gauge ikut menyesuaikan, dan grid 16 tombol *Kontrol Cepat* menyesuaikan otomatis `4 → 3 → 2 kolom`.
+  - **Aplikasi Terinstall, Daftar STB, & Tagihan:** Deretan 4–9 tombol aksi per baris, 7 filter tagihan, 4 kartu KPI, dan toolbar pencarian kini berpindah rapi ke baris bawah tanpa pernah meluber keluar kanan layar.
+  - **Remote, Kunci & Jadwal, File & Sistem, Wallpaper, Pembaruan, Pengaturan, & Pop-up QRIS:** Semua panel 2–3 kolom otomatis menumpuk vertikal di layar kecil, pratinjau wallpaper & grid preset (`3 → 2 → 1 kolom`) serta pop-up QRIS menyesuaikan tinggi layar laptop.
+
 ## [8.5.0] — Fix Preview Wallpaper Live Streaming, Loading Modern "Akses Layar STB", & Anti-Blank Live Video Amlogic (YouTube / IPTV)
 - **Fix Preview Wallpaper Aktif Anti-Hitam & Anti-Timeout (`core/wallpaper.py`):**
   - Mengganti `adb pull` yang macet di koneksi Tailscale lambat dengan streaming `adb exec-out` bertahap + progres persentase/KB langsung di dalam bingkai TV, validasi header gambar & pembersihan otomatis cache rusak, serta auto-recovery ADB 1× bila byte pertama macet.

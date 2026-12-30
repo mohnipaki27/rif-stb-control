@@ -227,6 +227,13 @@ class StudioGauge(Gtk.DrawingArea):
         self.set_hexpand(True)
         self.set_draw_func(self._on_draw)
 
+    def set_gauge_size(self, size: int) -> None:
+        size = max(84, min(144, int(size)))
+        self.set_content_width(size)
+        self.set_content_height(size)
+        self.queue_resize()
+        self.queue_draw()
+
     def set_colors(self, start: tuple[float, float, float], end: tuple[float, float, float]) -> None:
         self.color_start = start
         self.color_end = end
@@ -311,26 +318,27 @@ class StudioGauge(Gtk.DrawingArea):
             cr.arc(dx, dy, 2.8, 0, math.tau)
             cr.fill()
 
+        sc = max(0.72, min(1.05, radius / 52.0))
         cr.select_font_face("Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
-        cr.set_font_size(9.0)
+        cr.set_font_size(max(7.2, 9.0 * sc))
         t_ext = cr.text_extents(self.title)
         cr.set_source_rgba(0.58, 0.64, 0.74, 1.0)
-        cr.move_to(cx - t_ext.width / 2.0 - t_ext.x_bearing, cy - 19.0)
+        cr.move_to(cx - t_ext.width / 2.0 - t_ext.x_bearing, cy - 19.0 * sc)
         cr.show_text(self.title)
 
         cr.select_font_face("Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
-        cr.set_font_size(19.5)
+        cr.set_font_size(max(13.0, 19.5 * sc))
         ext = cr.text_extents(self._display_value)
         cr.set_source_rgba(0.96, 0.98, 1.0, 1.0)
-        cr.move_to(cx - ext.width / 2.0 - ext.x_bearing, cy + 3.0)
+        cr.move_to(cx - ext.width / 2.0 - ext.x_bearing, cy + 3.0 * sc)
         cr.show_text(self._display_value)
 
         cr.select_font_face("Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_NORMAL)
-        cr.set_font_size(10.0)
-        sub = self._subtitle[:22]
+        cr.set_font_size(max(7.5, 10.0 * sc))
+        sub = self._subtitle[:20]
         s_ext = cr.text_extents(sub)
         cr.set_source_rgba(0.60, 0.67, 0.78, 1.0)
-        cr.move_to(cx - s_ext.width / 2.0 - s_ext.x_bearing, cy + 23.0)
+        cr.move_to(cx - s_ext.width / 2.0 - s_ext.x_bearing, cy + 23.0 * sc)
         cr.show_text(sub)
 
 

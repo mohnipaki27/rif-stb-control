@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import math
 
-from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, QTimer
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer
 from PySide6.QtGui import (
     QColor,
     QFont,
@@ -14,7 +14,145 @@ from PySide6.QtGui import (
     QPixmap,
     QRadialGradient,
 )
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QLayout,
+    QPushButton,
+    QSizePolicy,
+    QStyle,
+    QVBoxLayout,
+    QWidget,
+)
+
+
+class FlowLayout(QLayout):
+    """Height-for-width wrapping layout so chips, pills, and buttons never clip on small screens."""
+
+    def __init__(
+        self,
+        parent: QWidget | None = None,
+        margin: int = 0,
+        h_spacing: int = 6,
+        v_spacing: int = 6,
+    ) -> None:
+        super().__init__(parent)
+        self._items: list = []
+        self._h_space = h_spacing
+        self._v_space = v_spacing
+        if margin >= 0:
+            self.setContentsMargins(margin, margin, margin, margin)
+
+    def __del__(self) -> None:
+        item = self.takeAt(0)
+        while item is not None:
+            item = self.takeAt(0)
+
+    def addItem(self, item) -> None:
+        self._items.append(item)
+
+    def horizontalSpacing(self) -> int:
+        if self._h_space >= 0:
+            return self._h_space
+        return self._smart_spacing(QStyle.PixelMetric.PM_LayoutHorizontalSpacing)
+
+    def verticalSpacing(self) -> int:
+        if self._v_space >= 0:
+            return self._v_space
+        return self._smart_spacing(QStyle.PixelMetric.PM_LayoutVerticalSpacing)
+
+    def count(self) -> int:
+        return len(self._items)
+
+    def itemAt(self, index: int):
+        if 0 <= index < len(self._items):
+            return self._items[index]
+        return None
+
+    def takeAt(self, index: int):
+        if 0 <= index < len(self._items):
+            return self._items.pop(index)
+        return None
+
+    def expandingDirections(self) -> Qt.Orientation:
+        return Qt.Orientation(0)
+
+    def hasHeightForWidth(self) -> bool:
+        return True
+
+    def heightForWidth(self, width: int) -> int:
+        return self._do_layout(QRect(0, 0, max(1, width), 0), test_only=True)
+
+    def setGeometry(self, rect: QRect) -> None:
+        super().setGeometry(rect)
+        self._do_layout(rect, test_only=False)
+
+    def sizeHint(self) -> QSize:
+        return self.minimumSize()
+
+    def minimumSize(self) -> QSize:
+        # Never force parent wider than the widest single item (clamped gently for tiny windows)
+        size = QSize(0, 0)
+        for item in self._items:
+            w = item.widget()
+            if w is not None and w.isHidden():
+                continue
+            isz = item.minimumSize()
+            size = size.expandedTo(QSize(min(isz.width(), 220), isz.height()))
+        m = self.contentsMargins()
+        size += QSize(m.left() + m.right(), m.top() + m.bottom())
+        return size
+
+    def _smart_spacing(self, pm: QStyle.PixelMetric) -> int:
+        parent = self.parent()
+        if parent is None:
+            return -1
+        if parent.isWidgetType():
+            return parent.style().pixelMetric(pm, None, parent)
+        return parent.spacing()
+
+    def _do_layout(self, rect: QRect, test_only: bool) -> int:
+        m = self.contentsMargins()
+        eff = rect.adjusted(m.left(), m.top(), -m.right(), -m.bottom())
+        x = eff.x()
+        y = eff.y()
+        line_h = 0
+        h_sp = self.horizontalSpacing()
+        v_sp = self.verticalSpacing()
+
+        for item in self._items:
+            wid = item.widget()
+            if wid is not None and wid.isHidden():
+                continue
+            sp_x = h_sp
+            if sp_x == -1 and wid is not None:
+                sp_x = wid.style().layoutSpacing(
+                    QSizePolicy.ControlType.PushButton,
+                    QSizePolicy.ControlType.PushButton,
+                    Qt.Orientation.Horizontal,
+                )
+            sp_y = v_sp
+            if sp_y == -1 and wid is not None:
+                sp_y = wid.style().layoutSpacing(
+                    QSizePolicy.ControlType.PushButton,
+                    QSizePolicy.ControlType.PushButton,
+                    Qt.Orientation.Vertical,
+                )
+            sz = item.sizeHint()
+            item_w = min(sz.width(), max(60, eff.width())) if eff.width() > 0 else sz.width()
+            item_h = sz.height()
+            next_x = x + item_w + sp_x
+            if next_x - sp_x > eff.right() + 1 and line_h > 0:
+                x = eff.x()
+                y = y + line_h + sp_y
+                next_x = x + item_w + sp_x
+                line_h = 0
+            if not test_only:
+                item.setGeometry(QRect(QPoint(x, y), QSize(item_w, item_h)))
+            x = next_x
+            line_h = max(line_h, item_h)
+        return y + line_h - rect.y() + m.bottom()
 
 
 BADGE_PALETTES: dict[str, tuple[QColor, QColor, QColor]] = {
@@ -183,6 +321,8 @@ class TileButton(QPushButton):
         self.setProperty("tile", "danger" if danger else "normal")
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setMinimumHeight(46)
+        self.setMinimumWidth(0)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
 
         lay = QHBoxLayout(self)
         lay.setContentsMargins(8, 5, 8, 5)
@@ -194,11 +334,20 @@ class TileButton(QPushButton):
         col.setSpacing(0)
         col.setContentsMargins(0, 0, 0, 0)
         self._title_lbl = QLabel(title)
+        self._title_lbl.setMinimumWidth(0)
         self._sub_lbl = QLabel(subtitle)
+        self._sub_lbl.setMinimumWidth(0)
         col.addWidget(self._title_lbl)
         col.addWidget(self._sub_lbl)
         lay.addLayout(col, 1)
+        self.setToolTip(f"{title} — {subtitle}")
         self._sync_enabled_style()
+
+    def sizeHint(self) -> QSize:
+        return QSize(172, 48)
+
+    def minimumSizeHint(self) -> QSize:
+        return QSize(118, 46)
 
     def _sync_enabled_style(self) -> None:
         if self.isEnabled():
@@ -399,11 +548,28 @@ class StudioGaugeWidget(QWidget):
         self._target = 0.0
         self._display_value = "—"
         self._subtitle = "Menunggu"
-        self.setMinimumSize(size, size)
+        self._pref_size = size
+        self.setMinimumSize(78, 78)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
 
         self._timer = QTimer(self)
         self._timer.setInterval(16)
         self._timer.timeout.connect(self._tick)
+
+    def set_gauge_size(self, size: int) -> None:
+        size = max(78, min(144, int(size)))
+        if size == self._pref_size:
+            return
+        self._pref_size = size
+        self.setFixedHeight(size)
+        self.updateGeometry()
+        self.update()
+
+    def sizeHint(self) -> QSize:
+        return QSize(self._pref_size, self._pref_size)
+
+    def minimumSizeHint(self) -> QSize:
+        return QSize(78, 78)
 
     def set_colors(self, start: tuple[int, int, int], end: tuple[int, int, int]) -> None:
         self.c_start = QColor(*start)

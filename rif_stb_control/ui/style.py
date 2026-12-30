@@ -1358,4 +1358,36 @@ button:disabled {
 .now-fix-btn:hover {
     background: linear-gradient(135deg, #fbbf24 0%, #f59e0b 100%);
 }
+
+/* ---------- Responsive Shell & Wrapping Containers ---------- */
+.sidebar-toggle-btn {
+    background-color: rgba(148, 163, 184, 0.10);
+    border: 1px solid rgba(148, 163, 184, 0.22);
+    border-radius: 9px;
+    padding: 4px 9px;
+    color: #e2e8f0;
+}
+
+.sidebar-toggle-btn:hover {
+    background-color: rgba(56, 189, 248, 0.16);
+    border-color: rgba(56, 189, 248, 0.42);
+    color: #ffffff;
+}
+
+.wrap-flow,
+.wrap-flow flowboxchild {
+    background: transparent;
+    border: none;
+    padding: 0;
+    margin: 0;
+    min-width: 0;
+}
+
+.wrap-flow flowboxchild:hover,
+.wrap-flow flowboxchild:selected,
+.wrap-flow flowboxchild:focus {
+    background: transparent;
+    box-shadow: none;
+    outline: none;
+}
 """
