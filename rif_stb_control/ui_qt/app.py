@@ -188,6 +188,13 @@ from .widgets import (
 )
 
 
+class _ResponsiveStack(QStackedWidget):
+    """QStackedWidget whose minimumSizeHint never blocks shrinking across responsive breakpoints."""
+
+    def minimumSizeHint(self) -> QSize:
+        return QSize(360, 400)
+
+
 def _repolish(w: QWidget) -> None:
     w.style().unpolish(w)
     w.style().polish(w)
@@ -714,7 +721,7 @@ class RifStbControlWindow(QMainWindow):
         content_col.setContentsMargins(0, 0, 0, 0)
         content_col.setSpacing(0)
 
-        self.page_stack = QStackedWidget()
+        self.page_stack = _ResponsiveStack()
         self.page_stack.setMinimumWidth(0)
         self.page_stack.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         pages = [
@@ -7549,17 +7556,18 @@ def main() -> int:
         for key in ("fleet", "billing", "provision", "dashboard", "apps", "apk", "remote", "lock", "files", "wallpaper", "updates", "settings"):
             win._switch_page(key)
         win.show()
-        for w_sz, h_sz in ((1092, 614), (800, 600), (1366, 728), (1600, 900)):
+        for w_sz, h_sz in ((1600, 900), (1366, 728), (1092, 614), (800, 600), (640, 500)):
             win.resize(w_sz, h_sz)
             win._apply_responsive_layout()
             app.processEvents()
         min_w = win.minimumSizeHint().width()
-        if min_w > 780:
-            print(f"WINDOWS_SMOKE_TEST_FAIL: minimumSizeHint width too wide ({min_w}px)")
+        actual_w = win.width()
+        if min_w > 680 or actual_w > 680:
+            print(f"WINDOWS_SMOKE_TEST_FAIL: min_w={min_w} actual_w={actual_w}")
             return 2
         QTimer.singleShot(350, app.quit)
         rc = app.exec()
-        print(f"WINDOWS_SMOKE_TEST_OK min_w={min_w}")
+        print(f"WINDOWS_SMOKE_TEST_OK min_w={min_w} actual_w={actual_w}")
         return rc
     win.showMaximized()
     return app.exec()
