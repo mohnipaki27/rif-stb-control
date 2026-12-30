@@ -2,6 +2,17 @@
 
 Catatan perubahan setiap rilis **RIF STB Control** (*Developed by Ruang Rifai*).
 
+## [8.4.0] — Menu Wallpaper STB (Android 7–14 Anti-Bootloop), Pop-up Dukungan QRIS ("Traktir Kopi"), & Rename "Akses Layar STB"
+- **Menu Baru: Wallpaper STB (di bawah `File, Jaringan & Sistem`, Linux GTK4 & Windows Qt6):**
+  - **Preview Wallpaper Aktif TV:** Menampilkan live preview wallpaper sistem yang sedang dipakai di STB lengkap dengan info resolusi, ukuran, status launcher, tombol **Unduh Aktif**, serta **1-Klik Kembalikan Awal** (cadangan asli dibuat otomatis sebelum perubahan pertama).
+  - **6 Koleksi Wallpaper Studio HD (1920×1080) Siap Pakai** (*Midnight Aurora, Obsidian Cobalt, Emerald Lounge, Cinema Ember, Royal Nebula, Carbon Minimal*) yang bisa langsung di-preview dan diterapkan 1-klik tanpa internet.
+  - **Daftar Wallpaper di Memori STB & Upload dari PC:** Memindai folder `/sdcard/Pictures/RIF-Wallpapers`, `/Pictures`, `/Wallpapers`, dan `/Download` di STB (lengkap dengan Preview, Terapkan, & Hapus aman khusus koleksi `RIF-Wallpapers`), plus upload foto PNG/JPG/WebP dari PC dengan pilihan **Target Layar** (`Home TV` / `Home + Lockscreen`) & **Mode 16:9** (`Cover` / `Fit`).
+  - **100% Anti-Bootloop & Universal Android 7–14:** Otomatis menormalisasi gambar ke 1920×1080 JPEG ringan di PC, menulis atomik dengan `chown 1000:1000`, `chmod 600`, `chcon u:object_r:wallpaper_file:s0` + `restorecon` tanpa menyentuh `/system`, serta fallback otomatis `CROP_AND_SET_WALLPAPER` untuk STB non-root.
+- **Pop-up Dukungan Pengembangan ("Traktir Kopi ☕" + QRIS):**
+  - Muncul rapi sekali saat aplikasi dibuka (tidak muncul berulang selama sesi aktif), menegaskan bahwa **RIF STB Control 100% Gratis & Open-Source**, serta dapat ditutup instan dengan tombol **Oke, Siap!** atau **Nanti Saja**.
+- **Pembaruan Label Tombol Utama:**
+  - Mengubah teks tombol **`Buka Scrcpy`** menjadi **`Akses Layar STB`** (dan **`Tutup Layar STB`** saat aktif) agar lebih ramah dipahami pengguna awam maupun teknisi.
+
 ## [8.3.2] — Fix Deteksi Aplikasi Aktif, Terakhir Dibuka, & Suhu CPU di STB Android 11–14 (HG680FJ / B860H V5)
 - **Fix Bug `Aktif di Layar TV` Selalu Tampil `Home / Launcher` di Android 11–14 (SDK 30–34):**
   - Pada Android 11–14 (termasuk `HG680_FJ` Android 12 SDK 31), `dumpsys window windows` tidak lagi menampilkan `mCurrentFocus` / `mFocusedApp` sehingga aplikasi streaming yang sedang diputar gagal terdeteksi.

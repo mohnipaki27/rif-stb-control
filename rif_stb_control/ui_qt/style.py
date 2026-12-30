@@ -852,4 +852,69 @@ QLabel[apkCmp="new"] {
     font-size: 11px;
     font-weight: 700;
 }
+
+/* ---------- Traktir Kopi QRIS Support Popup ---------- */
+QDialog#SupportDialog {
+    background-color: #0b1120;
+}
+QFrame#SupportCard {
+    background-color: #10192b;
+    border: 1px solid rgba(56, 189, 248, 0.28);
+    border-radius: 18px;
+}
+QLabel#SupportGratisPill {
+    background-color: rgba(16, 185, 129, 0.16);
+    border: 1px solid rgba(52, 211, 153, 0.45);
+    color: #34d399;
+    border-radius: 11px;
+    padding: 4px 11px;
+    font-size: 11px;
+    font-weight: 800;
+}
+QLabel#SupportTitle {
+    font-size: 20px;
+    font-weight: 800;
+    color: #f8fafc;
+}
+QLabel#SupportBody {
+    font-size: 12.5px;
+    color: #cbd5e1;
+}
+QLabel#SupportNote {
+    background-color: rgba(56, 189, 248, 0.09);
+    border: 1px solid rgba(56, 189, 248, 0.24);
+    border-radius: 10px;
+    padding: 8px 11px;
+    color: #93c5fd;
+    font-size: 11.5px;
+}
+QFrame#SupportQrisFrame {
+    background-color: #ffffff;
+    border-radius: 14px;
+    border: 2px solid rgba(148, 163, 184, 0.25);
+}
+
+/* ---------- Wallpaper Studio Page ---------- */
+QFrame#WpBezel {
+    background-color: #060a12;
+    border: 2px solid rgba(56, 189, 248, 0.28);
+    border-radius: 14px;
+}
+QFrame[card="wpPreset"] {
+    background-color: rgba(15, 23, 42, 0.90);
+    border: 1px solid rgba(148, 163, 184, 0.18);
+    border-radius: 13px;
+}
+QFrame[card="wpPreset"]:hover {
+    border-color: rgba(56, 189, 248, 0.55);
+    background-color: rgba(20, 32, 56, 0.96);
+}
+QLabel#WpSafeNote {
+    background-color: rgba(16, 185, 129, 0.10);
+    border: 1px solid rgba(52, 211, 153, 0.30);
+    border-radius: 10px;
+    padding: 8px 11px;
+    color: #6ee7b7;
+    font-size: 11.5px;
+}
 """

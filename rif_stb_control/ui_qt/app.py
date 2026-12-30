@@ -144,6 +144,20 @@ from ..core.stb_tools import (
     set_display_size,
     set_stb_private_dns,
 )
+from ..core.wallpaper import (
+    PRESET_WALLPAPERS,
+    PresetWallpaper,
+    StbWallpaperItem,
+    WallpaperInfo,
+    apply_wallpaper_from_local,
+    apply_wallpaper_from_stb,
+    delete_stb_wallpaper,
+    get_current_wallpaper,
+    list_stb_wallpapers,
+    pull_stb_wallpaper_preview,
+    render_preset_wallpaper,
+    restore_original_wallpaper,
+)
 from .dialogs import (
     BatchOperationDialog,
     DeviceEditorDialog,
@@ -222,6 +236,8 @@ class UiBridge(QObject):
     update_install_prog = Signal(float, str)
     update_install_done = Signal(bool, str, bool)
     net_disp_loaded = Signal(object, object, str)
+    wp_loaded = Signal(object, object)
+    wp_preview_ready = Signal(bool, str, object)
     billing_refresh = Signal()
     show_text = Signal(str, str)
     toast = Signal(str)
@@ -237,6 +253,16 @@ class RifStbControlWindow(QMainWindow):
 
         assets = app_base_dir() / "assets"
         self._icon_png = assets / "rif-stb-control-256.png"
+        self._support_qris_path = assets / "support-qris.jpeg"
+        self._support_popup_shown = False
+        self._support_dlg: Optional[QDialog] = None
+        self._wp_loading = False
+        self._wp_info: WallpaperInfo = WallpaperInfo()
+        self._wp_items: list[StbWallpaperItem] = []
+        self._wp_selected_local = ""
+        self._wp_selected_remote = ""
+        self._wp_selected_preset: Optional[PresetWallpaper] = None
+        self._wp_selected_label = ""
         ico_file = assets / "rif-stb-control.ico"
         if ico_file.exists():
             self.setWindowIcon(QIcon(str(ico_file)))
@@ -340,6 +366,101 @@ class RifStbControlWindow(QMainWindow):
             self._check_for_updates(manual=False)
             self._update_poll_timer.start()
 
+        if "--smoke-test" not in sys.argv:
+            QTimer.singleShot(450, self._show_support_qris_popup)
+
+    def _show_support_qris_popup(self) -> None:
+        if self._support_popup_shown or not self._support_qris_path.exists():
+            return
+        self._support_popup_shown = True
+
+        dlg = QDialog(self)
+        dlg.setObjectName("SupportDialog")
+        dlg.setWindowTitle("Traktir Kopi — RIF STB Control")
+        dlg.setModal(True)
+        dlg.setFixedSize(670, 395)
+
+        outer = QVBoxLayout(dlg)
+        outer.setContentsMargins(14, 14, 14, 14)
+
+        card = QFrame()
+        card.setObjectName("SupportCard")
+        cl = QHBoxLayout(card)
+        cl.setContentsMargins(20, 18, 20, 18)
+        cl.setSpacing(20)
+
+        # Left column: badge, title, copy, buttons
+        left = QVBoxLayout()
+        left.setSpacing(10)
+
+        pill_row = QHBoxLayout()
+        pill = QLabel("100% GRATIS & OPEN-SOURCE")
+        pill.setObjectName("SupportGratisPill")
+        pill_row.addWidget(pill)
+        pill_row.addStretch(1)
+        left.addLayout(pill_row)
+
+        ttl = QLabel("Traktir Kopi untuk Developer ☕")
+        ttl.setObjectName("SupportTitle")
+        ttl.setWordWrap(True)
+        left.addWidget(ttl)
+
+        body = QLabel(
+            "RIF STB Control 100% Gratis selamanya — tanpa iklan, tanpa batasan jumlah STB, "
+            "dan tanpa biaya langganan.\n\n"
+            "Pop-up ini murni sukarela buat kamu yang merasa terbantu dan ingin mentraktir kopi "
+            "agar pengembangan fitur baru serta perbaikan bug terus jalan. Tidak wajib sama sekali — "
+            "langsung pakai sepuasnya!"
+        )
+        body.setObjectName("SupportBody")
+        body.setWordWrap(True)
+        left.addWidget(body)
+
+        note = QLabel("Developed by Ruang Rifai • Terima kasih sudah ikut memakai & meramaikan komunitas STB!")
+        note.setObjectName("SupportNote")
+        note.setWordWrap(True)
+        left.addWidget(note)
+
+        left.addStretch(1)
+
+        brow = QHBoxLayout()
+        brow.setSpacing(10)
+        b_later = _make_btn("Nanti Saja", "secondary")
+        b_later.clicked.connect(dlg.close)
+        b_ok = _make_btn("Oke, Siap!", "primary")
+        b_ok.clicked.connect(dlg.close)
+        brow.addWidget(b_later, 1)
+        brow.addWidget(b_ok, 1)
+        left.addLayout(brow)
+        cl.addLayout(left, 1)
+
+        # Right column: crisp white QRIS card
+        right = QVBoxLayout()
+        right.setSpacing(6)
+        right.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+        qframe = QFrame()
+        qframe.setObjectName("SupportQrisFrame")
+        qfl = QVBoxLayout(qframe)
+        qfl.setContentsMargins(8, 8, 8, 8)
+        qpic = QLabel()
+        qpic.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        qpm = QPixmap(str(self._support_qris_path))
+        if not qpm.isNull():
+            qpic.setPixmap(qpm.scaled(205, 290, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
+        qfl.addWidget(qpic)
+        right.addWidget(qframe, 0, Qt.AlignmentFlag.AlignCenter)
+
+        cap = QLabel("Scan QRIS • E-Wallet & Mobile Banking")
+        cap.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        cap.setStyleSheet("font-size: 11px; color: #94a3b8; font-weight: 600;")
+        right.addWidget(cap)
+        cl.addLayout(right)
+
+        outer.addWidget(card)
+        self._support_dlg = dlg
+        dlg.open()
+
     def _realtime_update_poll_tick(self) -> None:
         if self.cfg.check_updates_on_start and not self._updating_app and not self._checking_update:
             self._check_for_updates(manual=False)
@@ -379,6 +500,8 @@ class RifStbControlWindow(QMainWindow):
         b.update_install_prog.connect(self._on_update_install_progress)
         b.update_install_done.connect(self._on_update_install_done)
         b.net_disp_loaded.connect(self._render_network_and_display_info)
+        b.wp_loaded.connect(self._render_wallpaper_page)
+        b.wp_preview_ready.connect(self._on_wp_preview_ready)
         b.billing_refresh.connect(self._render_billing_page)
         b.billing_refresh.connect(self._render_fleet_list)
         b.show_text.connect(lambda t, c: TextViewerDialog(self, t, c).exec())
@@ -458,6 +581,7 @@ class RifStbControlWindow(QMainWindow):
             ("remote", self._build_remote_page()),
             ("lock", self._build_lock_page()),
             ("files", self._build_files_system_page()),
+            ("wallpaper", self._build_wallpaper_page()),
             ("updates", self._build_updates_page()),
             ("settings", self._build_settings_page()),
         ]
@@ -639,6 +763,7 @@ class RifStbControlWindow(QMainWindow):
         add_nav("remote", "Remote & Pesan TV", is_ctrl=True)
         add_nav("lock", "Kunci & Jadwal", is_ctrl=True)
         add_nav("files", "File, Jaringan & Sistem", is_ctrl=True)
+        add_nav("wallpaper", "Wallpaper", is_ctrl=True)
 
         add_sec("APLIKASI")
         upd_btn = QPushButton()
@@ -872,6 +997,7 @@ class RifStbControlWindow(QMainWindow):
             "remote": "Remote TV & Pesan Layar",
             "lock": "Kunci STB & Jadwal (Sewa / Parental)",
             "files": "File, Jaringan & Sistem STB",
+            "wallpaper": "Wallpaper STB",
             "updates": "Cek Pembaruan Aplikasi",
             "settings": "Pengaturan",
         }
@@ -902,6 +1028,8 @@ class RifStbControlWindow(QMainWindow):
                 self._load_lock_state()
         elif page_key == "files" and self.status.connected:
             self._load_network_and_display_info()
+        elif page_key == "wallpaper" and self.status.connected:
+            self._load_wallpaper_page_data()
         elif page_key == "updates" and "--smoke-test" not in sys.argv:
             self._check_for_updates(manual=False, force=True)
 
@@ -2591,7 +2719,7 @@ class RifStbControlWindow(QMainWindow):
         hinfo.addLayout(chips)
         hl.addLayout(hinfo, 1)
 
-        self.scrcpy_btn = _make_btn("Buka Scrcpy", "primary")
+        self.scrcpy_btn = _make_btn("Akses Layar STB", "primary")
         self.scrcpy_btn.clicked.connect(self._on_scrcpy_clicked)
         self.term_btn = _make_btn("Terminal STB", "emerald")
         self.term_btn.clicked.connect(self._on_terminal_clicked)
@@ -4312,6 +4440,443 @@ class RifStbControlWindow(QMainWindow):
         ).start()
 
     # ------------------------------------------------------------------
+    # PAGE 6A-2: WALLPAPER STB STUDIO (PREVIEW, PRESET HD & GALERI STB)
+    # ------------------------------------------------------------------
+    def _build_wallpaper_page(self) -> QWidget:
+        sc = QScrollArea()
+        sc.setWidgetResizable(True)
+        host = QWidget()
+        root = QVBoxLayout(host)
+        root.setContentsMargins(20, 16, 20, 22)
+        root.setSpacing(12)
+
+        # Header & Quick Actions
+        top = QHBoxLayout()
+        top.setSpacing(8)
+        tbox = QVBoxLayout()
+        tbox.setSpacing(2)
+        h1 = QLabel("Wallpaper Layar TV STB")
+        h1.setProperty("role", "heroTitle")
+        sub = QLabel(
+            "Lihat wallpaper aktif, pilih koleksi HD siap pakai, atau unggah gambar sendiri dari PC (aman anti-bootloop, Android 7–14)."
+        )
+        sub.setProperty("role", "heroSub")
+        sub.setWordWrap(True)
+        tbox.addWidget(h1)
+        tbox.addWidget(sub)
+        top.addLayout(tbox, 1)
+
+        b_pick = _make_btn("Upload Foto PC", "primary")
+        b_pick.clicked.connect(self._on_wp_pick_local)
+        b_ref = _make_btn("Refresh", "secondary")
+        b_ref.clicked.connect(self._load_wallpaper_page_data)
+        self.wp_save_btn = _make_btn("Unduh Aktif", "secondary")
+        self.wp_save_btn.setEnabled(False)
+        self.wp_save_btn.clicked.connect(self._on_wp_download_active)
+        self.wp_restore_btn = _make_btn("Kembalikan Awal", "secondary")
+        self.wp_restore_btn.setEnabled(False)
+        self.wp_restore_btn.clicked.connect(self._on_wp_restore_original)
+        for b in (b_pick, b_ref, self.wp_save_btn, self.wp_restore_btn):
+            top.addWidget(b)
+        root.addLayout(top)
+
+        self.wp_loading = ModernLoadingBannerWidget()
+        self.wp_loading.hide()
+        root.addWidget(self.wp_loading)
+
+        # Studio Top Row: Active Preview + Apply Controls
+        studio = QHBoxLayout()
+        studio.setSpacing(12)
+
+        prev_card = QFrame()
+        prev_card.setProperty("card", "surface")
+        pl = QVBoxLayout(prev_card)
+        pl.setContentsMargins(14, 12, 14, 12)
+        pl.setSpacing(8)
+
+        ph = QHBoxLayout()
+        pk = QLabel("PREVIEW WALLPAPER TV")
+        pk.setProperty("role", "kicker")
+        self.wp_mode_pill = QLabel("Wallpaper Aktif")
+        self.wp_mode_pill.setProperty("apkCmp", "same")
+        ph.addWidget(pk, 1)
+        ph.addWidget(self.wp_mode_pill)
+        pl.addLayout(ph)
+
+        bezel = QFrame()
+        bezel.setObjectName("WpBezel")
+        bl = QVBoxLayout(bezel)
+        bl.setContentsMargins(5, 5, 5, 5)
+        self.wp_preview_lbl = QLabel("Belum ada preview")
+        self.wp_preview_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.wp_preview_lbl.setFixedSize(368, 207)
+        self.wp_preview_lbl.setStyleSheet("color: #64748b; font-size: 12px; background: #060a12; border-radius: 9px;")
+        bl.addWidget(self.wp_preview_lbl, 0, Qt.AlignmentFlag.AlignCenter)
+        pl.addWidget(bezel, 0, Qt.AlignmentFlag.AlignCenter)
+
+        self.wp_meta_lbl = QLabel("Klik Refresh untuk memuat wallpaper aktif dari STB.")
+        self.wp_meta_lbl.setProperty("role", "muted")
+        self.wp_meta_lbl.setWordWrap(True)
+        pl.addWidget(self.wp_meta_lbl)
+        studio.addWidget(prev_card, 1)
+
+        ctrl_card = QFrame()
+        ctrl_card.setProperty("card", "surface")
+        cl = QVBoxLayout(ctrl_card)
+        cl.setContentsMargins(14, 12, 14, 12)
+        cl.setSpacing(8)
+
+        ck = QLabel("PENGATURAN & TERAPKAN WALLPAPER")
+        ck.setProperty("role", "kicker")
+        cl.addWidget(ck)
+
+        self.wp_selected_lbl = QLabel("Belum ada gambar baru dipilih. Pilih foto PC, preset HD, atau koleksi STB di bawah.")
+        self.wp_selected_lbl.setProperty("role", "muted")
+        self.wp_selected_lbl.setWordWrap(True)
+        cl.addWidget(self.wp_selected_lbl)
+
+        form = QFormLayout()
+        form.setSpacing(8)
+        self.wp_target_combo = QComboBox()
+        self.wp_target_combo.addItems(["Layar Utama (Home TV)", "Layar Utama + Lockscreen"])
+        self.wp_fit_combo = QComboBox()
+        self.wp_fit_combo.addItems(["Isi Layar Penuh 16:9 (Cover — Disarankan)", "Muat Utuh Tanpa Potong (Fit)"])
+        form.addRow("Target Layar:", self.wp_target_combo)
+        form.addRow("Mode 16:9:", self.wp_fit_combo)
+        cl.addLayout(form)
+
+        arow = QHBoxLayout()
+        arow.setSpacing(8)
+        self.wp_apply_btn = _make_btn("Terapkan Wallpaper ke TV", "emerald")
+        self.wp_apply_btn.setEnabled(False)
+        self.wp_apply_btn.clicked.connect(self._on_wp_apply_selected)
+        b_pick2 = _make_btn("Pilih File PC...", "secondary")
+        b_pick2.clicked.connect(self._on_wp_pick_local)
+        arow.addWidget(self.wp_apply_btn, 1)
+        arow.addWidget(b_pick2)
+        cl.addLayout(arow)
+
+        safe = QLabel(
+            "Aman 100% Anti-Bootloop • Otomatis dinormalisasi ke 1920×1080 JPEG, backup wallpaper awal otomatis, izin & konteks SELinux Android 7–14 terjaga, tanpa sentuh partisi /system."
+        )
+        safe.setObjectName("WpSafeNote")
+        safe.setWordWrap(True)
+        cl.addWidget(safe)
+        cl.addStretch(1)
+        studio.addWidget(ctrl_card, 1)
+        root.addLayout(studio)
+
+        # Section 2: Studio HD Presets Grid
+        pcard = QFrame()
+        pcard.setProperty("card", "surface")
+        pcl = QVBoxLayout(pcard)
+        pcl.setContentsMargins(14, 12, 14, 12)
+        pcl.setSpacing(10)
+        pk2 = QLabel("KOLEKSI WALLPAPER STUDIO SIAP PAKAI (FULL HD 1920×1080)")
+        pk2.setProperty("role", "kicker")
+        pcl.addWidget(pk2)
+
+        pgrid = QGridLayout()
+        pgrid.setSpacing(10)
+        for idx, preset in enumerate(PRESET_WALLPAPERS):
+            thumb_p = render_preset_wallpaper(preset, 260, 146)
+            item_card = QFrame()
+            item_card.setProperty("card", "wpPreset")
+            il = QVBoxLayout(item_card)
+            il.setContentsMargins(9, 9, 9, 9)
+            il.setSpacing(6)
+
+            tlbl = QLabel()
+            tlbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            tlbl.setFixedHeight(102)
+            tpm = QPixmap(str(thumb_p))
+            if not tpm.isNull():
+                tlbl.setPixmap(tpm.scaled(220, 102, Qt.AspectRatioMode.KeepAspectRatioByExpanding, Qt.TransformationMode.SmoothTransformation))
+            tlbl.setStyleSheet("border-radius: 8px; background: #060a12;")
+            il.addWidget(tlbl)
+
+            pt = QLabel(preset.title)
+            pt.setStyleSheet("font-size: 13px; font-weight: 700; color: #f8fafc;")
+            ps = QLabel(preset.subtitle)
+            ps.setProperty("role", "muted")
+            ps.setWordWrap(True)
+            il.addWidget(pt)
+            il.addWidget(ps)
+
+            pb = QHBoxLayout()
+            pb.setSpacing(6)
+            b_prv = _make_btn("Preview", "secondary")
+            b_prv.clicked.connect(lambda _=False, pr=preset: self._on_wp_select_preset(pr, apply_now=False))
+            b_use = _make_btn("Terapkan", "primary")
+            b_use.clicked.connect(lambda _=False, pr=preset: self._on_wp_select_preset(pr, apply_now=True))
+            pb.addWidget(b_prv, 1)
+            pb.addWidget(b_use, 1)
+            il.addLayout(pb)
+            pgrid.addWidget(item_card, idx // 3, idx % 3)
+        pcl.addLayout(pgrid)
+        root.addWidget(pcard)
+
+        # Section 3: Wallpapers stored on the STB
+        scard = QFrame()
+        scard.setProperty("card", "surface")
+        scl = QVBoxLayout(scard)
+        scl.setContentsMargins(14, 12, 14, 12)
+        scl.setSpacing(8)
+        sh = QHBoxLayout()
+        sk = QLabel("DAFTAR WALLPAPER DI MEMORI STB (/sdcard/Pictures & Download)")
+        sk.setProperty("role", "kicker")
+        self.wp_count_lbl = QLabel("0 file")
+        self.wp_count_lbl.setProperty("role", "muted")
+        sh.addWidget(sk, 1)
+        sh.addWidget(self.wp_count_lbl)
+        scl.addLayout(sh)
+
+        self.wp_list_lay = QVBoxLayout()
+        self.wp_list_lay.setSpacing(6)
+        scl.addLayout(self.wp_list_lay)
+        root.addWidget(scard)
+        root.addStretch(1)
+
+        sc.setWidget(host)
+        return sc
+
+    def _set_wp_preview_image(self, img_path: str) -> None:
+        pm = QPixmap(img_path)
+        if not pm.isNull():
+            self.wp_preview_lbl.setPixmap(
+                pm.scaled(368, 207, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+            )
+            self.wp_preview_lbl.setText("")
+
+    def _load_wallpaper_page_data(self) -> None:
+        serial = self._require_connected()
+        if not serial or self._wp_loading:
+            return
+        self._wp_loading = True
+        self.wp_loading.set_loading(True, "Memuat Wallpaper Aktif & Koleksi STB...", "Menarik preview wallpaper sistem & memindai gambar di memori STB")
+
+        def worker() -> None:
+            try:
+                info = get_current_wallpaper(serial)
+                items = list_stb_wallpapers(serial)
+            except Exception as exc:
+                info = WallpaperInfo(error=str(exc))
+                items = []
+            self.bridge.wp_loaded.emit(info, items)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _render_wallpaper_page(self, info: WallpaperInfo, items: list[StbWallpaperItem]) -> None:
+        self._wp_loading = False
+        self.wp_loading.set_loading(False)
+        self._wp_info = info
+        self._wp_items = items
+
+        self.wp_restore_btn.setEnabled(bool(info.has_backup))
+        self.wp_save_btn.setEnabled(bool(info.has_wallpaper and info.preview_path))
+
+        if info.has_wallpaper and info.preview_path and Path(info.preview_path).exists():
+            if not self._wp_selected_local and not self._wp_selected_preset and not self._wp_selected_remote:
+                self._set_wp_preview_image(info.preview_path)
+                self.wp_mode_pill.setText("Wallpaper Aktif TV")
+            sz_txt = f"{info.size_bytes / 1024:.0f} KB" if info.size_bytes < 1024 * 1024 else f"{info.size_bytes / (1024 * 1024):.2f} MB"
+            dim_txt = f"{info.width}×{info.height}" if (info.width and info.height) else "Resolusi otomatis"
+            bak_txt = "Backup Awal Siap" if info.has_backup else "Backup otomatis saat ganti pertama"
+            self.wp_meta_lbl.setText(f"{info.launcher_note}  •  {dim_txt}  •  {sz_txt}  •  {bak_txt}")
+        else:
+            self.wp_meta_lbl.setText(info.error or "Preview wallpaper aktif belum tersedia (STB mungkin non-root).")
+
+        _clear_layout(self.wp_list_lay)
+        self.wp_count_lbl.setText(f"{len(items)} file")
+        if not items:
+            emp = QLabel(
+                "Belum ada file gambar di /sdcard/Pictures atau /Download STB. Gunakan 'Upload Foto PC' atau pilih koleksi Studio HD di atas."
+            )
+            emp.setProperty("role", "muted")
+            emp.setWordWrap(True)
+            self.wp_list_lay.addWidget(emp)
+            return
+
+        for it in items:
+            row = QFrame()
+            row.setProperty("card", "row")
+            rl = QHBoxLayout(row)
+            rl.setContentsMargins(10, 7, 10, 7)
+            rl.setSpacing(10)
+
+            col = QVBoxLayout()
+            col.setSpacing(1)
+            nm = QLabel(it.name)
+            nm.setStyleSheet("font-size: 13px; font-weight: 700; color: #f8fafc;")
+            sz_s = f"{it.size_bytes / 1024:.0f} KB" if it.size_bytes < 1024 * 1024 else f"{it.size_bytes / (1024 * 1024):.2f} MB"
+            sub = QLabel(f"{it.folder}  •  {sz_s}  •  {it.remote_path}")
+            sub.setProperty("role", "muted")
+            col.addWidget(nm)
+            col.addWidget(sub)
+            rl.addLayout(col, 1)
+
+            b_p = _make_btn("Preview", "secondary")
+            b_p.clicked.connect(lambda _=False, item=it: self._on_wp_preview_stb_item(item))
+            b_a = _make_btn("Terapkan", "emerald")
+            b_a.clicked.connect(lambda _=False, item=it: self._on_wp_apply_stb_item(item))
+            rl.addWidget(b_p)
+            rl.addWidget(b_a)
+            if it.can_delete:
+                b_d = _make_btn("Hapus", "danger")
+                b_d.clicked.connect(lambda _=False, item=it: self._on_wp_delete_stb_item(item))
+                rl.addWidget(b_d)
+            self.wp_list_lay.addWidget(row)
+
+    def _wp_opts(self) -> tuple[str, str]:
+        target = "both" if self.wp_target_combo.currentIndex() == 1 else "home"
+        fit_mode = "contain" if self.wp_fit_combo.currentIndex() == 1 else "cover"
+        return target, fit_mode
+
+    def _on_wp_pick_local(self) -> None:
+        p, _ = QFileDialog.getOpenFileName(self, "Pilih Gambar Wallpaper", "", "Gambar (*.png *.jpg *.jpeg *.webp)")
+        if not p:
+            return
+        self._wp_selected_local = p
+        self._wp_selected_remote = ""
+        self._wp_selected_preset = None
+        self._wp_selected_label = Path(p).name
+        self._set_wp_preview_image(p)
+        self.wp_mode_pill.setText("Preview Pilihan PC")
+        self.wp_selected_lbl.setText(f"Siap diterapkan dari PC: {Path(p).name}")
+        self.wp_apply_btn.setEnabled(True)
+
+    def _on_wp_select_preset(self, preset: PresetWallpaper, apply_now: bool = False) -> None:
+        thumb = render_preset_wallpaper(preset, 640, 360)
+        self._wp_selected_preset = preset
+        self._wp_selected_local = ""
+        self._wp_selected_remote = ""
+        self._wp_selected_label = f"Preset {preset.title}"
+        self._set_wp_preview_image(str(thumb))
+        self.wp_mode_pill.setText(f"Preview Preset: {preset.title}")
+        self.wp_selected_lbl.setText(f"Preset HD terpilih: {preset.title} (1920×1080) — {preset.subtitle}")
+        self.wp_apply_btn.setEnabled(True)
+        if apply_now:
+            self._on_wp_apply_selected()
+
+    def _on_wp_apply_selected(self) -> None:
+        serial = self._require_connected()
+        if not serial:
+            return
+        target, fit_mode = self._wp_opts()
+        if self._wp_selected_preset is not None:
+            preset = self._wp_selected_preset
+            self.wp_loading.set_loading(True, f"Menerapkan Preset '{preset.title}'...", "Merender Full HD 1920×1080 & menerapkan aman ke STB")
+
+            def task() -> tuple[bool, str]:
+                hd = render_preset_wallpaper(preset, 1920, 1080)
+                return apply_wallpaper_from_local(serial, str(hd), target=target, fit_mode="cover", save_name=f"preset_{preset.id}")
+
+        elif self._wp_selected_local:
+            local_p = self._wp_selected_local
+            self.wp_loading.set_loading(True, f"Menerapkan '{Path(local_p).name}'...", "Normalisasi 1920×1080 & menerapkan aman ke STB")
+            task = lambda: apply_wallpaper_from_local(serial, local_p, target=target, fit_mode=fit_mode)
+        elif self._wp_selected_remote:
+            rem_p = self._wp_selected_remote
+            self.wp_loading.set_loading(True, f"Menerapkan '{Path(rem_p).name}'...", "Menyiapkan 1920×1080 & menerapkan aman ke STB")
+            task = lambda: apply_wallpaper_from_stb(serial, rem_p, target=target, fit_mode=fit_mode)
+        else:
+            self._toast("Pilih foto dari PC, preset HD, atau gambar STB terlebih dahulu.")
+            return
+
+        def on_done(ok: bool, _msg: str) -> None:
+            self.wp_loading.set_loading(False)
+            if ok:
+                self._wp_selected_local = ""
+                self._wp_selected_remote = ""
+                self._wp_selected_preset = None
+                self.wp_apply_btn.setEnabled(False)
+                self._load_wallpaper_page_data()
+
+        self._run_bg(task, "Menerapkan wallpaper ke layar TV STB...", on_done=on_done)
+
+    def _on_wp_preview_stb_item(self, item: StbWallpaperItem) -> None:
+        serial = self._require_connected()
+        if not serial:
+            return
+        self.wp_loading.set_loading(True, f"Menarik Preview '{item.name}'...", item.remote_path)
+
+        def worker() -> None:
+            ok, path_or_err = pull_stb_wallpaper_preview(serial, item.remote_path)
+            self.bridge.wp_preview_ready.emit(ok, path_or_err, item)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_wp_preview_ready(self, ok: bool, path_or_err: str, item: StbWallpaperItem) -> None:
+        self.wp_loading.set_loading(False)
+        if ok:
+            self._wp_selected_remote = item.remote_path
+            self._wp_selected_local = ""
+            self._wp_selected_preset = None
+            self._wp_selected_label = item.name
+            self._set_wp_preview_image(path_or_err)
+            self.wp_mode_pill.setText("Preview Memori STB")
+            self.wp_selected_lbl.setText(f"Siap diterapkan dari STB: {item.name} ({item.folder})")
+            self.wp_apply_btn.setEnabled(True)
+        else:
+            self._toast(path_or_err)
+
+    def _on_wp_apply_stb_item(self, item: StbWallpaperItem) -> None:
+        self._wp_selected_remote = item.remote_path
+        self._wp_selected_local = ""
+        self._wp_selected_preset = None
+        self._on_wp_apply_selected()
+
+    def _on_wp_delete_stb_item(self, item: StbWallpaperItem) -> None:
+        serial = self._require_connected()
+        if not serial:
+            return
+        if QMessageBox.question(
+            self,
+            f"Hapus Wallpaper '{item.name}'?",
+            f"File {item.remote_path} akan dihapus dari koleksi RIF-Wallpapers di STB.",
+        ) != QMessageBox.StandardButton.Yes:
+            return
+        self._run_bg(
+            lambda: delete_stb_wallpaper(serial, item.remote_path),
+            f"Menghapus {item.name}...",
+            on_done=lambda ok, _: self._load_wallpaper_page_data() if ok else None,
+        )
+
+    def _on_wp_download_active(self) -> None:
+        src = self._wp_info.preview_path
+        if not src or not Path(src).exists():
+            self._toast("Wallpaper aktif belum dimuat.")
+            return
+        dest, _ = QFileDialog.getSaveFileName(self, "Simpan Wallpaper Aktif STB", "stb-wallpaper-aktif.png", "Gambar (*.png *.jpg)")
+        if dest:
+            try:
+                import shutil
+
+                shutil.copy2(src, dest)
+                self._toast(f"Wallpaper disimpan ke {Path(dest).name}")
+            except Exception as exc:
+                self._toast(f"Gagal menyimpan: {exc}")
+
+    def _on_wp_restore_original(self) -> None:
+        serial = self._require_connected()
+        if not serial:
+            return
+        if QMessageBox.question(
+            self,
+            "Kembalikan Wallpaper Awal STB?",
+            "Wallpaper sistem STB akan dikembalikan ke cadangan asli sebelum pertama kali diganti.",
+        ) != QMessageBox.StandardButton.Yes:
+            return
+        self._wp_selected_local = ""
+        self._wp_selected_remote = ""
+        self._wp_selected_preset = None
+        self._run_bg(
+            lambda: restore_original_wallpaper(serial),
+            "Mengembalikan wallpaper awal STB...",
+            on_done=lambda ok, _: self._load_wallpaper_page_data() if ok else None,
+        )
+
+    # ------------------------------------------------------------------
     # PAGE 6B: CEK PEMBARUAN & 1-KLIK AUTO-UPDATER (MODERN v7.2 REDESIGN)
     # ------------------------------------------------------------------
     def _build_updates_page(self) -> QWidget:
@@ -4593,7 +5158,7 @@ class RifStbControlWindow(QMainWindow):
         self.fps_combo.currentIndexChanged.connect(self._on_settings_changed)
         self.audio_chk = QCheckBox("Teruskan Audio TV (otomatis aktif hanya untuk Android 11 ke atas)")
         self.audio_chk.toggled.connect(self._on_settings_changed)
-        self.fs_chk = QCheckBox("Buka Scrcpy Fullscreen")
+        self.fs_chk = QCheckBox("Akses Layar STB Fullscreen")
         self.fs_chk.toggled.connect(self._on_settings_changed)
         self.awake_chk = QCheckBox("Tetap Nyala (Stay Awake) saat Remote")
         self.awake_chk.toggled.connect(self._on_settings_changed)
@@ -5575,7 +6140,7 @@ class RifStbControlWindow(QMainWindow):
         threading.Thread(target=run_sc, daemon=True).start()
 
     def _set_scrcpy_running(self, running: bool) -> None:
-        self.scrcpy_btn.setText("Hentikan Scrcpy" if running else "Buka Scrcpy")
+        self.scrcpy_btn.setText("Tutup Layar STB" if running else "Akses Layar STB")
         self.scrcpy_btn.setProperty("btn", "dangerSolid" if running else "primary")
         _repolish(self.scrcpy_btn)
 
@@ -5941,7 +6506,7 @@ def main() -> int:
     win = RifStbControlWindow()
     if smoke:
         # Verify every single page switches & lays out cleanly without exceptions
-        for key in ("fleet", "billing", "provision", "dashboard", "apps", "apk", "remote", "lock", "files", "updates", "settings"):
+        for key in ("fleet", "billing", "provision", "dashboard", "apps", "apk", "remote", "lock", "files", "wallpaper", "updates", "settings"):
             win._switch_page(key)
         win.show()
         QTimer.singleShot(350, app.quit)

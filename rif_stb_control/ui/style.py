@@ -1164,4 +1164,95 @@ button:disabled {
     font-size: 11px;
     font-weight: 700;
 }
+
+/* ---------- Traktir Kopi QRIS Support Popup ---------- */
+.support-shell {
+    background-color: #0b1120;
+}
+
+.support-card {
+    background: linear-gradient(155deg, rgba(16, 25, 43, 0.98) 0%, rgba(11, 17, 32, 0.99) 100%);
+    border: 1px solid rgba(56, 189, 248, 0.24);
+    border-radius: 20px;
+    padding: 22px 24px;
+}
+
+.support-gratis-pill {
+    background-color: rgba(16, 185, 129, 0.16);
+    border: 1px solid rgba(52, 211, 153, 0.45);
+    color: #34d399;
+    border-radius: 999px;
+    padding: 4px 12px;
+    font-size: 11px;
+    font-weight: 800;
+    letter-spacing: 0.7px;
+}
+
+.support-title {
+    font-size: 21px;
+    font-weight: 800;
+    color: #f8fafc;
+}
+
+.support-body {
+    font-size: 13px;
+    color: #cbd5e1;
+}
+
+.support-note {
+    background-color: rgba(56, 189, 248, 0.08);
+    border: 1px solid rgba(56, 189, 248, 0.22);
+    border-radius: 12px;
+    padding: 10px 12px;
+    color: #93c5fd;
+    font-size: 12px;
+}
+
+.support-qris-frame {
+    background-color: #ffffff;
+    border-radius: 16px;
+    padding: 8px;
+    border: 2px solid rgba(148, 163, 184, 0.25);
+}
+
+.support-qris-cap {
+    font-size: 11px;
+    color: #94a3b8;
+    font-weight: 600;
+}
+
+/* ---------- Wallpaper Studio Page ---------- */
+.wp-bezel {
+    background-color: #060a12;
+    border: 2px solid rgba(56, 189, 248, 0.26);
+    border-radius: 16px;
+    padding: 6px;
+}
+
+.wp-preset-card {
+    background-color: rgba(15, 23, 42, 0.85);
+    border: 1px solid rgba(148, 163, 184, 0.16);
+    border-radius: 14px;
+    padding: 10px;
+}
+
+.wp-preset-card:hover {
+    border-color: rgba(56, 189, 248, 0.50);
+    background-color: rgba(20, 32, 56, 0.94);
+}
+
+.wp-thumb-frame {
+    background-color: #060a12;
+    border-radius: 10px;
+    border: 1px solid rgba(148, 163, 184, 0.14);
+}
+
+.wp-safe-note {
+    background-color: rgba(16, 185, 129, 0.10);
+    border: 1px solid rgba(52, 211, 153, 0.30);
+    border-radius: 11px;
+    padding: 9px 12px;
+    color: #6ee7b7;
+    font-size: 11.5px;
+}
 """

@@ -119,6 +119,20 @@ from ..core.stb_tools import (
     set_display_size,
     set_stb_private_dns,
 )
+from ..core.wallpaper import (
+    PRESET_WALLPAPERS,
+    PresetWallpaper,
+    StbWallpaperItem,
+    WallpaperInfo,
+    apply_wallpaper_from_local,
+    apply_wallpaper_from_stb,
+    delete_stb_wallpaper,
+    get_current_wallpaper,
+    list_stb_wallpapers,
+    pull_stb_wallpaper_preview,
+    render_preset_wallpaper,
+    restore_original_wallpaper,
+)
 from .dialogs import (
     BatchOperationWindow,
     DeviceEditorDialog,
@@ -138,6 +152,7 @@ from .widgets import (
 
 ASSETS_DIR = Path(__file__).resolve().parent.parent.parent / "assets"
 ICON_PNG = ASSETS_DIR / "rif-stb-control-256.png"
+SUPPORT_QRIS_PATH = ASSETS_DIR / "support-qris.jpeg"
 
 
 class RifStbControlWindow(Adw.ApplicationWindow):
@@ -190,6 +205,14 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         self._latest_update_result: Optional[UpdateCheckResult] = None
         self._updating_app: bool = False
         self._update_poll_id: Optional[int] = None
+        self._support_popup_shown = False
+        self._wp_loading = False
+        self._wp_info: WallpaperInfo = WallpaperInfo()
+        self._wp_items: list[StbWallpaperItem] = []
+        self._wp_selected_local = ""
+        self._wp_selected_remote = ""
+        self._wp_selected_preset: Optional[PresetWallpaper] = None
+        self._wp_selected_label = ""
         self._checking_update: bool = False
         self._boot_app_pkg: str = ""
 
@@ -233,6 +256,116 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         if self.cfg.check_updates_on_start:
             self._check_for_updates(manual=False)
             self._update_poll_id = GLib.timeout_add_seconds(90, self._realtime_update_poll_tick)
+        GLib.timeout_add(450, self._show_support_qris_popup_once)
+
+    def _show_support_qris_popup_once(self) -> bool:
+        if not self._support_popup_shown:
+            self._support_popup_shown = True
+            self._show_support_qris_popup()
+        return False
+
+    def _show_support_qris_popup(self) -> None:
+        if not SUPPORT_QRIS_PATH.exists():
+            return
+        win = Adw.Window(title="Traktir Kopi — RIF STB Control")
+        win.set_transient_for(self)
+        win.set_modal(True)
+        win.set_default_size(680, 415)
+        win.set_resizable(False)
+        win.add_css_class("support-shell")
+
+        tv = Adw.ToolbarView()
+        hb = Adw.HeaderBar()
+        hb.set_show_end_title_buttons(True)
+        hb.set_title_widget(Gtk.Label(label="Dukungan Pengembangan"))
+        tv.add_top_bar(hb)
+
+        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        outer.set_margin_top(10)
+        outer.set_margin_bottom(16)
+        outer.set_margin_start(16)
+        outer.set_margin_end(16)
+
+        card = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=22)
+        card.add_css_class("support-card")
+
+        # Left column: warm copy + 100% gratis note + buttons
+        left = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        left.set_hexpand(True)
+        left.set_valign(Gtk.Align.FILL)
+
+        pill_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        pill = Gtk.Label(label="100% GRATIS & OPEN-SOURCE")
+        pill.add_css_class("support-gratis-pill")
+        pill_row.append(pill)
+        left.append(pill_row)
+
+        ttl = Gtk.Label(label="Traktir Kopi untuk Developer ☕", xalign=0, wrap=True)
+        ttl.add_css_class("support-title")
+        left.append(ttl)
+
+        body_txt = (
+            "RIF STB Control 100% Gratis selamanya — tanpa iklan, tanpa batasan jumlah STB, "
+            "dan tanpa biaya langganan.\n\n"
+            "Pop-up ini murni sukarela buat kamu yang merasa terbantu dan ingin mentraktir kopi "
+            "agar pengembangan fitur baru serta perbaikan bug terus jalan. Tidak wajib sama sekali — "
+            "langsung pakai sepuasnya!"
+        )
+        body_lbl = Gtk.Label(label=body_txt, xalign=0, wrap=True)
+        body_lbl.add_css_class("support-body")
+        left.append(body_lbl)
+
+        note_lbl = Gtk.Label(
+            label="Developed by Ruang Rifai • Terima kasih sudah ikut memakai & meramaikan komunitas STB!",
+            xalign=0,
+            wrap=True,
+        )
+        note_lbl.add_css_class("support-note")
+        left.append(note_lbl)
+
+        sp = Gtk.Box()
+        sp.set_vexpand(True)
+        left.append(sp)
+
+        btn_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        b_later = Gtk.Button(label="Nanti Saja")
+        b_later.add_css_class("btn-secondary")
+        b_later.set_hexpand(True)
+        b_later.connect("clicked", lambda *_: win.close())
+
+        b_ok = Gtk.Button(label="Oke, Siap!")
+        b_ok.add_css_class("btn-primary")
+        b_ok.set_hexpand(True)
+        b_ok.connect("clicked", lambda *_: win.close())
+
+        btn_row.append(b_later)
+        btn_row.append(b_ok)
+        left.append(btn_row)
+        card.append(left)
+
+        # Right column: crisp white QRIS frame
+        right = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        right.set_valign(Gtk.Align.CENTER)
+        right.set_halign(Gtk.Align.CENTER)
+
+        qris_frame = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        qris_frame.add_css_class("support-qris-frame")
+        pic = Gtk.Picture.new_for_filename(str(SUPPORT_QRIS_PATH))
+        pic.set_content_fit(Gtk.ContentFit.CONTAIN)
+        pic.set_can_shrink(True)
+        pic.set_size_request(214, 300)
+        qris_frame.append(pic)
+        right.append(qris_frame)
+
+        cap = Gtk.Label(label="Scan QRIS • E-Wallet & Mobile Banking", xalign=0.5)
+        cap.add_css_class("support-qris-cap")
+        right.append(cap)
+        card.append(right)
+
+        outer.append(card)
+        tv.set_content(outer)
+        win.set_content(tv)
+        win.present()
 
     def _realtime_update_poll_tick(self) -> bool:
         if self.cfg.check_updates_on_start and not self._updating_app and not self._checking_update:
@@ -332,6 +465,7 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         self.page_stack.add_named(self._build_remote_page(), "remote")
         self.page_stack.add_named(self._build_lock_page(), "lock")
         self.page_stack.add_named(self._build_files_system_page(), "files")
+        self.page_stack.add_named(self._build_wallpaper_page(), "wallpaper")
         self.page_stack.add_named(self._build_updates_page(), "updates")
         self.page_stack.add_named(self._build_settings_page(), "settings")
 
@@ -432,6 +566,7 @@ class RifStbControlWindow(Adw.ApplicationWindow):
             ("remote", "Remote & Pesan TV", "input-gaming-symbolic"),
             ("lock", "Kunci & Jadwal", "changes-prevent-symbolic"),
             ("files", "File, Jaringan & Sistem", "folder-symbolic"),
+            ("wallpaper", "Wallpaper", "preferences-desktop-wallpaper-symbolic"),
         ]:
             rail.append(self._make_nav_button(key, label, icon_name, track_status=True))
 
@@ -674,6 +809,7 @@ class RifStbControlWindow(Adw.ApplicationWindow):
             "remote": "Remote TV & Pesan Layar",
             "lock": "Kunci STB & Jadwal (Sewa / Parental)",
             "files": "File, Jaringan & Sistem STB",
+            "wallpaper": "Wallpaper STB",
             "updates": "Cek Pembaruan Aplikasi",
             "settings": "Pengaturan",
         }
@@ -695,6 +831,8 @@ class RifStbControlWindow(Adw.ApplicationWindow):
                 self._load_lock_state()
         elif page_key == "files" and self.status.connected:
             self._load_network_and_display_info()
+        elif page_key == "wallpaper" and self.status.connected:
+            self._load_wallpaper_page_data()
         elif page_key == "updates":
             self._check_for_updates(manual=False, force=True)
 
@@ -2795,7 +2933,7 @@ class RifStbControlWindow(Adw.ApplicationWindow):
 
         self.scrcpy_btn = Gtk.Button()
         self.scrcpy_btn.add_css_class("btn-primary")
-        self.scrcpy_btn_lbl = Gtk.Label(label="Buka Scrcpy")
+        self.scrcpy_btn_lbl = Gtk.Label(label="Akses Layar STB")
         sc_b = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=7)
         sc_b.append(Gtk.Image.new_from_icon_name("video-display-symbolic"))
         sc_b.append(self.scrcpy_btn_lbl)
@@ -4827,6 +4965,484 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         ).start()
 
     # ------------------------------------------------------------------
+    # PAGE 6A-2: WALLPAPER STB STUDIO (PREVIEW, PRESET HD & GALERI STB)
+    # ------------------------------------------------------------------
+    def _build_wallpaper_page(self) -> Gtk.Widget:
+        scrolled = Gtk.ScrolledWindow()
+        scrolled.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+
+        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+        root.set_margin_top(18)
+        root.set_margin_bottom(24)
+        root.set_margin_start(22)
+        root.set_margin_end(22)
+
+        # Header & Quick Actions
+        top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        tbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        tbox.set_hexpand(True)
+        h1 = Gtk.Label(label="Wallpaper Layar TV STB", xalign=0)
+        h1.add_css_class("hero-title")
+        sub = Gtk.Label(
+            label="Lihat wallpaper aktif, pilih koleksi HD siap pakai, atau unggah gambar sendiri dari PC (aman anti-bootloop, Android 7–14).",
+            xalign=0,
+            wrap=True,
+        )
+        sub.add_css_class("hero-subtitle")
+        tbox.append(h1)
+        tbox.append(sub)
+        top.append(tbox)
+
+        b_pick = self._make_btn("Upload Foto PC", "insert-image-symbolic", primary=True)
+        b_pick.connect("clicked", self._on_wp_pick_local)
+        b_ref = self._make_btn("Refresh", "view-refresh-symbolic")
+        b_ref.connect("clicked", lambda *_: self._load_wallpaper_page_data())
+        self.wp_save_btn = self._make_btn("Unduh Aktif", "document-save-symbolic")
+        self.wp_save_btn.set_sensitive(False)
+        self.wp_save_btn.connect("clicked", self._on_wp_download_active)
+        self.wp_restore_btn = self._make_btn("Kembalikan Awal", "edit-undo-symbolic")
+        self.wp_restore_btn.set_sensitive(False)
+        self.wp_restore_btn.connect("clicked", self._on_wp_restore_original)
+        for b in (b_pick, b_ref, self.wp_save_btn, self.wp_restore_btn):
+            b.set_valign(Gtk.Align.CENTER)
+            top.append(b)
+        root.append(top)
+
+        self.wp_loading = ModernLoadingBanner()
+        root.append(self.wp_loading)
+
+        # Top Studio Grid: Active Preview (Left) + Apply Controls (Right)
+        studio_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=14)
+        studio_row.set_homogeneous(False)
+
+        prev_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        prev_card.add_css_class("surface-card")
+        prev_card.set_hexpand(True)
+
+        pk_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        pk_lbl = Gtk.Label(label="PREVIEW WALLPAPER TV", xalign=0)
+        pk_lbl.add_css_class("card-kicker")
+        pk_lbl.set_hexpand(True)
+        self.wp_mode_pill = Gtk.Label(label="Wallpaper Aktif")
+        self.wp_mode_pill.add_css_class("apk-cmp-same")
+        pk_row.append(pk_lbl)
+        pk_row.append(self.wp_mode_pill)
+        prev_card.append(pk_row)
+
+        bezel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        bezel.add_css_class("wp-bezel")
+        bezel.set_halign(Gtk.Align.CENTER)
+        self.wp_preview_pic = Gtk.Picture()
+        self.wp_preview_pic.set_content_fit(Gtk.ContentFit.CONTAIN)
+        self.wp_preview_pic.set_can_shrink(True)
+        self.wp_preview_pic.set_size_request(384, 216)
+        bezel.append(self.wp_preview_pic)
+        prev_card.append(bezel)
+
+        self.wp_meta_lbl = Gtk.Label(label="Klik Refresh untuk memuat wallpaper aktif dari STB.", xalign=0, wrap=True)
+        self.wp_meta_lbl.add_css_class("hero-subtitle")
+        prev_card.append(self.wp_meta_lbl)
+        studio_row.append(prev_card)
+
+        ctrl_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        ctrl_card.add_css_class("surface-card")
+        ctrl_card.set_hexpand(True)
+
+        ck_lbl = Gtk.Label(label="PENGATURAN & TERAPKAN WALLPAPER", xalign=0)
+        ck_lbl.add_css_class("card-kicker")
+        ctrl_card.append(ck_lbl)
+
+        self.wp_selected_lbl = Gtk.Label(
+            label="Belum ada gambar baru dipilih. Pilih foto dari PC, preset HD, atau koleksi STB di bawah.",
+            xalign=0,
+            wrap=True,
+        )
+        self.wp_selected_lbl.add_css_class("hero-subtitle")
+        ctrl_card.append(self.wp_selected_lbl)
+
+        t_lbl = Gtk.Label(label="Target Layar TV:", xalign=0)
+        t_lbl.add_css_class("kv-key")
+        self.wp_target_dd = Gtk.DropDown.new_from_strings([
+            "Layar Utama (Home TV)",
+            "Layar Utama + Lockscreen",
+        ])
+        ctrl_card.append(t_lbl)
+        ctrl_card.append(self.wp_target_dd)
+
+        f_lbl = Gtk.Label(label="Mode Penyesuaian Layar 16:9:", xalign=0)
+        f_lbl.add_css_class("kv-key")
+        self.wp_fit_dd = Gtk.DropDown.new_from_strings([
+            "Isi Layar Penuh 16:9 (Cover — Disarankan)",
+            "Muat Utuh Tanpa Potong (Fit)",
+        ])
+        ctrl_card.append(f_lbl)
+        ctrl_card.append(self.wp_fit_dd)
+
+        apply_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.wp_apply_btn = self._make_btn("Terapkan Wallpaper ke TV", "emblem-ok-symbolic", emerald=True)
+        self.wp_apply_btn.set_hexpand(True)
+        self.wp_apply_btn.set_sensitive(False)
+        self.wp_apply_btn.connect("clicked", self._on_wp_apply_selected)
+        b_pick2 = self._make_btn("Pilih File PC...", "document-open-symbolic")
+        b_pick2.connect("clicked", self._on_wp_pick_local)
+        apply_row.append(self.wp_apply_btn)
+        apply_row.append(b_pick2)
+        ctrl_card.append(apply_row)
+
+        safe_lbl = Gtk.Label(
+            label="Aman 100% Anti-Bootloop • Otomatis dinormalisasi ke 1920×1080 JPEG, backup wallpaper awal otomatis, izin & konteks SELinux Android 7–14 terjaga, tanpa sentuh partisi /system.",
+            xalign=0,
+            wrap=True,
+        )
+        safe_lbl.add_css_class("wp-safe-note")
+        ctrl_card.append(safe_lbl)
+        studio_row.append(ctrl_card)
+        root.append(studio_row)
+
+        # Section 2: Built-in Studio HD Presets
+        preset_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        preset_card.add_css_class("surface-card")
+        pk2 = Gtk.Label(label="KOLEKSI WALLPAPER STUDIO SIAP PAKAI (FULL HD 1920×1080)", xalign=0)
+        pk2.add_css_class("card-kicker")
+        preset_card.append(pk2)
+
+        pgrid = Gtk.Grid()
+        pgrid.set_row_spacing(10)
+        pgrid.set_column_spacing(10)
+        pgrid.set_column_homogeneous(True)
+        for idx, preset in enumerate(PRESET_WALLPAPERS):
+            thumb_p = render_preset_wallpaper(preset, 260, 146)
+            pc = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+            pc.add_css_class("wp-preset-card")
+
+            tf = Gtk.Box()
+            tf.add_css_class("wp-thumb-frame")
+            tp = Gtk.Picture.new_for_filename(str(thumb_p))
+            tp.set_content_fit(Gtk.ContentFit.COVER)
+            tp.set_can_shrink(True)
+            tp.set_size_request(200, 108)
+            tp.set_hexpand(True)
+            tf.append(tp)
+            pc.append(tf)
+
+            pt = Gtk.Label(label=preset.title, xalign=0)
+            pt.add_css_class("app-row-title")
+            ps = Gtk.Label(label=preset.subtitle, xalign=0, wrap=True)
+            ps.add_css_class("brand-device")
+            pc.append(pt)
+            pc.append(ps)
+
+            pb_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            b_prv = Gtk.Button(label="Preview")
+            b_prv.add_css_class("btn-secondary")
+            b_prv.set_hexpand(True)
+            b_prv.connect("clicked", lambda _, pr=preset: self._on_wp_select_preset(pr, apply_now=False))
+            b_use = Gtk.Button(label="Terapkan")
+            b_use.add_css_class("btn-primary")
+            b_use.set_hexpand(True)
+            b_use.connect("clicked", lambda _, pr=preset: self._on_wp_select_preset(pr, apply_now=True))
+            pb_row.append(b_prv)
+            pb_row.append(b_use)
+            pc.append(pb_row)
+            pgrid.attach(pc, idx % 3, idx // 3, 1, 1)
+        preset_card.append(pgrid)
+        root.append(preset_card)
+
+        # Section 3: Wallpapers stored on the STB
+        stb_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        stb_card.add_css_class("surface-card")
+        sh = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        sk = Gtk.Label(label="DAFTAR WALLPAPER DI MEMORI STB (/sdcard/Pictures & Download)", xalign=0)
+        sk.add_css_class("card-kicker")
+        sk.set_hexpand(True)
+        self.wp_count_lbl = Gtk.Label(label="0 file")
+        self.wp_count_lbl.add_css_class("hero-subtitle")
+        sh.append(sk)
+        sh.append(self.wp_count_lbl)
+        stb_card.append(sh)
+
+        self.wp_list_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        stb_card.append(self.wp_list_box)
+        root.append(stb_card)
+
+        scrolled.set_child(root)
+        return scrolled
+
+    def _load_wallpaper_page_data(self) -> None:
+        serial = self._require_connected()
+        if not serial or self._wp_loading:
+            return
+        self._wp_loading = True
+        self.wp_loading.set_loading(True, "Memuat Wallpaper Aktif & Koleksi STB...", "Menarik preview wallpaper sistem & memindai gambar di memori STB")
+
+        def worker() -> None:
+            try:
+                info = get_current_wallpaper(serial)
+                items = list_stb_wallpapers(serial)
+            except Exception as exc:
+                info = WallpaperInfo(error=str(exc))
+                items = []
+            GLib.idle_add(self._render_wallpaper_page, info, items)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _render_wallpaper_page(self, info: WallpaperInfo, items: list[StbWallpaperItem]) -> bool:
+        self._wp_loading = False
+        self.wp_loading.set_loading(False)
+        self._wp_info = info
+        self._wp_items = items
+
+        self.wp_restore_btn.set_sensitive(bool(info.has_backup))
+        self.wp_save_btn.set_sensitive(bool(info.has_wallpaper and info.preview_path))
+
+        if info.has_wallpaper and info.preview_path and Path(info.preview_path).exists():
+            if not self._wp_selected_local and not self._wp_selected_preset and not self._wp_selected_remote:
+                self.wp_preview_pic.set_filename(info.preview_path)
+                self.wp_mode_pill.set_label("Wallpaper Aktif TV")
+            sz_txt = f"{info.size_bytes / 1024:.0f} KB" if info.size_bytes < 1024 * 1024 else f"{info.size_bytes / (1024 * 1024):.2f} MB"
+            dim_txt = f"{info.width}×{info.height}" if (info.width and info.height) else "Resolusi otomatis"
+            bak_txt = "Backup Awal Siap" if info.has_backup else "Backup otomatis saat ganti pertama"
+            self.wp_meta_lbl.set_label(f"{info.launcher_note}  •  {dim_txt}  •  {sz_txt}  •  {bak_txt}")
+        else:
+            self.wp_meta_lbl.set_label(info.error or "Preview wallpaper aktif belum tersedia (STB mungkin non-root).")
+
+        while (child := self.wp_list_box.get_first_child()) is not None:
+            self.wp_list_box.remove(child)
+
+        self.wp_count_lbl.set_label(f"{len(items)} file")
+        if not items:
+            emp = Gtk.Label(
+                label="Belum ada file gambar di /sdcard/Pictures atau /Download STB. Gunakan 'Upload Foto PC' atau pilih koleksi Studio HD di atas.",
+                xalign=0,
+                wrap=True,
+            )
+            emp.add_css_class("hero-subtitle")
+            self.wp_list_box.append(emp)
+            return False
+
+        for it in items:
+            row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+            row.add_css_class("app-row")
+            ico = Gtk.Image.new_from_icon_name("image-x-generic-symbolic")
+            ico.set_pixel_size(24)
+            row.append(ico)
+
+            col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            col.set_hexpand(True)
+            nm = Gtk.Label(label=it.name, xalign=0)
+            nm.add_css_class("app-row-title")
+            nm.set_ellipsize(3)
+            sz_s = f"{it.size_bytes / 1024:.0f} KB" if it.size_bytes < 1024 * 1024 else f"{it.size_bytes / (1024 * 1024):.2f} MB"
+            sub = Gtk.Label(label=f"{it.folder}  •  {sz_s}  •  {it.remote_path}", xalign=0)
+            sub.add_css_class("app-row-pkg")
+            sub.set_ellipsize(3)
+            col.append(nm)
+            col.append(sub)
+            row.append(col)
+
+            b_p = Gtk.Button(label="Preview")
+            b_p.add_css_class("btn-secondary")
+            b_p.connect("clicked", lambda _, item=it: self._on_wp_preview_stb_item(item))
+            b_a = Gtk.Button(label="Terapkan")
+            b_a.add_css_class("btn-emerald")
+            b_a.connect("clicked", lambda _, item=it: self._on_wp_apply_stb_item(item))
+            row.append(b_p)
+            row.append(b_a)
+            if it.can_delete:
+                b_d = Gtk.Button(icon_name="user-trash-symbolic")
+                b_d.add_css_class("btn-danger")
+                b_d.set_tooltip_text("Hapus dari koleksi RIF-Wallpapers di STB")
+                b_d.connect("clicked", lambda _, item=it: self._on_wp_delete_stb_item(item))
+                row.append(b_d)
+            self.wp_list_box.append(row)
+        return False
+
+    def _wp_opts(self) -> tuple[str, str]:
+        target = "both" if self.wp_target_dd.get_selected() == 1 else "home"
+        fit_mode = "contain" if self.wp_fit_dd.get_selected() == 1 else "cover"
+        return target, fit_mode
+
+    def _on_wp_pick_local(self, *_) -> None:
+        dlg = Gtk.FileDialog(title="Pilih Gambar Wallpaper (PNG / JPG / WebP)")
+        flt = Gtk.FileFilter()
+        flt.set_name("Gambar (PNG, JPG, WebP)")
+        for pat in ("*.png", "*.jpg", "*.jpeg", "*.webp", "*.PNG", "*.JPG", "*.JPEG", "*.WEBP"):
+            flt.add_pattern(pat)
+        store = Gio.ListStore.new(Gtk.FileFilter)
+        store.append(flt)
+        dlg.set_filters(store)
+
+        def on_open(d: Gtk.FileDialog, res: Gio.AsyncResult) -> None:
+            try:
+                f = d.open_finish(res)
+                if f and f.get_path():
+                    p = f.get_path()
+                    self._wp_selected_local = p
+                    self._wp_selected_remote = ""
+                    self._wp_selected_preset = None
+                    self._wp_selected_label = Path(p).name
+                    self.wp_preview_pic.set_filename(p)
+                    self.wp_mode_pill.set_label("Preview Pilihan PC")
+                    self.wp_selected_lbl.set_label(f"Siap diterapkan dari PC: {Path(p).name}")
+                    self.wp_apply_btn.set_sensitive(True)
+            except Exception:
+                pass
+
+        dlg.open(self, None, on_open)
+
+    def _on_wp_select_preset(self, preset: PresetWallpaper, apply_now: bool = False) -> None:
+        thumb = render_preset_wallpaper(preset, 640, 360)
+        self._wp_selected_preset = preset
+        self._wp_selected_local = ""
+        self._wp_selected_remote = ""
+        self._wp_selected_label = f"Preset {preset.title}"
+        self.wp_preview_pic.set_filename(str(thumb))
+        self.wp_mode_pill.set_label(f"Preview Preset: {preset.title}")
+        self.wp_selected_lbl.set_label(f"Preset HD terpilih: {preset.title} (1920×1080) — {preset.subtitle}")
+        self.wp_apply_btn.set_sensitive(True)
+        if apply_now:
+            self._on_wp_apply_selected()
+
+    def _on_wp_apply_selected(self, *_) -> None:
+        serial = self._require_connected()
+        if not serial:
+            return
+        target, fit_mode = self._wp_opts()
+        if self._wp_selected_preset is not None:
+            preset = self._wp_selected_preset
+            self.wp_loading.set_loading(True, f"Menerapkan Preset '{preset.title}'...", "Merender Full HD 1920×1080 & menerapkan aman ke STB")
+
+            def task() -> tuple[bool, str]:
+                hd = render_preset_wallpaper(preset, 1920, 1080)
+                return apply_wallpaper_from_local(serial, str(hd), target=target, fit_mode="cover", save_name=f"preset_{preset.id}")
+
+        elif self._wp_selected_local:
+            local_p = self._wp_selected_local
+            self.wp_loading.set_loading(True, f"Menerapkan '{Path(local_p).name}'...", "Normalisasi 1920×1080 & menerapkan aman ke STB")
+            task = lambda: apply_wallpaper_from_local(serial, local_p, target=target, fit_mode=fit_mode)
+        elif self._wp_selected_remote:
+            rem_p = self._wp_selected_remote
+            self.wp_loading.set_loading(True, f"Menerapkan '{Path(rem_p).name}'...", "Menyiapkan 1920×1080 & menerapkan aman ke STB")
+            task = lambda: apply_wallpaper_from_stb(serial, rem_p, target=target, fit_mode=fit_mode)
+        else:
+            self._toast("Pilih foto dari PC, preset HD, atau gambar STB terlebih dahulu.")
+            return
+
+        def on_done(ok: bool, _msg: str) -> None:
+            self.wp_loading.set_loading(False)
+            if ok:
+                self._wp_selected_local = ""
+                self._wp_selected_remote = ""
+                self._wp_selected_preset = None
+                self.wp_apply_btn.set_sensitive(False)
+                self._load_wallpaper_page_data()
+
+        self._run_bg(task, "Menerapkan wallpaper ke layar TV STB...", on_done=on_done)
+
+    def _on_wp_preview_stb_item(self, item: StbWallpaperItem) -> None:
+        serial = self._require_connected()
+        if not serial:
+            return
+        self.wp_loading.set_loading(True, f"Menarik Preview '{item.name}'...", item.remote_path)
+
+        def worker() -> None:
+            ok, path_or_err = pull_stb_wallpaper_preview(serial, item.remote_path)
+
+            def finish() -> bool:
+                self.wp_loading.set_loading(False)
+                if ok:
+                    self._wp_selected_remote = item.remote_path
+                    self._wp_selected_local = ""
+                    self._wp_selected_preset = None
+                    self._wp_selected_label = item.name
+                    self.wp_preview_pic.set_filename(path_or_err)
+                    self.wp_mode_pill.set_label("Preview Memori STB")
+                    self.wp_selected_lbl.set_label(f"Siap diterapkan dari STB: {item.name} ({item.folder})")
+                    self.wp_apply_btn.set_sensitive(True)
+                else:
+                    self._toast(path_or_err)
+                return False
+
+            GLib.idle_add(finish)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_wp_apply_stb_item(self, item: StbWallpaperItem) -> None:
+        self._wp_selected_remote = item.remote_path
+        self._wp_selected_local = ""
+        self._wp_selected_preset = None
+        self._on_wp_apply_selected()
+
+    def _on_wp_delete_stb_item(self, item: StbWallpaperItem) -> None:
+        serial = self._require_connected()
+        if not serial:
+            return
+        dlg = Adw.AlertDialog(
+            heading=f"Hapus Wallpaper '{item.name}'?",
+            body=f"File {item.remote_path} akan dihapus dari koleksi RIF-Wallpapers di STB.",
+        )
+        dlg.add_response("cancel", "Batal")
+        dlg.add_response("del", "Hapus")
+        dlg.set_response_appearance("del", Adw.ResponseAppearance.DESTRUCTIVE)
+
+        def on_resp(d: Adw.AlertDialog, res: Gio.AsyncResult) -> None:
+            if d.choose_finish(res) == "del":
+                self._run_bg(
+                    lambda: delete_stb_wallpaper(serial, item.remote_path),
+                    f"Menghapus {item.name}...",
+                    on_done=lambda ok, _: self._load_wallpaper_page_data() if ok else None,
+                )
+
+        dlg.choose(self, None, on_resp)
+
+    def _on_wp_download_active(self, *_) -> None:
+        src = self._wp_info.preview_path
+        if not src or not Path(src).exists():
+            self._toast("Wallpaper aktif belum dimuat.")
+            return
+        dlg = Gtk.FileDialog(title="Simpan Wallpaper Aktif STB ke PC")
+        dlg.set_initial_name("stb-wallpaper-aktif.png")
+
+        def on_save(d: Gtk.FileDialog, res: Gio.AsyncResult) -> None:
+            try:
+                f = d.save_finish(res)
+                if f and f.get_path():
+                    import shutil
+
+                    shutil.copy2(src, f.get_path())
+                    self._toast(f"Wallpaper disimpan ke {Path(f.get_path()).name}")
+            except Exception as exc:
+                if "Dismissed" not in str(exc):
+                    self._toast(f"Gagal menyimpan: {exc}")
+
+        dlg.save(self, None, on_save)
+
+    def _on_wp_restore_original(self, *_) -> None:
+        serial = self._require_connected()
+        if not serial:
+            return
+        dlg = Adw.AlertDialog(
+            heading="Kembalikan Wallpaper Awal STB?",
+            body="Wallpaper sistem STB akan dikembalikan ke cadangan asli sebelum pertama kali diganti.",
+        )
+        dlg.add_response("cancel", "Batal")
+        dlg.add_response("go", "Kembalikan")
+        dlg.set_response_appearance("go", Adw.ResponseAppearance.SUGGESTED)
+
+        def on_resp(d: Adw.AlertDialog, res: Gio.AsyncResult) -> None:
+            if d.choose_finish(res) == "go":
+                self._wp_selected_local = ""
+                self._wp_selected_remote = ""
+                self._wp_selected_preset = None
+                self._run_bg(
+                    lambda: restore_original_wallpaper(serial),
+                    "Mengembalikan wallpaper awal STB...",
+                    on_done=lambda ok, _: self._load_wallpaper_page_data() if ok else None,
+                )
+
+        dlg.choose(self, None, on_resp)
+
+    # ------------------------------------------------------------------
     # PAGE 6B: CEK PEMBARUAN & 1-KLIK AUTO-UPDATER (MODERN v7.2 REDESIGN)
     # ------------------------------------------------------------------
     def _build_updates_page(self) -> Gtk.Widget:
@@ -5135,7 +5751,7 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         self.audio_row.connect("notify::active", self._on_settings_changed)
         scrcpy_group.add(self.audio_row)
 
-        self.fs_row = Adw.SwitchRow(title="Buka Scrcpy Fullscreen")
+        self.fs_row = Adw.SwitchRow(title="Akses Layar STB Fullscreen")
         self.fs_row.connect("notify::active", self._on_settings_changed)
         scrcpy_group.add(self.fs_row)
 
@@ -6439,11 +7055,11 @@ class RifStbControlWindow(Adw.ApplicationWindow):
 
     def _set_scrcpy_running(self, running: bool) -> None:
         if running:
-            self.scrcpy_btn_lbl.set_label("Hentikan Scrcpy")
+            self.scrcpy_btn_lbl.set_label("Tutup Layar STB")
             self.scrcpy_btn.remove_css_class("btn-primary")
             self.scrcpy_btn.add_css_class("btn-danger-solid")
         else:
-            self.scrcpy_btn_lbl.set_label("Buka Scrcpy")
+            self.scrcpy_btn_lbl.set_label("Akses Layar STB")
             self.scrcpy_btn.remove_css_class("btn-danger-solid")
             self.scrcpy_btn.add_css_class("btn-primary")
 
