@@ -73,12 +73,15 @@ from ..core.adb_engine import (
     push_file,
     reboot_stb,
     reconnect_adb_serial,
+    reload_app_for_live_video,
     rename_remote,
     resolve_scrcpy_plan,
     resolve_scrcpy_profile,
     restart_tailscale_on_stb,
     send_keyevent,
     send_text,
+    set_amlogic_osd_video_mode,
+    start_scrcpy_monitored,
     subprocess_hidden_kwargs,
     take_screenshot,
     trim_all_caches,
@@ -174,6 +177,7 @@ from .widgets import (
     LiveActivityBarsWidget,
     ModernLoadingBannerWidget,
     ModernLoadingBarWidget,
+    ModernLoadingSpinnerWidget,
     ScheduleTimelineBarWidget,
     StudioGaugeWidget,
     TileButton,
@@ -230,6 +234,9 @@ class UiBridge(QObject):
     lock_state_loaded = Signal(object)
     screenshot_done = Signal(bool, str, bool)
     scrcpy_running = Signal(bool)
+    scrcpy_launch_show = Signal(str, str, str, int)
+    scrcpy_launch_stage = Signal(str, str, int)
+    scrcpy_launch_hide = Signal(int)
     record_running = Signal(bool)
     bg_finished = Signal(bool, str, object)
     ts_account_loaded = Signal(object, bool)
@@ -239,7 +246,10 @@ class UiBridge(QObject):
     net_disp_loaded = Signal(object, object, str)
     wp_loaded = Signal(object, object)
     wp_active_preview_ready = Signal(object)
-    wp_preview_ready = Signal(bool, str, object)
+    wp_preview_ready = Signal(bool, str, object, int)
+    wp_preview_progress = Signal(str, str, int, int, bool)
+    deferred_refresh = Signal(int)
+    osd_mode_updated = Signal(bool)
     billing_refresh = Signal()
     show_text = Signal(str, str)
     toast = Signal(str)
@@ -285,7 +295,19 @@ class RifStbControlWindow(QMainWindow):
         self._installing_apk = False
         self._provisioning = False
         self._scrcpy_proc: Optional[subprocess.Popen] = None
+        self._scrcpy_launching: bool = False
+        self._scrcpy_launch_gen: int = 0
+        self._scrcpy_dash_gen: int = 0
+        self._scrcpy_launching_proc: Optional[subprocess.Popen] = None
+        self._scrcpy_launching_is_dash: bool = False
+        self._scrcpy_app_procs: list[subprocess.Popen] = []
+        self._scrcpy_cancel_ev: Optional[threading.Event] = None
+        self._scrcpy_launch_t0: float = 0.0
         self._record_proc: Optional[subprocess.Popen] = None
+        self._amlogic_auto_osd_applied: set[str] = set()
+        self._wp_active_fetches: int = 0
+        self._wp_active_fetch_key: str = ""
+        self._wp_preview_gen: int = 0
         self._installed_apps: list[InstalledApp] = []
         self._app_icon_slots: dict[str, QLabel] = {}
         self._icon_load_gen: int = 0
@@ -333,6 +355,8 @@ class RifStbControlWindow(QMainWindow):
 
         self._toast_timer = QTimer(self)
         self._toast_timer.setSingleShot(True)
+        self._scrcpy_launch_timer = QTimer(self)
+        self._scrcpy_launch_timer.timeout.connect(self._tick_scrcpy_launch_timer)
         self._toast_timer.timeout.connect(lambda: self.toast_lbl.hide())
 
         self._build_ui()
@@ -544,6 +568,9 @@ class RifStbControlWindow(QMainWindow):
         b.lock_state_loaded.connect(self._render_lock_state)
         b.screenshot_done.connect(self._on_screenshot_done)
         b.scrcpy_running.connect(self._set_scrcpy_running)
+        b.scrcpy_launch_show.connect(self._show_scrcpy_launch_overlay)
+        b.scrcpy_launch_stage.connect(self._update_scrcpy_launch_stage)
+        b.scrcpy_launch_hide.connect(self._hide_scrcpy_launch_overlay)
         b.record_running.connect(self._set_record_running)
         b.bg_finished.connect(self._on_bg_finished)
         b.ts_account_loaded.connect(self._on_tailscale_account_loaded)
@@ -554,6 +581,9 @@ class RifStbControlWindow(QMainWindow):
         b.wp_loaded.connect(self._render_wallpaper_page)
         b.wp_active_preview_ready.connect(self._render_wallpaper_preview_only)
         b.wp_preview_ready.connect(self._on_wp_preview_ready)
+        b.wp_preview_progress.connect(self._on_wp_preview_progress_ui)
+        b.deferred_refresh.connect(lambda ms: QTimer.singleShot(ms, lambda: self.refresh_status(manual=False)))
+        b.osd_mode_updated.connect(lambda val: setattr(self.status, "amlogic_osd_video_mode", val))
         b.billing_refresh.connect(self._render_billing_page)
         b.billing_refresh.connect(self._render_fleet_list)
         b.show_text.connect(lambda t, c: TextViewerDialog(self, t, c).exec())
@@ -648,14 +678,79 @@ class RifStbControlWindow(QMainWindow):
         self.toast_lbl.setObjectName("ToastBanner")
         self.toast_lbl.hide()
 
+        # Modern full-window glass loading overlay while Scrcpy connects
+        self._build_scrcpy_launch_overlay(root_widget)
+
+    def _build_scrcpy_launch_overlay(self, parent: QWidget) -> None:
+        self.scrcpy_launch_overlay = QFrame(parent)
+        self.scrcpy_launch_overlay.setObjectName("ScrcpyLaunchBackdrop")
+        self.scrcpy_launch_overlay.hide()
+
+        bl = QVBoxLayout(self.scrcpy_launch_overlay)
+        bl.setContentsMargins(24, 24, 24, 24)
+        bl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+        card = QFrame()
+        card.setObjectName("ScrcpyLaunchCard")
+        card.setFixedWidth(420)
+        cl = QVBoxLayout(card)
+        cl.setContentsMargins(24, 20, 24, 20)
+        cl.setSpacing(12)
+
+        top = QHBoxLayout()
+        top.setSpacing(14)
+        self._scrcpy_ov_spinner = ModernLoadingSpinnerWidget(size=42)
+        top.addWidget(self._scrcpy_ov_spinner, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        tcol = QVBoxLayout()
+        tcol.setSpacing(3)
+        self._scrcpy_ov_title = QLabel("Membuka Layar STB...")
+        self._scrcpy_ov_title.setObjectName("ScrcpyLaunchTitle")
+        self._scrcpy_ov_stage = QLabel("Menghubungkan ke STB...")
+        self._scrcpy_ov_stage.setObjectName("ScrcpyLaunchStage")
+        self._scrcpy_ov_stage.setWordWrap(True)
+        tcol.addWidget(self._scrcpy_ov_title)
+        tcol.addWidget(self._scrcpy_ov_stage)
+        top.addLayout(tcol, 1)
+        cl.addLayout(top)
+
+        self._scrcpy_ov_sub = QLabel(
+            "Mohon tunggu sebentar — loading otomatis hilang saat jendela Scrcpy muncul."
+        )
+        self._scrcpy_ov_sub.setObjectName("ScrcpyLaunchSub")
+        self._scrcpy_ov_sub.setWordWrap(True)
+        cl.addWidget(self._scrcpy_ov_sub)
+
+        self._scrcpy_ov_bar = ModernLoadingBarWidget()
+        cl.addWidget(self._scrcpy_ov_bar)
+
+        foot = QHBoxLayout()
+        foot.setSpacing(8)
+        self._scrcpy_ov_plan = QLabel("Scrcpy Pintar")
+        self._scrcpy_ov_plan.setObjectName("ScrcpyLaunchPlan")
+        self._scrcpy_ov_timer = QLabel("00:00")
+        self._scrcpy_ov_timer.setObjectName("ScrcpyLaunchTimer")
+        b_cancel = _make_btn("Batal", "secondary")
+        b_cancel.clicked.connect(self._cancel_scrcpy_launch)
+        foot.addWidget(self._scrcpy_ov_plan)
+        foot.addStretch(1)
+        foot.addWidget(self._scrcpy_ov_timer)
+        foot.addWidget(b_cancel)
+        cl.addLayout(foot)
+
+        bl.addWidget(card, 0, Qt.AlignmentFlag.AlignCenter)
+
     def closeEvent(self, ev) -> None:
         try:
             self._auto_timer.stop()
             self._update_poll_timer.stop()
+            self._scrcpy_launch_timer.stop()
         except Exception:
             pass
         self._scrcpy_user_stopped = True
-        for proc in (self._scrcpy_proc, self._record_proc):
+        if self._scrcpy_cancel_ev is not None:
+            self._scrcpy_cancel_ev.set()
+        for proc in (self._scrcpy_proc, self._scrcpy_launching_proc, self._record_proc, *self._scrcpy_app_procs):
             if proc and proc.poll() is None:
                 try:
                     proc.terminate()
@@ -665,6 +760,10 @@ class RifStbControlWindow(QMainWindow):
 
     def resizeEvent(self, ev) -> None:
         super().resizeEvent(ev)
+        if hasattr(self, "scrcpy_launch_overlay") and self.centralWidget() is not None:
+            self.scrcpy_launch_overlay.setGeometry(self.centralWidget().rect())
+            if self.scrcpy_launch_overlay.isVisible():
+                self.scrcpy_launch_overlay.raise_()
         if hasattr(self, "toast_lbl") and self.toast_lbl.isVisible():
             self._position_toast()
 
@@ -2875,6 +2974,13 @@ class RifStbControlWindow(QMainWindow):
         self.now_hint_lbl.setProperty("role", "nowNoticeTxt")
         self.now_hint_lbl.setWordWrap(True)
         nhl.addWidget(self.now_hint_lbl, 1)
+        self.now_fix_video_btn = _make_btn("Fix Live Video", "amberFix")
+        self.now_fix_video_btn.setToolTip(
+            "Aktifkan mode OSD/ionvideo Amlogic & muat ulang app agar YouTube/IPTV tampil live di Scrcpy"
+        )
+        self.now_fix_video_btn.hide()
+        self.now_fix_video_btn.clicked.connect(self._on_fix_amlogic_live_video)
+        nhl.addWidget(self.now_fix_video_btn, 0, Qt.AlignmentFlag.AlignVCenter)
         nsl.addWidget(self.now_hint_box)
         nl.addWidget(self.now_showcase)
 
@@ -3203,7 +3309,10 @@ class RifStbControlWindow(QMainWindow):
             QTimer.singleShot(700, lambda: self._spawn_scrcpy_app(serial, app, virtual_display=False))
 
     def _spawn_scrcpy_app(self, serial: str, app: InstalledApp, virtual_display: bool) -> None:
+        if self._scrcpy_launching:
+            return
         try:
+            plan = resolve_scrcpy_plan(self.cfg, self.status)
             cmd = build_scrcpy_app_command(
                 self.cfg, serial, app.name, app.package, status=self.status, virtual_display=virtual_display
             )
@@ -3212,17 +3321,67 @@ class RifStbControlWindow(QMainWindow):
             return
         mode_s = "mandiri (Virtual Display tanpa mengganggu TV)" if virtual_display else "di layar TV"
         self._log(f"Membuka {app.name} via Scrcpy {mode_s}...")
-        self._toast(f"Membuka {app.name} di Scrcpy {mode_s}...")
+        self._scrcpy_launch_gen += 1
+        my_gen = self._scrcpy_launch_gen
+        cancel_ev = threading.Event()
+        self._scrcpy_cancel_ev = cancel_ev
+        self._scrcpy_launching_proc = None
+        self._scrcpy_launching_is_dash = False
+        self._show_scrcpy_launch_overlay(
+            f"Membuka {app.name}...",
+            "Menyiapkan sesi Scrcpy aplikasi...",
+            plan.summary_short(),
+            gen=my_gen,
+        )
+        st_snap = self.status
+        osd_key = f"{serial}|{st_snap.boot_since_str}"
 
         def runner() -> None:
+            app_proc: Optional[subprocess.Popen] = None
             try:
-                proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, **subprocess_hidden_kwargs())
-                _, err = proc.communicate()
-                if proc.returncode not in (0, -15, 143):
-                    last = (err or "").strip().splitlines()[-1:] or [f"Exit {proc.returncode}"]
+                if (
+                    st_snap.is_amlogic
+                    and st_snap.is_rooted
+                    and self.cfg.scrcpy_amlogic_osd_video
+                    and st_snap.amlogic_osd_video_mode is not True
+                ):
+                    self.bridge.scrcpy_launch_stage.emit(
+                        "Mengaktifkan Anti-Blank Live Video Amlogic...",
+                        "Mengalihkan decoder video ke mode OSD/ionvideo agar tidak hitam",
+                        my_gen,
+                    )
+                    ok_osd, _ = set_amlogic_osd_video_mode(serial, True)
+                    if ok_osd:
+                        self._amlogic_auto_osd_applied.add(osd_key)
+                        self.bridge.osd_mode_updated.emit(True)
+                if cancel_ev.is_set():
+                    return
+
+                def _on_proc(p: subprocess.Popen) -> None:
+                    nonlocal app_proc
+                    app_proc = p
+                    if self._scrcpy_launch_gen == my_gen:
+                        self._scrcpy_launching_proc = p
+                    self._scrcpy_app_procs = [x for x in self._scrcpy_app_procs if x.poll() is None]
+                    self._scrcpy_app_procs.append(p)
+
+                rc, out_txt = start_scrcpy_monitored(
+                    cmd,
+                    on_proc=_on_proc,
+                    on_stage=lambda t, d: self.bridge.scrcpy_launch_stage.emit(t, d, my_gen),
+                    on_window_ready=lambda: self.bridge.scrcpy_launch_hide.emit(my_gen),
+                    cancel_event=cancel_ev,
+                )
+                if not cancel_ev.is_set() and rc not in (0, -15, 143):
+                    last = (out_txt or "").strip().splitlines()[-1:] or [f"Exit {rc}"]
                     self.bridge.toast.emit(f"Scrcpy ({app.name}): {last[0]}")
             except Exception as exc:
                 self.bridge.toast.emit(f"Gagal membuka Scrcpy: {exc}")
+            finally:
+                if app_proc is not None and self._scrcpy_launching_proc is app_proc:
+                    self._scrcpy_launching_proc = None
+                self._scrcpy_app_procs = [x for x in self._scrcpy_app_procs if x.poll() is None]
+                self.bridge.scrcpy_launch_hide.emit(my_gen)
 
         threading.Thread(target=runner, daemon=True).start()
 
@@ -4559,11 +4718,59 @@ class RifStbControlWindow(QMainWindow):
         bezel.setObjectName("WpBezel")
         bl = QVBoxLayout(bezel)
         bl.setContentsMargins(5, 5, 5, 5)
+        self.wp_preview_stack = QStackedWidget()
+        self.wp_preview_stack.setFixedSize(368, 207)
+
+        # Page 0: Crisp preview image
         self.wp_preview_lbl = QLabel("Belum ada preview")
         self.wp_preview_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.wp_preview_lbl.setFixedSize(368, 207)
         self.wp_preview_lbl.setStyleSheet("color: #64748b; font-size: 12px; background: #060a12; border-radius: 9px;")
-        bl.addWidget(self.wp_preview_lbl, 0, Qt.AlignmentFlag.AlignCenter)
+        self.wp_preview_stack.addWidget(self.wp_preview_lbl)
+
+        # Page 1: In-bezel modern loading overlay with live percentage + progress bar
+        ldr_page = QFrame()
+        ldr_page.setStyleSheet("background: #060a12; border-radius: 9px;")
+        ll = QVBoxLayout(ldr_page)
+        ll.setContentsMargins(20, 16, 20, 16)
+        ll.setSpacing(8)
+        ll.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._wp_ov_spinner = ModernLoadingSpinnerWidget(size=30)
+        self.wp_preview_ldr_title = QLabel("Mengunduh Wallpaper Aktif...")
+        self.wp_preview_ldr_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.wp_preview_ldr_title.setStyleSheet("color: #f1f5f9; font-size: 12.5px; font-weight: 700;")
+        self.wp_preview_ldr_sub = QLabel("Menghubungkan ke STB...")
+        self.wp_preview_ldr_sub.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.wp_preview_ldr_sub.setStyleSheet("color: #93c5fd; font-size: 11px;")
+        self.wp_preview_progress = QProgressBar()
+        self.wp_preview_progress.setRange(0, 100)
+        self.wp_preview_progress.setValue(0)
+        self.wp_preview_progress.setTextVisible(False)
+        self.wp_preview_progress.setFixedSize(230, 7)
+        ll.addWidget(self._wp_ov_spinner, 0, Qt.AlignmentFlag.AlignCenter)
+        ll.addWidget(self.wp_preview_ldr_title)
+        ll.addWidget(self.wp_preview_ldr_sub)
+        ll.addWidget(self.wp_preview_progress, 0, Qt.AlignmentFlag.AlignCenter)
+        self.wp_preview_stack.addWidget(ldr_page)
+
+        # Page 2: Clean retry state (never leave an unexplained black rectangle)
+        err_page = QFrame()
+        err_page.setStyleSheet("background: #060a12; border-radius: 9px;")
+        el = QVBoxLayout(err_page)
+        el.setContentsMargins(18, 16, 18, 16)
+        el.setSpacing(8)
+        el.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.wp_preview_err_lbl = QLabel("Preview wallpaper aktif belum dimuat.")
+        self.wp_preview_err_lbl.setProperty("role", "muted")
+        self.wp_preview_err_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.wp_preview_err_lbl.setWordWrap(True)
+        b_retry_prev = _make_btn("↻  Muat Ulang Preview", "secondary")
+        b_retry_prev.clicked.connect(self._retry_wp_active_preview)
+        el.addWidget(self.wp_preview_err_lbl)
+        el.addWidget(b_retry_prev, 0, Qt.AlignmentFlag.AlignCenter)
+        self.wp_preview_stack.addWidget(err_page)
+
+        bl.addWidget(self.wp_preview_stack, 0, Qt.AlignmentFlag.AlignCenter)
         pl.addWidget(bezel, 0, Qt.AlignmentFlag.AlignCenter)
 
         self.wp_meta_lbl = QLabel("Klik Refresh untuk memuat wallpaper aktif dari STB.")
@@ -4704,6 +4911,87 @@ class RifStbControlWindow(QMainWindow):
                 pm.scaled(368, 207, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
             )
             self.wp_preview_lbl.setText("")
+            self.wp_preview_stack.setCurrentIndex(0)
+        else:
+            self.wp_preview_err_lbl.setText("Format gambar preview tidak dapat dirender.")
+            self.wp_preview_stack.setCurrentIndex(2)
+
+    def _on_wp_preview_progress_ui(
+        self,
+        title: str,
+        sub: str,
+        pct: int,
+        expected_gen: int = -1,
+        active_only: bool = False,
+    ) -> None:
+        if expected_gen >= 0 and expected_gen != self._wp_preview_gen:
+            return
+        if active_only and (self._wp_selected_local or self._wp_selected_preset or self._wp_selected_remote):
+            return
+        if title:
+            self.wp_preview_ldr_title.setText(title)
+        if sub:
+            self.wp_preview_ldr_sub.setText(sub)
+        if pct < 0:
+            self.wp_preview_progress.setRange(0, 0)
+        else:
+            self.wp_preview_progress.setRange(0, 100)
+            self.wp_preview_progress.setValue(max(0, min(100, pct)))
+        self.wp_preview_stack.setCurrentIndex(1)
+
+    def _emit_wp_stream_progress(
+        self,
+        received: int,
+        total: int,
+        label: str = "Mengunduh Wallpaper Aktif...",
+        *,
+        expected_gen: int = -1,
+        active_only: bool = False,
+    ) -> None:
+        if total > 0:
+            pct = int(min(100, (received / total) * 100))
+            rec_s = f"{received / (1024 * 1024):.2f}" if total >= 1024 * 1024 else f"{received / 1024:.0f}"
+            tot_s = f"{total / (1024 * 1024):.2f} MB" if total >= 1024 * 1024 else f"{total / 1024:.0f} KB"
+            sub = f"{pct}%  •  {rec_s} / {tot_s}"
+        else:
+            pct = -1
+            sub = f"{received / 1024:.0f} KB diterima..."
+        self.bridge.wp_preview_progress.emit(label, sub, pct, expected_gen, active_only)
+
+    def _retry_wp_active_preview(self) -> None:
+        serial = self._require_connected()
+        if not serial:
+            return
+        info = self._wp_info
+        if not info.exists_on_stb:
+            self._load_wallpaper_page_data()
+            return
+        fetch_key = f"{serial}|{info.sig or info.size_bytes}"
+        if self._wp_active_fetch_key == fetch_key:
+            return
+        self._wp_active_fetch_key = fetch_key
+        self._wp_active_fetches += 1
+        self._on_wp_preview_progress_ui("Mengunduh Wallpaper Aktif...", "Menghubungkan ke STB...", 2)
+
+        def worker() -> None:
+            try:
+                info2 = fetch_current_wallpaper_preview(
+                    serial,
+                    info,
+                    on_progress=lambda r, t: self._emit_wp_stream_progress(
+                        r, t, "Mengunduh Wallpaper Aktif...", active_only=True
+                    ),
+                )
+            except Exception as exc:
+                info2 = info
+                info2.error = str(exc)
+            finally:
+                self._wp_active_fetches = max(0, self._wp_active_fetches - 1)
+                if self._wp_active_fetch_key == fetch_key:
+                    self._wp_active_fetch_key = ""
+            self.bridge.wp_active_preview_ready.emit(info2)
+
+        threading.Thread(target=worker, daemon=True).start()
 
     def _load_wallpaper_page_data(self) -> None:
         serial = self._require_connected()
@@ -4711,6 +4999,13 @@ class RifStbControlWindow(QMainWindow):
             return
         self._wp_loading = True
         self.wp_loading.set_loading(True, "Memindai Internal Storage & Info Wallpaper STB...", "Membaca daftar gambar JPG/PNG di /sdcard/ dan metadata wallpaper aktif")
+        if (
+            not self._wp_info.has_wallpaper
+            and not self._wp_selected_local
+            and not self._wp_selected_preset
+            and not self._wp_selected_remote
+        ):
+            self._on_wp_preview_progress_ui("Memindai Wallpaper STB...", "Membaca info wallpaper aktif...", -1)
 
         def worker() -> None:
             try:
@@ -4722,13 +5017,28 @@ class RifStbControlWindow(QMainWindow):
                 items = []
             self.bridge.wp_loaded.emit(info, items)
 
-            # Phase 2 (background, non-blocking): pull active wallpaper preview only if not cached yet
+            # Phase 2 (background, non-blocking): fast exec-out stream with live progress (deduplicated)
             if info.exists_on_stb and not info.has_wallpaper:
+                fetch_key = f"{serial}|{info.sig or info.size_bytes}"
+                if self._wp_active_fetch_key == fetch_key:
+                    return
+                self._wp_active_fetch_key = fetch_key
+                self._wp_active_fetches += 1
                 try:
-                    info2 = fetch_current_wallpaper_preview(serial, info)
+                    info2 = fetch_current_wallpaper_preview(
+                        serial,
+                        info,
+                        on_progress=lambda r, t: self._emit_wp_stream_progress(
+                            r, t, "Mengunduh Wallpaper Aktif...", active_only=True
+                        ),
+                    )
                 except Exception as exc:
                     info2 = info
                     info2.error = str(exc)
+                finally:
+                    self._wp_active_fetches = max(0, self._wp_active_fetches - 1)
+                    if self._wp_active_fetch_key == fetch_key:
+                        self._wp_active_fetch_key = ""
                 self.bridge.wp_active_preview_ready.emit(info2)
 
         threading.Thread(target=worker, daemon=True).start()
@@ -4744,11 +5054,15 @@ class RifStbControlWindow(QMainWindow):
             dim_txt = f"{info.width}×{info.height}" if (info.width and info.height) else "Resolusi otomatis"
             bak_txt = "Backup Awal Siap" if info.has_backup else "Backup otomatis saat ganti pertama"
             self.wp_meta_lbl.setText(f"{info.launcher_note}  •  {dim_txt}  •  {sz_txt}  •  {bak_txt}")
-        elif info.error:
+        else:
+            err_msg = info.error or "Preview wallpaper aktif belum tersedia."
+            if not self._wp_selected_local and not self._wp_selected_preset and not self._wp_selected_remote:
+                self.wp_preview_err_lbl.setText(err_msg)
+                self.wp_preview_stack.setCurrentIndex(2)
             sz_txt = f"{info.size_bytes / (1024 * 1024):.2f} MB" if info.size_bytes >= 1024 * 1024 else f"{info.size_bytes / 1024:.0f} KB"
             dim_txt = f"{info.width}×{info.height}" if (info.width and info.height) else ""
             prefix = f"{info.launcher_note} ({dim_txt}, {sz_txt}) — " if dim_txt else ""
-            self.wp_meta_lbl.setText(prefix + info.error)
+            self.wp_meta_lbl.setText(prefix + err_msg)
 
     def _render_wallpaper_page(self, info: WallpaperInfo, items: list[StbWallpaperItem]) -> None:
         self._wp_loading = False
@@ -4769,9 +5083,15 @@ class RifStbControlWindow(QMainWindow):
                 self.wp_mode_pill.setText("Wallpaper Aktif TV")
             self.wp_meta_lbl.setText(f"{info.launcher_note}  •  {dim_txt}  •  {sz_txt}  •  {bak_txt}")
         elif info.exists_on_stb:
-            self.wp_meta_lbl.setText(f"{info.launcher_note}  •  {dim_txt}  •  {sz_txt}  •  Mengunduh preview di latar belakang...")
+            if not self._wp_selected_local and not self._wp_selected_preset and not self._wp_selected_remote:
+                self._on_wp_preview_progress_ui("Mengunduh Wallpaper Aktif...", f"0%  •  0 / {sz_txt}", 2)
+            self.wp_meta_lbl.setText(f"{info.launcher_note}  •  {dim_txt}  •  {sz_txt}  •  Mengunduh preview cepat (streaming)...")
         else:
-            self.wp_meta_lbl.setText(info.error or "Preview wallpaper aktif belum tersedia (STB mungkin non-root).")
+            err_msg = info.error or "Preview wallpaper aktif belum tersedia (STB mungkin non-root)."
+            if not self._wp_selected_local and not self._wp_selected_preset and not self._wp_selected_remote:
+                self.wp_preview_err_lbl.setText(err_msg)
+                self.wp_preview_stack.setCurrentIndex(2)
+            self.wp_meta_lbl.setText(err_msg)
 
         self._render_wp_stb_list()
 
@@ -4833,6 +5153,7 @@ class RifStbControlWindow(QMainWindow):
         p, _ = QFileDialog.getOpenFileName(self, "Pilih Gambar Wallpaper", "", "Gambar (*.png *.jpg *.jpeg *.webp)")
         if not p:
             return
+        self._wp_preview_gen += 1
         self._wp_selected_local = p
         self._wp_selected_remote = ""
         self._wp_selected_preset = None
@@ -4844,6 +5165,7 @@ class RifStbControlWindow(QMainWindow):
 
     def _on_wp_select_preset(self, preset: PresetWallpaper, apply_now: bool = False) -> None:
         thumb = render_preset_wallpaper(preset, 640, 360)
+        self._wp_preview_gen += 1
         self._wp_selected_preset = preset
         self._wp_selected_local = ""
         self._wp_selected_remote = ""
@@ -4895,16 +5217,30 @@ class RifStbControlWindow(QMainWindow):
         serial = self._require_connected()
         if not serial:
             return
-        self.wp_loading.set_loading(True, f"Menarik Preview '{item.name}'...", item.remote_path)
+        self._wp_preview_gen += 1
+        my_gen = self._wp_preview_gen
+        self._wp_active_fetches += 1
+        self._on_wp_preview_progress_ui(f"Menarik '{item.name}'...", "Menghubungkan ke STB...", 2)
 
         def worker() -> None:
-            ok, path_or_err = pull_stb_wallpaper_preview(serial, item.remote_path)
-            self.bridge.wp_preview_ready.emit(ok, path_or_err, item)
+            try:
+                ok, path_or_err = pull_stb_wallpaper_preview(
+                    serial,
+                    item.remote_path,
+                    expected_bytes=item.size_bytes,
+                    on_progress=lambda r, t: self._emit_wp_stream_progress(
+                        r, t, f"Menarik '{item.name}'...", expected_gen=my_gen
+                    ),
+                )
+            finally:
+                self._wp_active_fetches = max(0, self._wp_active_fetches - 1)
+            self.bridge.wp_preview_ready.emit(ok, path_or_err, item, my_gen)
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def _on_wp_preview_ready(self, ok: bool, path_or_err: str, item: StbWallpaperItem) -> None:
-        self.wp_loading.set_loading(False)
+    def _on_wp_preview_ready(self, ok: bool, path_or_err: str, item: StbWallpaperItem, gen: int = -1) -> None:
+        if gen >= 0 and gen != self._wp_preview_gen:
+            return
         if ok:
             self._wp_selected_remote = item.remote_path
             self._wp_selected_local = ""
@@ -4915,6 +5251,8 @@ class RifStbControlWindow(QMainWindow):
             self.wp_selected_lbl.setText(f"Siap diterapkan dari STB: {item.name} ({item.folder})")
             self.wp_apply_btn.setEnabled(True)
         else:
+            self.wp_preview_err_lbl.setText(path_or_err)
+            self.wp_preview_stack.setCurrentIndex(2)
             self._toast(path_or_err)
 
     def _on_wp_apply_stb_item(self, item: StbWallpaperItem) -> None:
@@ -5261,6 +5599,10 @@ class RifStbControlWindow(QMainWindow):
         self.awake_chk.toggled.connect(self._on_settings_changed)
         self.auto_reconn_chk = QCheckBox("Auto-Reconnect (hingga 3x) dan Auto-Fallback VP8 jika Scrcpy putus/crash")
         self.auto_reconn_chk.toggled.connect(self._on_settings_changed)
+        self.amlogic_osd_chk = QCheckBox(
+            "Anti-Blank Live Video Amlogic (mode OSD/ionvideo agar YouTube & IPTV tidak hitam di Scrcpy — Root Magisk)"
+        )
+        self.amlogic_osd_chk.toggled.connect(self._on_settings_changed)
         self.root_chk = QCheckBox("Terminal STB otomatis masuk Root (Magisk su) jika tersedia")
         self.root_chk.toggled.connect(self._on_settings_changed)
 
@@ -5273,6 +5615,7 @@ class RifStbControlWindow(QMainWindow):
         f2.addRow(self.fs_chk)
         f2.addRow(self.awake_chk)
         f2.addRow(self.auto_reconn_chk)
+        f2.addRow(self.amlogic_osd_chk)
         f2.addRow(self.root_chk)
         root.addWidget(c2)
 
@@ -5391,6 +5734,7 @@ class RifStbControlWindow(QMainWindow):
             self.fs_chk.setChecked(self.cfg.scrcpy_fullscreen)
             self.awake_chk.setChecked(self.cfg.scrcpy_stay_awake)
             self.auto_reconn_chk.setChecked(self.cfg.scrcpy_auto_reconnect)
+            self.amlogic_osd_chk.setChecked(self.cfg.scrcpy_amlogic_osd_video)
             self.root_chk.setChecked(self.cfg.terminal_root)
             self.bill_admin_edit.setText(self.cfg.billing_admin_name)
             self.bill_contact_edit.setText(self.cfg.billing_admin_contact)
@@ -5502,7 +5846,9 @@ class RifStbControlWindow(QMainWindow):
         self.cfg.scrcpy_audio = self.audio_chk.isChecked()
         self.cfg.scrcpy_fullscreen = self.fs_chk.isChecked()
         self.cfg.scrcpy_stay_awake = self.awake_chk.isChecked()
+        prev_osd = self.cfg.scrcpy_amlogic_osd_video
         self.cfg.scrcpy_auto_reconnect = self.auto_reconn_chk.isChecked()
+        self.cfg.scrcpy_amlogic_osd_video = self.amlogic_osd_chk.isChecked()
         self.cfg.terminal_root = self.root_chk.isChecked()
         self.cfg.billing_admin_name = self.bill_admin_edit.text().strip() or "Admin Layanan STB"
         self.cfg.billing_admin_contact = self.bill_contact_edit.text().strip()
@@ -5513,6 +5859,15 @@ class RifStbControlWindow(QMainWindow):
         self._sync_scrcpy_custom_rows()
         self._update_mode_labels()
         self._schedule_auto_refresh()
+        if prev_osd != self.cfg.scrcpy_amlogic_osd_video and self.status.connected and self.status.is_amlogic and self.status.is_rooted:
+            serial = self._active_serial()
+            want_osd = self.cfg.scrcpy_amlogic_osd_video
+            if serial:
+                self._run_bg(
+                    lambda: set_amlogic_osd_video_mode(serial, want_osd),
+                    "Mengubah mode Live Video Amlogic...",
+                    on_done=lambda ok, _: QTimer.singleShot(700, lambda: self.refresh_status(manual=False)) if ok else None,
+                )
 
     def _update_mode_labels(self) -> None:
         plan = resolve_scrcpy_plan(self.cfg, self.status)
@@ -5530,8 +5885,8 @@ class RifStbControlWindow(QMainWindow):
             return
         if self.cfg.pause_when_unfocused and not self.isActiveWindow():
             return
-        # Pause background probes while Scrcpy is active so video stream has 100% ADB/Relay priority
-        if self._scrcpy_proc and self._scrcpy_proc.poll() is None:
+        # Pause background probes while Scrcpy or Wallpaper streaming is active so ADB gets 100% priority
+        if (self._scrcpy_proc and self._scrcpy_proc.poll() is None) or self._scrcpy_launching or self._wp_active_fetches > 0:
             return
         # Extra power-saving backoff when STB is Asleep/Offline: probe every 3rd tick (~60s)
         if not self.status.connected or not self.status.screen_awake:
@@ -5632,6 +5987,7 @@ class RifStbControlWindow(QMainWindow):
             if fg_pkg and not cached_fg:
                 self._lazy_fetch_dashboard_icon(st.serial, fg_pkg, is_active=True)
 
+            self.now_fix_video_btn.hide()
             if is_asleep:
                 self.now_app_lbl.setText("Layar TV Sedang Sleep / Standby")
                 self.now_pkg_lbl.setText(f"Status Power: {st.wakefulness} • App terakhir: {st.foreground_name or 'Launcher'}")
@@ -5654,21 +6010,43 @@ class RifStbControlWindow(QMainWindow):
                 self.now_mode_badge.setProperty("badge", "amber")
                 self.now_hint_lbl.setText("STB berada di layar kunci (Lockscreen). Klik 'Ke Home TV' atau tekan OK di Remote untuk membuka.")
                 self.now_hint_box.show()
-            elif st.foreground_is_video:
+            elif st.foreground_is_video or st.amlogic_video_inuse:
                 self.now_app_lbl.setText(st.foreground_name or "Home / Launcher")
                 act = f" ({st.foreground_activity})" if st.foreground_activity else ""
                 self.now_pkg_lbl.setText(f"{st.foreground_pkg or '—'}{act}")
                 self.btn_stop_now.setEnabled(bool(st.foreground_pkg) and "launcher" not in st.foreground_pkg.lower())
                 self.live_bars.set_mode("video")
-                self.now_showcase.setProperty("card", "nowShowcaseVideo")
-                self.now_icon_badge.set_tone("amber")
-                self.now_mode_badge.setText("Video Hardware")
-                self.now_mode_badge.setProperty("badge", "amber")
-                if st.is_amlogic:
-                    self.now_hint_lbl.setText("Video fullscreen Amlogic (/dev/amvideo) tampil hitam di Scrcpy/Screenshot. Klik 'Ke Home TV' untuk menampilkan menu.")
-                    self.now_hint_box.show()
-                else:
+                if st.is_amlogic and st.amlogic_osd_video_mode is True and not st.amlogic_video_inuse:
+                    self.now_showcase.setProperty("card", "nowShowcaseUi")
+                    self.now_icon_badge.set_tone("emerald")
+                    self.now_mode_badge.setText("Live Video • OSD")
+                    self.now_mode_badge.setProperty("badge", "online")
                     self.now_hint_box.hide()
+                else:
+                    self.now_showcase.setProperty("card", "nowShowcaseVideo")
+                    self.now_icon_badge.set_tone("amber")
+                    self.now_mode_badge.setText("Video Hardware")
+                    self.now_mode_badge.setProperty("badge", "amber")
+                    if st.is_amlogic:
+                        if st.is_rooted:
+                            if st.amlogic_osd_video_mode is True and st.amlogic_video_inuse:
+                                self.now_hint_lbl.setText(
+                                    "Anti-Blank Live Video sudah aktif! Video ini mulai sebelum mode aktif — ganti channel/video atau klik 'Muat Ulang Live' agar tampil di Scrcpy."
+                                )
+                                self.now_fix_video_btn.setText("Muat Ulang Live")
+                            else:
+                                self.now_hint_lbl.setText(
+                                    "Video Amlogic (/dev/amvideo) tampil hitam di Scrcpy. Klik 'Fix Live Video' untuk beralih ke mode OSD Hardware agar tampil live."
+                                )
+                                self.now_fix_video_btn.setText("Fix Live Video")
+                            self.now_fix_video_btn.show()
+                        else:
+                            self.now_hint_lbl.setText(
+                                "Video fullscreen Amlogic (/dev/amvideo) tampil hitam di Scrcpy (perlu Root Magisk untuk mode OSD Live Video)."
+                            )
+                        self.now_hint_box.show()
+                    else:
+                        self.now_hint_box.hide()
             else:
                 self.now_app_lbl.setText(st.foreground_name or "Home / Launcher")
                 act = f" ({st.foreground_activity})" if st.foreground_activity else ""
@@ -5682,6 +6060,28 @@ class RifStbControlWindow(QMainWindow):
                 self.now_hint_box.hide()
             _repolish(self.now_showcase)
             _repolish(self.now_mode_badge)
+
+            # Auto-enable Amlogic OSD video mode silently once per connected rooted STB boot when configured
+            osd_boot_key = f"{st.serial}|{st.boot_since_str}"
+            if (
+                st.is_amlogic
+                and st.is_rooted
+                and self.cfg.scrcpy_amlogic_osd_video
+                and (st.amlogic_osd_video_mode is False or (st.amlogic_osd_video_mode is None and st.amlogic_video_inuse))
+                and st.serial
+                and osd_boot_key not in self._amlogic_auto_osd_applied
+            ):
+                self._amlogic_auto_osd_applied.add(osd_boot_key)
+                target_ser = st.serial
+
+                def _auto_osd() -> None:
+                    ok_osd, _ = set_amlogic_osd_video_mode(target_ser, True)
+                    if ok_osd:
+                        self.bridge.osd_mode_updated.emit(True)
+                        self.bridge.log.emit("Anti-Blank Live Video Amlogic (media.omx.display_mode=0) diaktifkan otomatis.")
+                        self.bridge.deferred_refresh.emit(600)
+
+                threading.Thread(target=_auto_osd, daemon=True).start()
 
             _clear_layout(self.recent_apps_lay)
             self._recent_icon_btns = {}
@@ -5819,7 +6219,13 @@ class RifStbControlWindow(QMainWindow):
         if hasattr(self, "offline_banner"):
             self.offline_banner.setVisible(state == "offline")
         for w in self._dash_ctrl_widgets:
-            w.setEnabled(is_online)
+            if w is self.scrcpy_btn:
+                if self._scrcpy_launching:
+                    w.setEnabled(False)
+                else:
+                    w.setEnabled(is_online or bool(self._scrcpy_proc and self._scrcpy_proc.poll() is None))
+            else:
+                w.setEnabled(is_online)
 
     # ------------------------------------------------------------------
     # APK, Scrcpy, Terminal & Actions
@@ -6143,7 +6549,92 @@ class RifStbControlWindow(QMainWindow):
         self._toast("Install APK selesai" if all_ok else "Install APK ada yang gagal")
         self._installed_apps = []
 
+    def _on_fix_amlogic_live_video(self) -> None:
+        serial = self._require_connected()
+        if not serial:
+            return
+        pkg = self.status.foreground_pkg or ""
+        fname = self.status.foreground_name or pkg or "Aplikasi Video"
+        self.cfg.scrcpy_amlogic_osd_video = True
+        self.cfg.save()
+        if hasattr(self, "amlogic_osd_chk"):
+            self._loading_cfg = True
+            try:
+                self.amlogic_osd_chk.setChecked(True)
+            finally:
+                self._loading_cfg = False
+        self._amlogic_auto_osd_applied.add(f"{serial}|{self.status.boot_since_str}")
+        self._run_bg(
+            lambda: reload_app_for_live_video(serial, pkg),
+            f"Mengaktifkan Anti-Blank Live Video & memuat ulang {fname}...",
+            on_done=lambda ok, _: QTimer.singleShot(1200, lambda: self.refresh_status(manual=False)) if ok else None,
+        )
+
+    def _tick_scrcpy_launch_timer(self) -> None:
+        if not self._scrcpy_launching:
+            self._scrcpy_launch_timer.stop()
+            return
+        sec = int(max(0.0, time.monotonic() - self._scrcpy_launch_t0))
+        self._scrcpy_ov_timer.setText(f"{sec // 60:02d}:{sec % 60:02d}")
+
+    def _show_scrcpy_launch_overlay(self, title: str, stage: str, plan_text: str, gen: int = -1) -> None:
+        if gen >= 0 and gen != self._scrcpy_launch_gen:
+            return
+        self._scrcpy_launching = True
+        self._scrcpy_launch_t0 = time.monotonic()
+        self._scrcpy_ov_title.setText(title)
+        self._scrcpy_ov_stage.setText(stage)
+        self._scrcpy_ov_sub.setText(
+            "Mohon tunggu sebentar — loading otomatis hilang saat jendela Scrcpy muncul."
+        )
+        self._scrcpy_ov_plan.setText(plan_text)
+        self._scrcpy_ov_timer.setText("00:00")
+        if self.centralWidget() is not None:
+            self.scrcpy_launch_overlay.setGeometry(self.centralWidget().rect())
+        self.scrcpy_launch_overlay.show()
+        self.scrcpy_launch_overlay.raise_()
+        self.scrcpy_btn.setEnabled(False)
+        self.scrcpy_btn.setText("Menghubungkan...")
+        self._scrcpy_launch_timer.start(500)
+
+    def _update_scrcpy_launch_stage(self, stage: str, sub: str = "", gen: int = -1) -> None:
+        if gen >= 0 and gen != self._scrcpy_launch_gen:
+            return
+        if self._scrcpy_launching:
+            self._scrcpy_ov_stage.setText(stage)
+            if sub:
+                self._scrcpy_ov_sub.setText(sub)
+
+    def _hide_scrcpy_launch_overlay(self, gen: int = -1) -> None:
+        if gen >= 0 and gen != self._scrcpy_launch_gen:
+            return
+        self._scrcpy_launching = False
+        self._scrcpy_launching_proc = None
+        self._scrcpy_launch_timer.stop()
+        self.scrcpy_launch_overlay.hide()
+        is_running = bool(self._scrcpy_proc and self._scrcpy_proc.poll() is None)
+        self._set_scrcpy_running(is_running)
+        self.scrcpy_btn.setEnabled(self.status.connected or is_running)
+
+    def _cancel_scrcpy_launch(self) -> None:
+        self._scrcpy_launch_gen += 1
+        if self._scrcpy_launching_is_dash:
+            self._scrcpy_user_stopped = True
+        if self._scrcpy_cancel_ev is not None:
+            self._scrcpy_cancel_ev.set()
+        proc = self._scrcpy_launching_proc
+        if proc and proc.poll() is None:
+            try:
+                proc.terminate()
+            except Exception:
+                pass
+        self._hide_scrcpy_launch_overlay()
+        self._log("Pembukaan Scrcpy dibatalkan oleh pengguna.")
+        self._toast("Pembukaan Scrcpy dibatalkan.")
+
     def _on_scrcpy_clicked(self) -> None:
+        if self._scrcpy_launching:
+            return
         if self._scrcpy_proc and self._scrcpy_proc.poll() is None:
             self._scrcpy_user_stopped = True
             self._scrcpy_proc.terminate()
@@ -6162,44 +6653,92 @@ class RifStbControlWindow(QMainWindow):
             return
 
         self._scrcpy_user_stopped = False
+        self._scrcpy_launch_gen += 1
+        my_gen = self._scrcpy_launch_gen
+        self._scrcpy_dash_gen = my_gen
+        cancel_ev = threading.Event()
+        self._scrcpy_cancel_ev = cancel_ev
+        self._scrcpy_launching_proc = None
+        self._scrcpy_launching_is_dash = True
         need_wake = not self.status.screen_awake
+        init_stage = "Membangunkan layar TV STB..." if need_wake else "Menghubungkan ke STB..."
+        self._show_scrcpy_launch_overlay(f"Membuka Layar {dev.name}...", init_stage, plan.summary_short(), gen=my_gen)
         if need_wake:
-            self._toast(f"{dev.name} sedang Sleep — membangunkan layar lalu membuka Scrcpy ({plan.mode_label})...")
             self._log(f"{dev.name} terdeteksi Sleep — mengirim KEYCODE_WAKEUP sebelum membuka Scrcpy...")
-        else:
-            self._toast(f"Membuka Scrcpy ({plan.mode_label}) untuk {dev.name}...")
         self._log(f"Scrcpy Pintar ke {dev.name} ({serial}): {plan.summary_short()}")
 
         st_snapshot = self.status
+        osd_key = f"{serial}|{st_snapshot.boot_since_str}"
 
         def run_sc() -> None:
             if need_wake:
                 send_keyevent(serial, "KEYCODE_WAKEUP")
-                time.sleep(0.7)
+                cancel_ev.wait(0.7)
+            if cancel_ev.is_set() or self._scrcpy_dash_gen != my_gen:
+                self.bridge.scrcpy_launch_hide.emit(my_gen)
+                return
+
+            if (
+                st_snapshot.is_amlogic
+                and st_snapshot.is_rooted
+                and self.cfg.scrcpy_amlogic_osd_video
+                and st_snapshot.amlogic_osd_video_mode is not True
+            ):
+                self.bridge.scrcpy_launch_stage.emit(
+                    "Mengaktifkan Anti-Blank Live Video Amlogic...",
+                    "Mengalihkan decoder video ke mode OSD/ionvideo agar YouTube & IPTV tidak hitam",
+                    my_gen,
+                )
+                ok_osd, _ = set_amlogic_osd_video_mode(serial, True)
+                if ok_osd:
+                    self._amlogic_auto_osd_applied.add(osd_key)
+                    self.bridge.osd_mode_updated.emit(True)
+                    self.bridge.log.emit("Anti-Blank Live Video Amlogic aktif (media.omx.display_mode=0).")
+                if cancel_ev.is_set() or self._scrcpy_dash_gen != my_gen:
+                    self.bridge.scrcpy_launch_hide.emit(my_gen)
+                    return
 
             force_vp8 = False
             reconn_attempt = 0
             max_reconn = 3
-            self.bridge.scrcpy_running.emit(True)
             try:
-                while not getattr(self, "_scrcpy_user_stopped", False):
+                while not getattr(self, "_scrcpy_user_stopped", False) and not cancel_ev.is_set() and self._scrcpy_dash_gen == my_gen:
                     cur_plan = resolve_scrcpy_plan(self.cfg, st_snapshot, force_safe_vp8=force_vp8)
                     cur_cmd = build_scrcpy_command(
                         self.cfg, serial, dev.name, status=st_snapshot, force_safe_vp8=force_vp8
                     )
+                    self.bridge.scrcpy_launch_stage.emit(
+                        "Menjalankan Scrcpy & menyambung ke STB...",
+                        "Mengirim server Scrcpy lalu menunggu frame pertama tampil",
+                        my_gen,
+                    )
+
+                    def _on_proc(p: subprocess.Popen) -> None:
+                        if self._scrcpy_dash_gen == my_gen:
+                            self._scrcpy_proc = p
+                        if self._scrcpy_launch_gen == my_gen:
+                            self._scrcpy_launching_proc = p
+
+                    def _on_ready() -> None:
+                        self.bridge.scrcpy_launch_hide.emit(my_gen)
+                        if self._scrcpy_dash_gen == my_gen:
+                            self.bridge.scrcpy_running.emit(True)
+
                     try:
-                        proc = subprocess.Popen(
-                            cur_cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, **subprocess_hidden_kwargs()
+                        rc, err = start_scrcpy_monitored(
+                            cur_cmd,
+                            on_proc=_on_proc,
+                            on_stage=lambda t, d: self.bridge.scrcpy_launch_stage.emit(t, d, my_gen),
+                            on_window_ready=_on_ready,
+                            cancel_event=cancel_ev,
                         )
                     except Exception as exc:
                         self.bridge.toast.emit(f"Gagal membuka Scrcpy: {exc}")
                         break
-                    self._scrcpy_proc = proc
-                    _, err = proc.communicate()
-                    rc = proc.returncode
-                    self._scrcpy_proc = None
+                    if self._scrcpy_dash_gen == my_gen:
+                        self._scrcpy_proc = None
 
-                    if getattr(self, "_scrcpy_user_stopped", False):
+                    if getattr(self, "_scrcpy_user_stopped", False) or cancel_ev.is_set() or self._scrcpy_dash_gen != my_gen:
                         self.bridge.log.emit("Sesi Scrcpy dihentikan oleh pengguna.")
                         break
 
@@ -6210,19 +6749,29 @@ class RifStbControlWindow(QMainWindow):
 
                     if kind == "encoder_error" and not force_vp8:
                         force_vp8 = True
+                        self.bridge.scrcpy_launch_show.emit(
+                            f"Beralih ke VP8 Aman ({dev.name})...",
+                            "Encoder STB gagal — otomatis pindah ke VP8 Aman...",
+                            "Fallback Aman VP8",
+                            my_gen,
+                        )
                         self.bridge.log.emit(f"{reason} — otomatis fallback ke VP8 Aman (512p 12fps)...")
-                        self.bridge.toast.emit("Encoder STB gagal — otomatis pindah ke mode VP8 Aman...")
-                        time.sleep(0.8)
+                        cancel_ev.wait(0.8)
                         continue
 
                     if kind == "network_drop" and self.cfg.scrcpy_auto_reconnect and reconn_attempt < max_reconn:
                         reconn_attempt += 1
                         if reconn_attempt >= 2 and cur_plan.codec != "vp8":
                             force_vp8 = True
+                        self.bridge.scrcpy_launch_show.emit(
+                            f"Menyambung Ulang {dev.name}...",
+                            f"Sinyal/ADB kedip — Auto-Reconnect ({reconn_attempt}/{max_reconn})...",
+                            cur_plan.summary_short(),
+                            my_gen,
+                        )
                         self.bridge.log.emit(f"{reason} — Auto-Reconnect Scrcpy ({reconn_attempt}/{max_reconn})...")
-                        self.bridge.toast.emit(f"Sinyal/ADB kedip — menyambung ulang Scrcpy ({reconn_attempt}/{max_reconn})...")
-                        time.sleep(1.8)
-                        if getattr(self, "_scrcpy_user_stopped", False):
+                        cancel_ev.wait(1.8)
+                        if getattr(self, "_scrcpy_user_stopped", False) or cancel_ev.is_set() or self._scrcpy_dash_gen != my_gen:
                             break
                         reconnect_adb_serial(serial)
                         continue
@@ -6231,15 +6780,25 @@ class RifStbControlWindow(QMainWindow):
                     self.bridge.toast.emit(f"Scrcpy berhenti: {reason}")
                     break
             finally:
-                self._scrcpy_proc = None
-                self.bridge.scrcpy_running.emit(False)
+                if self._scrcpy_dash_gen == my_gen:
+                    self._scrcpy_proc = None
+                    self.bridge.scrcpy_running.emit(False)
+                self.bridge.scrcpy_launch_hide.emit(my_gen)
 
         threading.Thread(target=run_sc, daemon=True).start()
 
     def _set_scrcpy_running(self, running: bool) -> None:
-        self.scrcpy_btn.setText("Tutup Layar STB" if running else "Akses Layar STB")
-        self.scrcpy_btn.setProperty("btn", "dangerSolid" if running else "primary")
-        _repolish(self.scrcpy_btn)
+        if running:
+            self.scrcpy_btn.setText("Tutup Layar STB")
+            self.scrcpy_btn.setProperty("btn", "dangerSolid")
+            self.scrcpy_btn.setEnabled(True)
+            _repolish(self.scrcpy_btn)
+        else:
+            if not self._scrcpy_launching:
+                self.scrcpy_btn.setText("Akses Layar STB")
+                self.scrcpy_btn.setProperty("btn", "primary")
+                self.scrcpy_btn.setEnabled(self.status.connected)
+                _repolish(self.scrcpy_btn)
 
     def _on_record_clicked(self) -> None:
         if self._record_proc and self._record_proc.poll() is None:

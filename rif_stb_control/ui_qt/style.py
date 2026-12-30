@@ -917,4 +917,54 @@ QLabel#WpSafeNote {
     color: #6ee7b7;
     font-size: 11.5px;
 }
+
+/* ---------- Modern Scrcpy Launch Loading Overlay ---------- */
+QFrame#ScrcpyLaunchBackdrop {
+    background-color: rgba(4, 8, 16, 188);
+}
+QFrame#ScrcpyLaunchCard {
+    background-color: #0f172a;
+    border: 1px solid rgba(56, 189, 248, 0.45);
+    border-radius: 18px;
+}
+QLabel#ScrcpyLaunchTitle {
+    font-size: 16px;
+    font-weight: 800;
+    color: #f8fafc;
+}
+QLabel#ScrcpyLaunchStage {
+    font-size: 12.5px;
+    font-weight: 700;
+    color: #38bdf8;
+}
+QLabel#ScrcpyLaunchSub {
+    font-size: 11.5px;
+    color: #94a3b8;
+}
+QLabel#ScrcpyLaunchPlan {
+    background-color: rgba(56, 189, 248, 0.14);
+    border: 1px solid rgba(56, 189, 248, 0.32);
+    border-radius: 10px;
+    padding: 3px 10px;
+    font-size: 11px;
+    font-weight: 700;
+    color: #7dd3fc;
+}
+QLabel#ScrcpyLaunchTimer {
+    font-size: 11.5px;
+    font-weight: 700;
+    color: #6ee7b7;
+}
+QPushButton[btn="amberFix"] {
+    background-color: #f59e0b;
+    color: #0b1120;
+    border: none;
+    border-radius: 8px;
+    padding: 4px 10px;
+    font-size: 11.5px;
+    font-weight: 800;
+}
+QPushButton[btn="amberFix"]:hover {
+    background-color: #fbbf24;
+}
 """

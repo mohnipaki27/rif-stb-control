@@ -126,6 +126,7 @@ class AppConfig:
     scrcpy_fullscreen: bool = False
     scrcpy_stay_awake: bool = True
     scrcpy_auto_reconnect: bool = True
+    scrcpy_amlogic_osd_video: bool = True  # Switch Amlogic OMX to OSD/ionvideo so YouTube/IPTV show live in Scrcpy
 
     # UI Performance
     hardware_accel: bool = True  # GPU hardware rendering (GTK4 NGL / Qt6 Direct3D11)

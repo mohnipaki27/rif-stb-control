@@ -52,8 +52,8 @@ jobs:
             *Developed by **Ruang Rifai***
 
             ### 🪟 Windows 10 / 11 (64-bit) — Langsung Pakai!
-            - **`RIF-STB-Control-v8.4.1-Windows-Setup.exe`** — Installer modern (sudah **include Python, `adb.exe`, `scrcpy.exe`, dan installer resmi Tailscale + Tailscale CLI Windows** — aman langsung timpa versi lama tanpa pop-up `adb.exe` nyangkut).
-            - **`RIF-STB-Control-v8.4.1-Windows-Portable.zip`** — Versi portable tanpa install.
+            - **`RIF-STB-Control-v8.5.0-Windows-Setup.exe`** — Installer modern (sudah **include Python, `adb.exe`, `scrcpy.exe`, dan installer resmi Tailscale + Tailscale CLI Windows** — aman langsung timpa versi lama tanpa pop-up `adb.exe` nyangkut).
+            - **`RIF-STB-Control-v8.5.0-Windows-Portable.zip`** — Versi portable tanpa install.
             - **`SHA256SUMS.txt`** — Checksum SHA-256 resmi untuk verifikasi keaslian file.
 
             ### 🐧 Linux (Arch/CachyOS, Ubuntu/Debian/Mint, Fedora, openSUSE)
@@ -67,14 +67,14 @@ jobs:
             - File `.exe` dan `.zip` ini dibangun **100% otomatis dari source code publik** oleh server GitHub Actions (bukan di-compile di komputer pribadi) dan dilengkapi **GitHub Build Provenance Attestation** serta **`SHA256SUMS.txt`**.
             - Jika Windows SmartScreen muncul saat pertama kali menjalankan `.exe` (*karena proyek open-source indie belum memakai sertifikat komersial berbayar*), klik **More info → Run anyway** — atau verifikasi hash-nya dulu di PowerShell:
               ```powershell
-              Get-FileHash RIF-STB-Control-v8.4.1-Windows-Setup.exe -Algorithm SHA256
+              Get-FileHash RIF-STB-Control-v8.5.0-Windows-Setup.exe -Algorithm SHA256
               ```
 
-            ### ✨ Yang Baru di v8.4.1 (Fix Pindai Gambar Internal Storage, Wallpaper Anti-Timeout, & Perbesar QRIS)
-            - **Pindai Penuh Internal Storage STB (`/sdcard/` — JPG, JPEG, PNG, WebP) + Pencarian:** Seluruh gambar di root `/sdcard/` dan subfolder (Pictures, DCIM, Download, dll.) kini langsung terdeteksi dalam `< 1 detik` dan bisa langsung **diterapkan di STB dalam `< 1 detik`** tanpa download/upload ulang.
-            - **Loading Wallpaper 2-Tahap Anti-Timeout & Auto-Cache:** Info wallpaper aktif & daftar gambar langsung tampil instan tanpa menunggu unduhan file 2+ MB; preview ditarik di latar belakang dengan timeout adaptif & auto-recovery koneksi ADB.
-            - **Klik Foto QRIS untuk Memperbesar:** Pop-up *Dukungan Pengembangan (Traktir Kopi)* kini dilengkapi teks **`Klik gambar untuk memperbesar • Scan QRIS`** dan jendela perbesaran QRIS tajam saat diklik.
-            - **Termasuk Seluruh Fitur v8.4.0:** Menu Wallpaper Studio (6 preset Full HD + upload PC + backup/kembalikan awal anti-bootloop Android 7–14), pop-up dukungan 100% gratis, dan tombol `Akses Layar STB`.
+            ### ✨ Yang Baru di v8.5.0 (Anti-Blank Live Video Amlogic, Loading Modern Scrcpy, & Fix Streaming Preview Wallpaper)
+            - **Anti-Blank Live Video Amlogic (YouTube & IPTV di Scrcpy):** Mengaktifkan jalur video OSD `ionvideo` (`media.omx.display_mode=0`, nol sentuh `/system`, 100% bisa dimatikan di Pengaturan) + tombol 1-klik **`Muat Ulang Live`** di Dashboard agar video YouTube & IPTV pada STB Amlogic ber-root tampil live di Scrcpy (bukan layar hitam `/dev/amvideo`).
+            - **Loading Modern `Akses Layar STB` (Anti-Spam Tombol):** Overlay loading 4-tahap + timer + tombol **Batal** yang otomatis hilang tepat saat jendela Scrcpy muncul dan menerima frame pertama.
+            - **Fix Preview Wallpaper Live Streaming Anti-Hitam:** Streaming `adb exec-out` dengan indikator progres langsung di dalam bingkai TV, validasi cache anti-corrupt, & auto-recovery ADB pada koneksi Tailscale lambat.
+            - **Termasuk Seluruh Fitur v8.4.0–v8.4.1:** Menu Wallpaper Studio (pindai penuh `/sdcard/`, terapkan `< 1 detik`, 6 preset HD, upload PC, backup awal), pop-up dukungan *Traktir Kopi* (klik perbesar QRIS), dan perbaikan deteksi Android 11–14.
           files: |
             release_out/*.exe
             release_out/*.zip

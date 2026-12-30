@@ -4,11 +4,13 @@ import json
 import os
 import platform
 import re
+import select
 import shlex
 import shutil
 import socket
 import subprocess
 import sys
+import threading
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -350,6 +352,8 @@ class StbStatus:
     foreground_name: str = ""
     foreground_activity: str = ""
     foreground_is_video: bool = False
+    amlogic_video_inuse: bool = False
+    amlogic_osd_video_mode: Optional[bool] = None
     recent_apps: list[str] = field(default_factory=list)
     error: str = ""
 
@@ -570,7 +574,9 @@ def probe_device(
         "    echo \"FOCUS=$FOCUS\";"
         "    RECENTS=$(dumpsys activity recents 2>/dev/null | grep -E 'realActivity=|mActivityComponent=|origActivity=|cmp=|A=[0-9]+:[a-zA-Z]' | head -n 12 | tr '\\n' '|');"
         "    echo \"RECENTS=$RECENTS\" ;; "
-        "esac"
+        "esac; "
+        "echo VDM=$(getprop media.omx.display_mode 2>/dev/null);"
+        "echo VIN=$((cat /sys/class/video/video_inuse 2>/dev/null || su -c 'cat /sys/class/video/video_inuse' 2>/dev/null) | tr -d '\\r\\n ')"
     )
     rc, out, _ = _run([adb, "-s", serial, "shell", shell_script], timeout=8.0)
     if rc != 0:
@@ -681,6 +687,14 @@ def probe_device(
 
     # Recent Apps (Android 7–14 compatible)
     st.recent_apps = _parse_recent_apps(kv.get("RECENTS", ""), limit=4)
+
+    # Amlogic OMX display_mode (0=OSD/ionvideo live in Scrcpy, 1/2=amvideo hardware plane)
+    vdm = kv.get("VDM", "").strip()
+    if vdm == "0":
+        st.amlogic_osd_video_mode = True
+    elif vdm in ("1", "2"):
+        st.amlogic_osd_video_mode = False
+    st.amlogic_video_inuse = kv.get("VIN", "").strip() == "1"
 
     return st
 
@@ -970,6 +984,9 @@ def diagnose_scrcpy_exit(rc: int, stderr_text: str) -> tuple[str, str]:
     lines = [ln.strip() for ln in (stderr_text or "").splitlines() if ln.strip()]
     last_line = lines[-1] if lines else f"Exit {rc}"
 
+    if rc in (0, -15, 143):
+        return "user_closed", "Sesi Scrcpy ditutup."
+
     enc_markers = (
         "codecexception",
         "0x80001001",
@@ -996,13 +1013,10 @@ def diagnose_scrcpy_exit(rc: int, stderr_text: str) -> tuple[str, str]:
         "unexpectedly",
         "killed",
     )
-    if rc not in (0, -15, 143) and any(m in low for m in net_markers):
+    if any(m in low for m in net_markers):
         return "network_drop", f"Koneksi jaringan/ADB terputus ({last_line})"
 
-    if rc in (0, -15, 143):
-        return "user_closed", "Sesi Scrcpy ditutup."
-
-    if rc != 0 and not lines:
+    if not lines:
         return "network_drop", f"Sesi Scrcpy terputus mendadak (Exit {rc})"
 
     return "other_error", last_line
@@ -1016,6 +1030,336 @@ def reconnect_adb_serial(serial: str) -> bool:
     _run([adb, "connect", serial], timeout=5.0)
     rc, out, _ = _run([adb, "-s", serial, "get-state"], timeout=4.0)
     return rc == 0 and "device" in out
+
+
+def set_amlogic_osd_video_mode(serial: str, enable: bool) -> tuple[bool, str]:
+    """
+    Switches Amlogic OMX hardware video decoder between:
+    - enable=True (`media.omx.display_mode=0`): OSD / SurfaceFlinger `ionvideo` mode so
+      hardware-decoded YouTube & IPTV videos render live inside Scrcpy & Screenshots
+      instead of blank black `/dev/amvideo` punch-hole.
+    - enable=False (`media.omx.display_mode=1`): Factory `/dev/amvideo` hardware plane.
+    Requires Magisk root on Amlogic STBs (non-destructive, zero /system edits, reversible).
+    """
+    adb = get_adb_bin()
+    if not adb or not serial:
+        return False, "ADB tidak tersedia atau STB belum tersambung."
+    if enable:
+        inner = (
+            "setprop media.omx.display_mode 0; "
+            "setprop media.omx.osd_maxwidth 1920; "
+            "setprop media.omx.osd_maxheight 1088; "
+            "setprop vendor.omx.osd_maxwidth 1920; "
+            "setprop vendor.omx.osd_maxheight 1088; "
+            "echo VDM=$(getprop media.omx.display_mode)"
+        )
+        want = "VDM=0"
+        ok_msg = "Mode Live Video Amlogic (OSD/ionvideo) aktif — YouTube & IPTV tampil live di Scrcpy."
+    else:
+        inner = "setprop media.omx.display_mode 1; echo VDM=$(getprop media.omx.display_mode)"
+        want = "VDM=1"
+        ok_msg = "Mode Video Amlogic dikembalikan ke bawaan (/dev/amvideo)."
+
+    rc, out, err = _run([adb, "-s", serial, "shell", _su_cmd(inner)], timeout=8.0)
+    if rc == 0 and want in (out or ""):
+        return True, ok_msg
+    return False, err or "Gagal mengubah media.omx.display_mode (pastikan STB sudah Root Magisk)."
+
+
+def reload_app_for_live_video(serial: str, package: str) -> tuple[bool, str]:
+    """
+    Activates Amlogic OSD video mode and restarts the active video app cleanly so its
+    OMX decoder re-initializes in `ionvideo` mode and immediately shows live video in Scrcpy.
+    """
+    ok, msg = set_amlogic_osd_video_mode(serial, True)
+    if not ok:
+        return False, msg
+    pkg = (package or "").strip()
+    if not pkg or "launcher" in pkg.lower() or "systemui" in pkg.lower():
+        return True, msg
+    adb = get_adb_bin()
+    if not adb:
+        return False, "ADB tidak ditemukan."
+    _run([adb, "-s", serial, "shell", "am", "force-stop", pkg], timeout=6.0)
+    time.sleep(0.45)
+    ok_l, msg_l = launch_app(serial, pkg)
+    if not ok_l:
+        return False, f"Mode Live Video aktif, namun gagal membuka ulang {pkg}: {msg_l}"
+    fname, _ = friendly_app_info(pkg)
+    return True, f"Anti-Blank aktif & {fname} dimuat ulang — video kini tampil live di Scrcpy!"
+
+
+def extract_scrcpy_window_title(cmd: list[str]) -> str:
+    """Extracts the `--window-title` argument value from a built Scrcpy command."""
+    for i, arg in enumerate(cmd):
+        if arg == "--window-title" and i + 1 < len(cmd):
+            return cmd[i + 1]
+        if arg.startswith("--window-title="):
+            return arg.split("=", 1)[1]
+    return ""
+
+
+def _win32_window_exists(title: str, pid: int = 0) -> bool:
+    """Checks on Windows whether a top-level Scrcpy window (by title or PID) is already visible."""
+    if not IS_WINDOWS or (not title and not pid):
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        user32 = ctypes.windll.user32
+        if title:
+            hwnd = user32.FindWindowW(None, title)
+            if hwnd and user32.IsWindowVisible(hwnd):
+                return True
+        if pid > 0:
+            found = [False]
+
+            @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+            def _enum_cb(hwnd, _lparam):
+                if user32.IsWindowVisible(hwnd):
+                    wpid = wintypes.DWORD(0)
+                    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(wpid))
+                    if wpid.value == pid:
+                        found[0] = True
+                        return False
+                return True
+
+            user32.EnumWindows(_enum_cb, 0)
+            if found[0]:
+                return True
+    except Exception:
+        pass
+    return False
+
+
+def start_scrcpy_monitored(
+    cmd: list[str],
+    *,
+    on_proc: Optional[Callable[[subprocess.Popen], None]] = None,
+    on_stage: Optional[Callable[[str, str], None]] = None,
+    on_window_ready: Optional[Callable[[], None]] = None,
+    cancel_event: Optional[threading.Event] = None,
+) -> tuple[int, str]:
+    """
+    Spawns `scrcpy` and monitors its real-time startup stages until the SDL video window
+    actually appears (Linux: line-buffered via `pty.openpty()` watching `INFO: Texture...`;
+    Windows: stdout stream + Win32 `FindWindowW`/PID `EnumWindows` polling).
+    Returns `(returncode, combined_output_text)` once `scrcpy` exits.
+    """
+    win_title = extract_scrcpy_window_title(cmd)
+    ready_fired = False
+    stage_idx = 0
+    server_seen_ts: Optional[float] = None
+    renderer_seen_ts: Optional[float] = None
+    start_ts = time.monotonic()
+    collected: list[str] = []
+
+    def _emit_stage(idx: int, title: str, detail: str) -> None:
+        nonlocal stage_idx
+        if idx > stage_idx and on_stage and not ready_fired:
+            stage_idx = idx
+            try:
+                on_stage(title, detail)
+            except Exception:
+                pass
+
+    def _fire_ready() -> None:
+        nonlocal ready_fired
+        if not ready_fired:
+            ready_fired = True
+            if on_window_ready:
+                try:
+                    on_window_ready()
+                except Exception:
+                    pass
+
+    def _inspect_line(line: str) -> None:
+        nonlocal server_seen_ts, renderer_seen_ts
+        clean = line.strip()
+        if not clean:
+            return
+        collected.append(clean)
+        if len(collected) > 200:
+            del collected[:50]
+        low = clean.lower()
+        if re.search(r"info:\s*(?:initial\s+)?texture\b", low) or "info: recording started" in low:
+            _fire_ready()
+        elif "info: renderer:" in low or "info: video decoding:" in low:
+            if renderer_seen_ts is None:
+                renderer_seen_ts = time.monotonic()
+            _emit_stage(4, "Menyiapkan jendela tampilan...", "Menunggu frame video pertama dari STB")
+        elif "[server] info: device:" in low:
+            if server_seen_ts is None:
+                server_seen_ts = time.monotonic()
+            _emit_stage(3, "Menyalakan encoder video STB...", "Menunggu frame pertama dari layar TV STB")
+        elif "file pushed" in low or "scrcpy-server" in low:
+            _emit_stage(2, "Server Scrcpy terpasang di STB...", "Menjalankan server & membuka saluran video")
+        elif "adb device found" in low:
+            _emit_stage(1, "Perangkat STB ditemukan...", "Mengirim server Scrcpy ke STB")
+
+    def _check_ready_timeouts() -> None:
+        if ready_fired:
+            return
+        now = time.monotonic()
+        if (
+            (renderer_seen_ts is not None and now - renderer_seen_ts >= 2.5)
+            or (server_seen_ts is not None and now - server_seen_ts >= 16.0)
+            or (now - start_ts >= 25.0)
+        ):
+            _fire_ready()
+
+    master_fd: Optional[int] = None
+    slave_fd: Optional[int] = None
+    use_pty = False
+    if not IS_WINDOWS:
+        try:
+            import pty
+
+            master_fd, slave_fd = pty.openpty()
+            use_pty = True
+        except Exception:
+            master_fd = None
+            slave_fd = None
+            use_pty = False
+
+    try:
+        if use_pty and slave_fd is not None:
+            proc = subprocess.Popen(
+                cmd,
+                stdin=subprocess.DEVNULL,
+                stdout=slave_fd,
+                stderr=slave_fd,
+                close_fds=True,
+            )
+            os.close(slave_fd)
+            slave_fd = None
+        else:
+            proc = subprocess.Popen(
+                cmd,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                bufsize=1,
+                **subprocess_hidden_kwargs(),
+            )
+    except Exception:
+        if slave_fd is not None:
+            try:
+                os.close(slave_fd)
+            except OSError:
+                pass
+        if master_fd is not None:
+            try:
+                os.close(master_fd)
+            except OSError:
+                pass
+        raise
+
+    if on_proc:
+        try:
+            on_proc(proc)
+        except Exception:
+            pass
+
+    cancel_sent_ts: Optional[float] = None
+
+    def _handle_cancel() -> bool:
+        nonlocal cancel_sent_ts
+        if cancel_event is None or not cancel_event.is_set():
+            return False
+        if proc.poll() is not None:
+            return True
+        now = time.monotonic()
+        if cancel_sent_ts is None:
+            cancel_sent_ts = now
+            try:
+                proc.terminate()
+            except Exception:
+                pass
+        elif now - cancel_sent_ts >= 2.5:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+            return True
+        return False
+
+    if use_pty and master_fd is not None:
+        buf = b""
+        try:
+            while True:
+                if _handle_cancel():
+                    break
+                r, _, _ = select.select([master_fd], [], [], 0.15)
+                if r:
+                    try:
+                        chunk = os.read(master_fd, 4096)
+                    except OSError:
+                        # Linux PTY returns EIO once slave side closes (EOF)
+                        break
+                    if chunk:
+                        buf += chunk
+                        while b"\n" in buf:
+                            raw_ln, buf = buf.split(b"\n", 1)
+                            _inspect_line(raw_ln.decode("utf-8", errors="replace"))
+                    else:
+                        break
+                else:
+                    if proc.poll() is None:
+                        _check_ready_timeouts()
+                    else:
+                        break
+            if buf:
+                _inspect_line(buf.decode("utf-8", errors="replace"))
+        finally:
+            try:
+                os.close(master_fd)
+            except OSError:
+                pass
+        try:
+            rc = proc.wait(timeout=3.0 if (cancel_event and cancel_event.is_set()) else None)
+        except subprocess.TimeoutExpired:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+            rc = proc.wait(timeout=2.0)
+        return rc, "\n".join(collected)
+
+    # Pipe-based path (Windows + Linux non-PTY fallback)
+    def _pipe_reader() -> None:
+        assert proc.stdout is not None
+        try:
+            for ln in iter(proc.stdout.readline, ""):
+                _inspect_line(ln)
+        except Exception:
+            pass
+
+    rt = threading.Thread(target=_pipe_reader, daemon=True)
+    rt.start()
+
+    while proc.poll() is None:
+        if _handle_cancel():
+            break
+        if not ready_fired:
+            if IS_WINDOWS and _win32_window_exists(win_title, proc.pid):
+                _fire_ready()
+            else:
+                _check_ready_timeouts()
+        time.sleep(0.15)
+
+    try:
+        rc = proc.wait(timeout=3.0 if (cancel_event and cancel_event.is_set()) else None)
+    except subprocess.TimeoutExpired:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+        rc = proc.wait(timeout=2.0)
+    rt.join(timeout=1.5)
+    return rc, "\n".join(collected)
 
 
 def build_scrcpy_command(

@@ -1267,4 +1267,95 @@ button:disabled {
     color: #6ee7b7;
     font-size: 11.5px;
 }
+
+.wp-preview-overlay {
+    background-color: rgba(6, 10, 18, 0.86);
+    border-radius: 10px;
+    padding: 16px;
+}
+
+.wp-preview-title {
+    font-size: 13px;
+    font-weight: 700;
+    color: #f1f5f9;
+}
+
+.wp-preview-sub {
+    font-size: 11.5px;
+    color: #93c5fd;
+    font-variant-numeric: tabular-nums;
+}
+
+.wp-preview-progress trough {
+    min-height: 6px;
+    border-radius: 99px;
+    background-color: rgba(148, 163, 184, 0.18);
+}
+
+.wp-preview-progress progress {
+    min-height: 6px;
+    border-radius: 99px;
+    background: linear-gradient(90deg, #0ea5e9 0%, #10b981 100%);
+}
+
+/* ---------- Modern Scrcpy Launch Loading Overlay ---------- */
+.scrcpy-launch-backdrop {
+    background-color: rgba(4, 8, 16, 0.72);
+}
+
+.scrcpy-launch-card {
+    background: linear-gradient(155deg, rgba(15, 23, 42, 0.97) 0%, rgba(10, 18, 34, 0.98) 100%);
+    border: 1px solid rgba(56, 189, 248, 0.42);
+    border-radius: 20px;
+    padding: 24px 28px;
+    box-shadow: 0 22px 60px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(56, 189, 248, 0.12);
+}
+
+.scrcpy-launch-title {
+    font-size: 17px;
+    font-weight: 800;
+    color: #f8fafc;
+}
+
+.scrcpy-launch-stage {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: #38bdf8;
+}
+
+.scrcpy-launch-sub {
+    font-size: 11.5px;
+    color: #94a3b8;
+}
+
+.scrcpy-launch-plan {
+    background-color: rgba(56, 189, 248, 0.12);
+    border: 1px solid rgba(56, 189, 248, 0.30);
+    border-radius: 99px;
+    padding: 3px 11px;
+    font-size: 11px;
+    font-weight: 700;
+    color: #7dd3fc;
+}
+
+.scrcpy-launch-timer {
+    font-size: 11.5px;
+    font-weight: 700;
+    color: #6ee7b7;
+    font-variant-numeric: tabular-nums;
+}
+
+.now-fix-btn {
+    background: linear-gradient(135deg, #f59e0b 0%, #d97706 100%);
+    color: #0b1120;
+    font-weight: 800;
+    font-size: 11.5px;
+    border-radius: 8px;
+    padding: 4px 11px;
+    border: none;
+}
+
+.now-fix-btn:hover {
+    background: linear-gradient(135deg, #fbbf24 0%, #f59e0b 100%);
+}
 """

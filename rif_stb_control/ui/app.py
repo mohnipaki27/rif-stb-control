@@ -48,12 +48,15 @@ from ..core.adb_engine import (
     push_file,
     reboot_stb,
     reconnect_adb_serial,
+    reload_app_for_live_video,
     rename_remote,
     resolve_scrcpy_plan,
     resolve_scrcpy_profile,
     restart_tailscale_on_stb,
     send_keyevent,
     send_text,
+    set_amlogic_osd_video_mode,
+    start_scrcpy_monitored,
     take_screenshot,
     trim_all_caches,
     uninstall_app,
@@ -147,6 +150,7 @@ from .widgets import (
     LiveActivityBars,
     ModernLoadingBanner,
     ModernLoadingBar,
+    ModernLoadingSpinner,
     ScheduleTimelineBar,
     StudioGauge,
 )
@@ -176,7 +180,20 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         self._provisioning = False
         self._refresh_source_id: Optional[int] = None
         self._scrcpy_proc: Optional[subprocess.Popen] = None
+        self._scrcpy_launching: bool = False
+        self._scrcpy_launch_gen: int = 0
+        self._scrcpy_dash_gen: int = 0
+        self._scrcpy_launching_proc: Optional[subprocess.Popen] = None
+        self._scrcpy_launching_is_dash: bool = False
+        self._scrcpy_app_procs: list[subprocess.Popen] = []
+        self._scrcpy_cancel_ev: Optional[threading.Event] = None
+        self._scrcpy_launch_timer_id: Optional[int] = None
+        self._scrcpy_launch_t0: float = 0.0
         self._record_proc: Optional[subprocess.Popen] = None
+        self._amlogic_auto_osd_applied: set[str] = set()
+        self._wp_active_fetches: int = 0
+        self._wp_active_fetch_key: str = ""
+        self._wp_preview_gen: int = 0
         self._installed_apps: list[InstalledApp] = []
         self._app_icon_slots: dict[str, Gtk.Box] = {}
         self._icon_load_gen: int = 0
@@ -442,8 +459,16 @@ class RifStbControlWindow(Adw.ApplicationWindow):
             except Exception:
                 pass
             self._deferred_refresh_id = None
+        if self._scrcpy_launch_timer_id is not None:
+            try:
+                GLib.source_remove(self._scrcpy_launch_timer_id)
+            except Exception:
+                pass
+            self._scrcpy_launch_timer_id = None
         self._scrcpy_user_stopped = True
-        for proc in (self._scrcpy_proc, self._record_proc):
+        if self._scrcpy_cancel_ev is not None:
+            self._scrcpy_cancel_ev.set()
+        for proc in (self._scrcpy_proc, self._scrcpy_launching_proc, self._record_proc, *self._scrcpy_app_procs):
             if proc and proc.poll() is None:
                 try:
                     proc.terminate()
@@ -528,8 +553,82 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         content_col.append(self.page_stack)
         body.append(content_col)
         toolbar_view.set_content(body)
-        self.toast_overlay.set_child(toolbar_view)
+
+        self.root_overlay = Gtk.Overlay()
+        self.root_overlay.set_child(toolbar_view)
+        self.scrcpy_launch_overlay = self._build_scrcpy_launch_overlay()
+        self.root_overlay.add_overlay(self.scrcpy_launch_overlay)
+
+        self.toast_overlay.set_child(self.root_overlay)
         self.set_content(self.toast_overlay)
+
+    def _build_scrcpy_launch_overlay(self) -> Gtk.Widget:
+        backdrop = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        backdrop.add_css_class("scrcpy-launch-backdrop")
+        backdrop.set_hexpand(True)
+        backdrop.set_vexpand(True)
+        backdrop.set_halign(Gtk.Align.FILL)
+        backdrop.set_valign(Gtk.Align.FILL)
+        backdrop.set_visible(False)
+
+        center = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        center.set_hexpand(True)
+        center.set_vexpand(True)
+        center.set_halign(Gtk.Align.CENTER)
+        center.set_valign(Gtk.Align.CENTER)
+
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        card.add_css_class("scrcpy-launch-card")
+        card.set_size_request(400, -1)
+
+        top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=14)
+        top.set_valign(Gtk.Align.CENTER)
+        self._scrcpy_ov_spinner = ModernLoadingSpinner(size=42)
+        top.append(self._scrcpy_ov_spinner)
+
+        tcol = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
+        tcol.set_hexpand(True)
+        self._scrcpy_ov_title = Gtk.Label(label="Membuka Layar STB...", xalign=0)
+        self._scrcpy_ov_title.add_css_class("scrcpy-launch-title")
+        self._scrcpy_ov_stage = Gtk.Label(label="Menghubungkan ke STB...", xalign=0, wrap=True)
+        self._scrcpy_ov_stage.add_css_class("scrcpy-launch-stage")
+        tcol.append(self._scrcpy_ov_title)
+        tcol.append(self._scrcpy_ov_stage)
+        top.append(tcol)
+        card.append(top)
+
+        self._scrcpy_ov_sub = Gtk.Label(
+            label="Mohon tunggu sebentar — loading otomatis hilang saat jendela Scrcpy muncul.",
+            xalign=0,
+            wrap=True,
+        )
+        self._scrcpy_ov_sub.add_css_class("scrcpy-launch-sub")
+        card.append(self._scrcpy_ov_sub)
+
+        self._scrcpy_ov_bar = ModernLoadingBar()
+        card.append(self._scrcpy_ov_bar)
+
+        foot = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self._scrcpy_ov_plan = Gtk.Label(label="Scrcpy Pintar")
+        self._scrcpy_ov_plan.add_css_class("scrcpy-launch-plan")
+        self._scrcpy_ov_plan.set_ellipsize(Pango.EllipsizeMode.END)
+        self._scrcpy_ov_plan.set_max_width_chars(30)
+        self._scrcpy_ov_timer = Gtk.Label(label="00:00")
+        self._scrcpy_ov_timer.add_css_class("scrcpy-launch-timer")
+        spacer = Gtk.Box()
+        spacer.set_hexpand(True)
+        b_cancel = Gtk.Button(label="Batal")
+        b_cancel.add_css_class("btn-secondary")
+        b_cancel.connect("clicked", lambda *_: self._cancel_scrcpy_launch())
+        foot.append(self._scrcpy_ov_plan)
+        foot.append(spacer)
+        foot.append(self._scrcpy_ov_timer)
+        foot.append(b_cancel)
+        card.append(foot)
+
+        center.append(card)
+        backdrop.append(center)
+        return backdrop
 
     def _build_sidebar(self) -> Gtk.Widget:
         rail = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
@@ -3106,6 +3205,15 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         self.now_hint_lbl = Gtk.Label(label="", xalign=0, wrap=True)
         self.now_hint_lbl.set_hexpand(True)
         self.now_hint_box.append(self.now_hint_lbl)
+        self.now_fix_video_btn = Gtk.Button(label="Fix Live Video")
+        self.now_fix_video_btn.add_css_class("now-fix-btn")
+        self.now_fix_video_btn.set_valign(Gtk.Align.CENTER)
+        self.now_fix_video_btn.set_visible(False)
+        self.now_fix_video_btn.set_tooltip_text(
+            "Aktifkan mode OSD/ionvideo Amlogic & muat ulang app agar YouTube/IPTV tampil live di Scrcpy"
+        )
+        self.now_fix_video_btn.connect("clicked", self._on_fix_amlogic_live_video)
+        self.now_hint_box.append(self.now_fix_video_btn)
         self.now_showcase.append(self.now_hint_box)
         now_card.append(self.now_showcase)
 
@@ -3504,7 +3612,10 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         dlg.choose(self, None, on_resp)
 
     def _spawn_scrcpy_app(self, serial: str, app: InstalledApp, virtual_display: bool) -> None:
+        if self._scrcpy_launching:
+            return
         try:
+            plan = resolve_scrcpy_plan(self.cfg, self.status)
             cmd = build_scrcpy_app_command(
                 self.cfg, serial, app.name, app.package, status=self.status, virtual_display=virtual_display
             )
@@ -3513,17 +3624,68 @@ class RifStbControlWindow(Adw.ApplicationWindow):
             return
         mode_s = "mandiri (Virtual Display tanpa mengganggu TV)" if virtual_display else "di layar TV"
         self._log(f"Membuka {app.name} via Scrcpy {mode_s}...")
-        self._toast(f"Membuka {app.name} di Scrcpy {mode_s}...")
+        self._scrcpy_launch_gen += 1
+        my_gen = self._scrcpy_launch_gen
+        cancel_ev = threading.Event()
+        self._scrcpy_cancel_ev = cancel_ev
+        self._scrcpy_launching_proc = None
+        self._scrcpy_launching_is_dash = False
+        self._show_scrcpy_launch_overlay(
+            f"Membuka {app.name}...",
+            "Menyiapkan sesi Scrcpy aplikasi...",
+            plan.summary_short(),
+            gen=my_gen,
+        )
+        st_snap = self.status
+        osd_key = f"{serial}|{st_snap.boot_since_str}"
 
         def runner() -> None:
+            app_proc: Optional[subprocess.Popen] = None
             try:
-                proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-                _, err = proc.communicate()
-                if proc.returncode not in (0, -15, 143):
-                    last = (err or "").strip().splitlines()[-1:] or [f"Exit {proc.returncode}"]
+                if (
+                    st_snap.is_amlogic
+                    and st_snap.is_rooted
+                    and self.cfg.scrcpy_amlogic_osd_video
+                    and st_snap.amlogic_osd_video_mode is not True
+                ):
+                    GLib.idle_add(
+                        self._update_scrcpy_launch_stage,
+                        "Mengaktifkan Anti-Blank Live Video Amlogic...",
+                        "Mengalihkan decoder video ke mode OSD/ionvideo agar tidak hitam",
+                        my_gen,
+                    )
+                    ok_osd, _ = set_amlogic_osd_video_mode(serial, True)
+                    if ok_osd:
+                        self._amlogic_auto_osd_applied.add(osd_key)
+                        GLib.idle_add(setattr, self.status, "amlogic_osd_video_mode", True)
+                if cancel_ev.is_set():
+                    return
+
+                def _on_proc(p: subprocess.Popen) -> None:
+                    nonlocal app_proc
+                    app_proc = p
+                    if self._scrcpy_launch_gen == my_gen:
+                        self._scrcpy_launching_proc = p
+                    self._scrcpy_app_procs = [x for x in self._scrcpy_app_procs if x.poll() is None]
+                    self._scrcpy_app_procs.append(p)
+
+                rc, out_txt = start_scrcpy_monitored(
+                    cmd,
+                    on_proc=_on_proc,
+                    on_stage=lambda t, d: GLib.idle_add(self._update_scrcpy_launch_stage, t, d, my_gen),
+                    on_window_ready=lambda: GLib.idle_add(self._hide_scrcpy_launch_overlay, my_gen),
+                    cancel_event=cancel_ev,
+                )
+                if not cancel_ev.is_set() and rc not in (0, -15, 143):
+                    last = (out_txt or "").strip().splitlines()[-1:] or [f"Exit {rc}"]
                     GLib.idle_add(self._toast, f"Scrcpy ({app.name}): {last[0]}")
             except Exception as exc:
                 GLib.idle_add(self._toast, f"Gagal membuka Scrcpy: {exc}")
+            finally:
+                if app_proc is not None and self._scrcpy_launching_proc is app_proc:
+                    self._scrcpy_launching_proc = None
+                self._scrcpy_app_procs = [x for x in self._scrcpy_app_procs if x.poll() is None]
+                GLib.idle_add(self._hide_scrcpy_launch_overlay, my_gen)
 
         threading.Thread(target=runner, daemon=True).start()
 
@@ -5088,11 +5250,66 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         bezel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         bezel.add_css_class("wp-bezel")
         bezel.set_halign(Gtk.Align.CENTER)
+        wp_ov = Gtk.Overlay()
+        wp_ov.set_size_request(384, 216)
+
         self.wp_preview_pic = Gtk.Picture()
         self.wp_preview_pic.set_content_fit(Gtk.ContentFit.CONTAIN)
         self.wp_preview_pic.set_can_shrink(True)
         self.wp_preview_pic.set_size_request(384, 216)
-        bezel.append(self.wp_preview_pic)
+        wp_ov.set_child(self.wp_preview_pic)
+
+        # In-bezel modern loading overlay with live percentage + progress bar
+        self.wp_preview_loader = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        self.wp_preview_loader.add_css_class("wp-preview-overlay")
+        self.wp_preview_loader.set_halign(Gtk.Align.FILL)
+        self.wp_preview_loader.set_valign(Gtk.Align.FILL)
+        self.wp_preview_loader.set_visible(False)
+        ldr_inner = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        ldr_inner.set_halign(Gtk.Align.CENTER)
+        ldr_inner.set_valign(Gtk.Align.CENTER)
+        ldr_inner.set_vexpand(True)
+        self._wp_ov_spinner = ModernLoadingSpinner(size=32)
+        self._wp_ov_spinner.set_halign(Gtk.Align.CENTER)
+        self.wp_preview_ldr_title = Gtk.Label(label="Mengunduh Preview Wallpaper...")
+        self.wp_preview_ldr_title.add_css_class("wp-preview-title")
+        self.wp_preview_ldr_sub = Gtk.Label(label="Menghubungkan ke STB...")
+        self.wp_preview_ldr_sub.add_css_class("wp-preview-sub")
+        self.wp_preview_progress = Gtk.ProgressBar()
+        self.wp_preview_progress.add_css_class("wp-preview-progress")
+        self.wp_preview_progress.set_size_request(240, -1)
+        ldr_inner.append(self._wp_ov_spinner)
+        ldr_inner.append(self.wp_preview_ldr_title)
+        ldr_inner.append(self.wp_preview_ldr_sub)
+        ldr_inner.append(self.wp_preview_progress)
+        self.wp_preview_loader.append(ldr_inner)
+        wp_ov.add_overlay(self.wp_preview_loader)
+
+        # In-bezel retry state (never leave an unexplained black box!)
+        self.wp_preview_err_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        self.wp_preview_err_box.add_css_class("wp-preview-overlay")
+        self.wp_preview_err_box.set_halign(Gtk.Align.FILL)
+        self.wp_preview_err_box.set_valign(Gtk.Align.FILL)
+        self.wp_preview_err_box.set_visible(False)
+        err_inner = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        err_inner.set_halign(Gtk.Align.CENTER)
+        err_inner.set_valign(Gtk.Align.CENTER)
+        err_inner.set_vexpand(True)
+        err_ico = Gtk.Image.new_from_icon_name("image-missing-symbolic")
+        err_ico.set_pixel_size(28)
+        self.wp_preview_err_lbl = Gtk.Label(label="Preview belum dimuat.", wrap=True, justify=Gtk.Justification.CENTER)
+        self.wp_preview_err_lbl.add_css_class("hero-subtitle")
+        self.wp_preview_err_lbl.set_max_width_chars(36)
+        b_retry_prev = self._make_btn("Muat Ulang Preview", "view-refresh-symbolic")
+        b_retry_prev.set_halign(Gtk.Align.CENTER)
+        b_retry_prev.connect("clicked", lambda *_: self._retry_wp_active_preview())
+        err_inner.append(err_ico)
+        err_inner.append(self.wp_preview_err_lbl)
+        err_inner.append(b_retry_prev)
+        self.wp_preview_err_box.append(err_inner)
+        wp_ov.add_overlay(self.wp_preview_err_box)
+
+        bezel.append(wp_ov)
         prev_card.append(bezel)
 
         self.wp_meta_lbl = Gtk.Label(label="Klik Refresh untuk memuat wallpaper aktif dari STB.", xalign=0, wrap=True)
@@ -5229,12 +5446,106 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         scrolled.set_child(root)
         return scrolled
 
+    def _set_wp_preview_state(self, state: str, title: str = "", sub: str = "", frac: float = 0.0) -> bool:
+        """Controls the in-bezel preview state: 'image' | 'loading' | 'error'."""
+        if state == "loading":
+            self.wp_preview_err_box.set_visible(False)
+            self.wp_preview_loader.set_visible(True)
+            if title:
+                self.wp_preview_ldr_title.set_label(title)
+            if sub:
+                self.wp_preview_ldr_sub.set_label(sub)
+            if frac > 0:
+                self.wp_preview_progress.set_fraction(min(1.0, max(0.0, frac)))
+            else:
+                self.wp_preview_progress.pulse()
+        elif state == "error":
+            self.wp_preview_loader.set_visible(False)
+            self.wp_preview_err_box.set_visible(True)
+            if sub or title:
+                self.wp_preview_err_lbl.set_label(sub or title)
+        else:
+            self.wp_preview_loader.set_visible(False)
+            self.wp_preview_err_box.set_visible(False)
+        return False
+
+    def _on_wp_stream_progress(
+        self,
+        received: int,
+        total: int,
+        label: str = "Mengunduh Wallpaper Aktif...",
+        *,
+        expected_gen: Optional[int] = None,
+        active_only: bool = False,
+    ) -> None:
+        if total > 0:
+            frac = min(1.0, received / total)
+            pct = int(frac * 100)
+            rec_s = f"{received / (1024 * 1024):.2f}" if total >= 1024 * 1024 else f"{received / 1024:.0f}"
+            tot_s = f"{total / (1024 * 1024):.2f} MB" if total >= 1024 * 1024 else f"{total / 1024:.0f} KB"
+            sub = f"{pct}%  •  {rec_s} / {tot_s}"
+        else:
+            frac = 0.0
+            sub = f"{received / 1024:.0f} KB diterima..."
+
+        def _apply() -> bool:
+            if expected_gen is not None and expected_gen != self._wp_preview_gen:
+                return False
+            if active_only and (self._wp_selected_local or self._wp_selected_preset or self._wp_selected_remote):
+                return False
+            self._set_wp_preview_state("loading", label, sub, frac)
+            return False
+
+        GLib.idle_add(_apply)
+
+    def _retry_wp_active_preview(self) -> None:
+        serial = self._require_connected()
+        if not serial:
+            return
+        info = self._wp_info
+        if not info.exists_on_stb:
+            self._load_wallpaper_page_data()
+            return
+        fetch_key = f"{serial}|{info.sig or info.size_bytes}"
+        if self._wp_active_fetch_key == fetch_key:
+            return
+        self._wp_active_fetch_key = fetch_key
+        self._wp_active_fetches += 1
+        self._set_wp_preview_state("loading", "Mengunduh Wallpaper Aktif...", "Menghubungkan ke STB...", 0.02)
+
+        def worker() -> None:
+            try:
+                info2 = fetch_current_wallpaper_preview(
+                    serial,
+                    info,
+                    on_progress=lambda r, t: self._on_wp_stream_progress(
+                        r, t, "Mengunduh Wallpaper Aktif...", active_only=True
+                    ),
+                )
+            except Exception as exc:
+                info2 = info
+                info2.error = str(exc)
+            finally:
+                self._wp_active_fetches = max(0, self._wp_active_fetches - 1)
+                if self._wp_active_fetch_key == fetch_key:
+                    self._wp_active_fetch_key = ""
+            GLib.idle_add(self._render_wallpaper_preview_only, info2)
+
+        threading.Thread(target=worker, daemon=True).start()
+
     def _load_wallpaper_page_data(self) -> None:
         serial = self._require_connected()
         if not serial or self._wp_loading:
             return
         self._wp_loading = True
         self.wp_loading.set_loading(True, "Memindai Internal Storage & Info Wallpaper STB...", "Membaca daftar gambar JPG/PNG di /sdcard/ dan metadata wallpaper aktif")
+        if (
+            not self._wp_info.has_wallpaper
+            and not self._wp_selected_local
+            and not self._wp_selected_preset
+            and not self._wp_selected_remote
+        ):
+            self._set_wp_preview_state("loading", "Memindai Wallpaper STB...", "Membaca info wallpaper aktif...", 0.0)
 
         def worker() -> None:
             try:
@@ -5246,13 +5557,28 @@ class RifStbControlWindow(Adw.ApplicationWindow):
                 items = []
             GLib.idle_add(self._render_wallpaper_page, info, items, False)
 
-            # Phase 2 (background, non-blocking): pull active wallpaper preview only if not cached yet
+            # Phase 2 (background, non-blocking): fast exec-out stream with live progress (deduplicated)
             if info.exists_on_stb and not info.has_wallpaper:
+                fetch_key = f"{serial}|{info.sig or info.size_bytes}"
+                if self._wp_active_fetch_key == fetch_key:
+                    return
+                self._wp_active_fetch_key = fetch_key
+                self._wp_active_fetches += 1
                 try:
-                    info2 = fetch_current_wallpaper_preview(serial, info)
+                    info2 = fetch_current_wallpaper_preview(
+                        serial,
+                        info,
+                        on_progress=lambda r, t: self._on_wp_stream_progress(
+                            r, t, "Mengunduh Wallpaper Aktif...", active_only=True
+                        ),
+                    )
                 except Exception as exc:
                     info2 = info
                     info2.error = str(exc)
+                finally:
+                    self._wp_active_fetches = max(0, self._wp_active_fetches - 1)
+                    if self._wp_active_fetch_key == fetch_key:
+                        self._wp_active_fetch_key = ""
                 GLib.idle_add(self._render_wallpaper_preview_only, info2)
 
         threading.Thread(target=worker, daemon=True).start()
@@ -5263,16 +5589,20 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         if info.has_wallpaper and info.preview_path and Path(info.preview_path).exists():
             if not self._wp_selected_local and not self._wp_selected_preset and not self._wp_selected_remote:
                 self.wp_preview_pic.set_filename(info.preview_path)
+                self._set_wp_preview_state("image")
                 self.wp_mode_pill.set_label("Wallpaper Aktif TV")
             sz_txt = f"{info.size_bytes / 1024:.0f} KB" if info.size_bytes < 1024 * 1024 else f"{info.size_bytes / (1024 * 1024):.2f} MB"
             dim_txt = f"{info.width}×{info.height}" if (info.width and info.height) else "Resolusi otomatis"
             bak_txt = "Backup Awal Siap" if info.has_backup else "Backup otomatis saat ganti pertama"
             self.wp_meta_lbl.set_label(f"{info.launcher_note}  •  {dim_txt}  •  {sz_txt}  •  {bak_txt}")
-        elif info.error:
+        else:
+            err_msg = info.error or "Preview wallpaper aktif belum tersedia."
+            if not self._wp_selected_local and not self._wp_selected_preset and not self._wp_selected_remote:
+                self._set_wp_preview_state("error", sub=err_msg)
             sz_txt = f"{info.size_bytes / (1024 * 1024):.2f} MB" if info.size_bytes >= 1024 * 1024 else f"{info.size_bytes / 1024:.0f} KB"
             dim_txt = f"{info.width}×{info.height}" if (info.width and info.height) else ""
             prefix = f"{info.launcher_note} ({dim_txt}, {sz_txt}) — " if dim_txt else ""
-            self.wp_meta_lbl.set_label(prefix + info.error)
+            self.wp_meta_lbl.set_label(prefix + err_msg)
         return False
 
     def _render_wallpaper_page(self, info: WallpaperInfo, items: list[StbWallpaperItem], _unused: bool = False) -> bool:
@@ -5291,12 +5621,18 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         if info.has_wallpaper and info.preview_path and Path(info.preview_path).exists():
             if not self._wp_selected_local and not self._wp_selected_preset and not self._wp_selected_remote:
                 self.wp_preview_pic.set_filename(info.preview_path)
+                self._set_wp_preview_state("image")
                 self.wp_mode_pill.set_label("Wallpaper Aktif TV")
             self.wp_meta_lbl.set_label(f"{info.launcher_note}  •  {dim_txt}  •  {sz_txt}  •  {bak_txt}")
         elif info.exists_on_stb:
-            self.wp_meta_lbl.set_label(f"{info.launcher_note}  •  {dim_txt}  •  {sz_txt}  •  Mengunduh preview di latar belakang...")
+            if not self._wp_selected_local and not self._wp_selected_preset and not self._wp_selected_remote:
+                self._set_wp_preview_state("loading", "Mengunduh Wallpaper Aktif...", f"0%  •  0 / {sz_txt}", 0.02)
+            self.wp_meta_lbl.set_label(f"{info.launcher_note}  •  {dim_txt}  •  {sz_txt}  •  Mengunduh preview cepat (streaming)...")
         else:
-            self.wp_meta_lbl.set_label(info.error or "Preview wallpaper aktif belum tersedia (STB mungkin non-root).")
+            err_msg = info.error or "Preview wallpaper aktif belum tersedia (STB mungkin non-root)."
+            if not self._wp_selected_local and not self._wp_selected_preset and not self._wp_selected_remote:
+                self._set_wp_preview_state("error", sub=err_msg)
+            self.wp_meta_lbl.set_label(err_msg)
 
         self._render_wp_stb_list()
         return False
@@ -5381,11 +5717,13 @@ class RifStbControlWindow(Adw.ApplicationWindow):
                 f = d.open_finish(res)
                 if f and f.get_path():
                     p = f.get_path()
+                    self._wp_preview_gen += 1
                     self._wp_selected_local = p
                     self._wp_selected_remote = ""
                     self._wp_selected_preset = None
                     self._wp_selected_label = Path(p).name
                     self.wp_preview_pic.set_filename(p)
+                    self._set_wp_preview_state("image")
                     self.wp_mode_pill.set_label("Preview Pilihan PC")
                     self.wp_selected_lbl.set_label(f"Siap diterapkan dari PC: {Path(p).name}")
                     self.wp_apply_btn.set_sensitive(True)
@@ -5396,11 +5734,13 @@ class RifStbControlWindow(Adw.ApplicationWindow):
 
     def _on_wp_select_preset(self, preset: PresetWallpaper, apply_now: bool = False) -> None:
         thumb = render_preset_wallpaper(preset, 640, 360)
+        self._wp_preview_gen += 1
         self._wp_selected_preset = preset
         self._wp_selected_local = ""
         self._wp_selected_remote = ""
         self._wp_selected_label = f"Preset {preset.title}"
         self.wp_preview_pic.set_filename(str(thumb))
+        self._set_wp_preview_state("image")
         self.wp_mode_pill.set_label(f"Preview Preset: {preset.title}")
         self.wp_selected_lbl.set_label(f"Preset HD terpilih: {preset.title} (1920×1080) — {preset.subtitle}")
         self.wp_apply_btn.set_sensitive(True)
@@ -5447,23 +5787,39 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         serial = self._require_connected()
         if not serial:
             return
-        self.wp_loading.set_loading(True, f"Menarik Preview '{item.name}'...", item.remote_path)
+        self._wp_preview_gen += 1
+        my_gen = self._wp_preview_gen
+        self._wp_active_fetches += 1
+        self._set_wp_preview_state("loading", f"Menarik '{item.name}'...", "Menghubungkan ke STB...", 0.02)
 
         def worker() -> None:
-            ok, path_or_err = pull_stb_wallpaper_preview(serial, item.remote_path)
+            try:
+                ok, path_or_err = pull_stb_wallpaper_preview(
+                    serial,
+                    item.remote_path,
+                    expected_bytes=item.size_bytes,
+                    on_progress=lambda r, t: self._on_wp_stream_progress(
+                        r, t, f"Menarik '{item.name}'...", expected_gen=my_gen
+                    ),
+                )
+            finally:
+                self._wp_active_fetches = max(0, self._wp_active_fetches - 1)
 
             def finish() -> bool:
-                self.wp_loading.set_loading(False)
+                if my_gen != self._wp_preview_gen:
+                    return False
                 if ok:
                     self._wp_selected_remote = item.remote_path
                     self._wp_selected_local = ""
                     self._wp_selected_preset = None
                     self._wp_selected_label = item.name
                     self.wp_preview_pic.set_filename(path_or_err)
+                    self._set_wp_preview_state("image")
                     self.wp_mode_pill.set_label("Preview Memori STB")
                     self.wp_selected_lbl.set_label(f"Siap diterapkan dari STB: {item.name} ({item.folder})")
                     self.wp_apply_btn.set_sensitive(True)
                 else:
+                    self._set_wp_preview_state("error", sub=path_or_err)
                     self._toast(path_or_err)
                 return False
 
@@ -5869,6 +6225,13 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         )
         self.auto_reconn_row.connect("notify::active", self._on_settings_changed)
         scrcpy_group.add(self.auto_reconn_row)
+
+        self.amlogic_osd_row = Adw.SwitchRow(
+            title="Anti-Blank Live Video Amlogic (YouTube / IPTV)",
+            subtitle="Alihkan decoder hardware Amlogic ke mode OSD (ionvideo) agar YouTube &amp; IPTV tampil live di Scrcpy/Screenshot, tidak blank hitam (butuh Root Magisk)",
+        )
+        self.amlogic_osd_row.connect("notify::active", self._on_settings_changed)
+        scrcpy_group.add(self.amlogic_osd_row)
         page.add(scrcpy_group)
 
         # Terminal Settings
@@ -6071,6 +6434,7 @@ class RifStbControlWindow(Adw.ApplicationWindow):
             self.fs_row.set_active(self.cfg.scrcpy_fullscreen)
             self.awake_row.set_active(self.cfg.scrcpy_stay_awake)
             self.auto_reconn_row.set_active(self.cfg.scrcpy_auto_reconnect)
+            self.amlogic_osd_row.set_active(self.cfg.scrcpy_amlogic_osd_video)
             self.term_row.set_selected(self.term_keys.index(self.cfg.terminal_app) if self.cfg.terminal_app in self.term_keys else 0)
             self.root_row.set_active(self.cfg.terminal_root)
             self.bill_admin_row.set_text(self.cfg.billing_admin_name)
@@ -6188,7 +6552,9 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         self.cfg.scrcpy_audio = self.audio_row.get_active()
         self.cfg.scrcpy_fullscreen = self.fs_row.get_active()
         self.cfg.scrcpy_stay_awake = self.awake_row.get_active()
+        prev_osd = self.cfg.scrcpy_amlogic_osd_video
         self.cfg.scrcpy_auto_reconnect = self.auto_reconn_row.get_active()
+        self.cfg.scrcpy_amlogic_osd_video = self.amlogic_osd_row.get_active()
         self.cfg.terminal_app = self.term_keys[self.term_row.get_selected()]
         self.cfg.terminal_root = self.root_row.get_active()
         self.cfg.billing_admin_name = self.bill_admin_row.get_text().strip() or "Admin Layanan STB"
@@ -6201,6 +6567,15 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         self._update_mode_labels()
         if prev_auto != self.cfg.auto_refresh or prev_int != self.cfg.refresh_interval:
             self._schedule_auto_refresh()
+        if prev_osd != self.cfg.scrcpy_amlogic_osd_video and self.status.connected and self.status.is_amlogic and self.status.is_rooted:
+            serial = self._active_serial()
+            want_osd = self.cfg.scrcpy_amlogic_osd_video
+            if serial:
+                self._run_bg(
+                    lambda: set_amlogic_osd_video_mode(serial, want_osd),
+                    "Mengubah mode Live Video Amlogic...",
+                    on_done=lambda ok, _: self._schedule_deferred_refresh(700) if ok else None,
+                )
 
     def _update_mode_labels(self) -> None:
         plan = resolve_scrcpy_plan(self.cfg, self.status)
@@ -6220,8 +6595,8 @@ class RifStbControlWindow(Adw.ApplicationWindow):
             return False
         if self.cfg.pause_when_unfocused and not self.is_active():
             return True
-        # Pause background probes while Scrcpy is active so video stream has 100% ADB/Relay priority
-        if self._scrcpy_proc and self._scrcpy_proc.poll() is None:
+        # Pause background probes while Scrcpy or Wallpaper streaming is active so ADB gets 100% priority
+        if (self._scrcpy_proc and self._scrcpy_proc.poll() is None) or self._scrcpy_launching or self._wp_active_fetches > 0:
             return True
         # Extra power-saving backoff when STB is Asleep/Offline: probe every 3rd tick (~60s)
         if not self.status.connected or not self.status.screen_awake:
@@ -6358,6 +6733,7 @@ class RifStbControlWindow(Adw.ApplicationWindow):
             for c in ("badge-online", "badge-amber", "badge-offline", "badge-neutral"):
                 self.now_mode_badge.remove_css_class(c)
 
+            self.now_fix_video_btn.set_visible(False)
             if is_asleep:
                 self.now_app_lbl.set_label("Layar TV Sedang Sleep / Standby")
                 self.now_pkg_lbl.set_label(f"Status Power: {st.wakefulness} • App terakhir: {st.foreground_name or 'Launcher'}")
@@ -6382,23 +6758,43 @@ class RifStbControlWindow(Adw.ApplicationWindow):
                 self.now_mode_badge.add_css_class("badge-amber")
                 self.now_hint_lbl.set_label("STB berada di layar kunci (Lockscreen). Klik 'Ke Home TV' atau tekan OK di Remote untuk membuka.")
                 self.now_hint_box.set_visible(True)
-            elif st.foreground_is_video:
+            elif st.foreground_is_video or st.amlogic_video_inuse:
                 self.now_app_lbl.set_label(st.foreground_name or "Home / Launcher")
                 act = f" ({st.foreground_activity})" if st.foreground_activity else ""
                 self.now_pkg_lbl.set_label(f"{st.foreground_pkg or '—'}{act}")
                 self.btn_stop_now.set_sensitive(bool(st.foreground_pkg) and "launcher" not in st.foreground_pkg.lower())
                 self.live_bars.set_mode("video")
-                self.now_showcase.add_css_class("now-showcase-video")
-                self.now_icon_badge.add_css_class("ico-amber")
-                self.now_mode_badge.set_label("Video Hardware")
-                self.now_mode_badge.add_css_class("badge-amber")
-                if st.is_amlogic:
-                    self.now_hint_lbl.set_label(
-                        "Video fullscreen Amlogic (/dev/amvideo) tampil hitam di Scrcpy/Screenshot. Klik 'Ke Home TV' untuk menampilkan menu."
-                    )
-                    self.now_hint_box.set_visible(True)
-                else:
+                if st.is_amlogic and st.amlogic_osd_video_mode is True and not st.amlogic_video_inuse:
+                    self.now_showcase.add_css_class("now-showcase-ui")
+                    self.now_icon_badge.add_css_class("ico-emerald")
+                    self.now_mode_badge.set_label("Live Video • OSD")
+                    self.now_mode_badge.add_css_class("badge-online")
                     self.now_hint_box.set_visible(False)
+                else:
+                    self.now_showcase.add_css_class("now-showcase-video")
+                    self.now_icon_badge.add_css_class("ico-amber")
+                    self.now_mode_badge.set_label("Video Hardware")
+                    self.now_mode_badge.add_css_class("badge-amber")
+                    if st.is_amlogic:
+                        if st.is_rooted:
+                            if st.amlogic_osd_video_mode is True and st.amlogic_video_inuse:
+                                self.now_hint_lbl.set_label(
+                                    "Anti-Blank Live Video sudah aktif! Video ini mulai sebelum mode aktif — ganti channel/video atau klik 'Muat Ulang Live' agar tampil di Scrcpy."
+                                )
+                                self.now_fix_video_btn.set_label("Muat Ulang Live")
+                            else:
+                                self.now_hint_lbl.set_label(
+                                    "Video Amlogic (/dev/amvideo) tampil hitam di Scrcpy. Klik 'Fix Live Video' untuk beralih ke mode OSD Hardware agar tampil live."
+                                )
+                                self.now_fix_video_btn.set_label("Fix Live Video")
+                            self.now_fix_video_btn.set_visible(True)
+                        else:
+                            self.now_hint_lbl.set_label(
+                                "Video fullscreen Amlogic (/dev/amvideo) tampil hitam di Scrcpy (perlu Root Magisk untuk mode OSD Live Video)."
+                            )
+                        self.now_hint_box.set_visible(True)
+                    else:
+                        self.now_hint_box.set_visible(False)
             else:
                 self.now_app_lbl.set_label(st.foreground_name or "Home / Launcher")
                 act = f" ({st.foreground_activity})" if st.foreground_activity else ""
@@ -6410,6 +6806,28 @@ class RifStbControlWindow(Adw.ApplicationWindow):
                 self.now_mode_badge.set_label("Layar Nyala • UI Aktif")
                 self.now_mode_badge.add_css_class("badge-online")
                 self.now_hint_box.set_visible(False)
+
+            # Auto-enable Amlogic OSD video mode silently once per connected rooted STB boot when configured
+            osd_boot_key = f"{st.serial}|{st.boot_since_str}"
+            if (
+                st.is_amlogic
+                and st.is_rooted
+                and self.cfg.scrcpy_amlogic_osd_video
+                and (st.amlogic_osd_video_mode is False or (st.amlogic_osd_video_mode is None and st.amlogic_video_inuse))
+                and st.serial
+                and osd_boot_key not in self._amlogic_auto_osd_applied
+            ):
+                self._amlogic_auto_osd_applied.add(osd_boot_key)
+                target_ser = st.serial
+
+                def _auto_osd() -> None:
+                    ok_osd, _ = set_amlogic_osd_video_mode(target_ser, True)
+                    if ok_osd:
+                        GLib.idle_add(setattr, self.status, "amlogic_osd_video_mode", True)
+                        GLib.idle_add(self._log, "Anti-Blank Live Video Amlogic (media.omx.display_mode=0) diaktifkan otomatis.")
+                        GLib.idle_add(self._schedule_deferred_refresh, 600)
+
+                threading.Thread(target=_auto_osd, daemon=True).start()
 
             ch = self.recent_apps_flow.get_first_child()
             while ch is not None:
@@ -6566,7 +6984,13 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         if hasattr(self, "offline_banner"):
             self.offline_banner.set_visible(state == "offline")
         for w in self._dash_ctrl_widgets:
-            w.set_sensitive(is_online)
+            if w is self.scrcpy_btn:
+                if self._scrcpy_launching:
+                    w.set_sensitive(False)
+                else:
+                    w.set_sensitive(is_online or bool(self._scrcpy_proc and self._scrcpy_proc.poll() is None))
+            else:
+                w.set_sensitive(is_online)
 
     def _active_serial(self) -> str:
         if self.status.connected and self.status.serial:
@@ -7054,7 +7478,105 @@ class RifStbControlWindow(Adw.ApplicationWindow):
     # ------------------------------------------------------------------
     # Scrcpy, Record, & Terminal
     # ------------------------------------------------------------------
+    def _on_fix_amlogic_live_video(self, *_) -> None:
+        serial = self._require_connected()
+        if not serial:
+            return
+        pkg = self.status.foreground_pkg or ""
+        fname = self.status.foreground_name or pkg or "Aplikasi Video"
+        self.cfg.scrcpy_amlogic_osd_video = True
+        self.cfg.save()
+        if hasattr(self, "amlogic_osd_row"):
+            self._loading_cfg = True
+            try:
+                self.amlogic_osd_row.set_active(True)
+            finally:
+                self._loading_cfg = False
+        self._amlogic_auto_osd_applied.add(f"{serial}|{self.status.boot_since_str}")
+        self._run_bg(
+            lambda: reload_app_for_live_video(serial, pkg),
+            f"Mengaktifkan Anti-Blank Live Video & memuat ulang {fname}...",
+            on_done=lambda ok, _: self._schedule_deferred_refresh(1200) if ok else None,
+        )
+
+    def _show_scrcpy_launch_overlay(self, title: str, stage: str, plan_text: str, gen: Optional[int] = None) -> bool:
+        if gen is not None and gen != self._scrcpy_launch_gen:
+            return False
+        self._scrcpy_launching = True
+        self._scrcpy_launch_t0 = time.monotonic()
+        self._scrcpy_ov_title.set_label(title)
+        self._scrcpy_ov_stage.set_label(stage)
+        self._scrcpy_ov_sub.set_label(
+            "Mohon tunggu sebentar — loading otomatis hilang saat jendela Scrcpy muncul."
+        )
+        self._scrcpy_ov_plan.set_label(plan_text)
+        self._scrcpy_ov_timer.set_label("00:00")
+        self.scrcpy_launch_overlay.set_visible(True)
+        self.scrcpy_btn.set_sensitive(False)
+        self.scrcpy_btn_lbl.set_label("Menghubungkan...")
+
+        if self._scrcpy_launch_timer_id is not None:
+            try:
+                GLib.source_remove(self._scrcpy_launch_timer_id)
+            except Exception:
+                pass
+
+        def _tick() -> bool:
+            if not self._scrcpy_launching:
+                self._scrcpy_launch_timer_id = None
+                return False
+            sec = int(max(0.0, time.monotonic() - self._scrcpy_launch_t0))
+            self._scrcpy_ov_timer.set_label(f"{sec // 60:02d}:{sec % 60:02d}")
+            return True
+
+        self._scrcpy_launch_timer_id = GLib.timeout_add(500, _tick)
+        return False
+
+    def _update_scrcpy_launch_stage(self, stage: str, sub: str = "", gen: Optional[int] = None) -> bool:
+        if gen is not None and gen != self._scrcpy_launch_gen:
+            return False
+        if self._scrcpy_launching:
+            self._scrcpy_ov_stage.set_label(stage)
+            if sub:
+                self._scrcpy_ov_sub.set_label(sub)
+        return False
+
+    def _hide_scrcpy_launch_overlay(self, gen: Optional[int] = None) -> bool:
+        if gen is not None and gen != self._scrcpy_launch_gen:
+            return False
+        self._scrcpy_launching = False
+        self._scrcpy_launching_proc = None
+        if self._scrcpy_launch_timer_id is not None:
+            try:
+                GLib.source_remove(self._scrcpy_launch_timer_id)
+            except Exception:
+                pass
+            self._scrcpy_launch_timer_id = None
+        self.scrcpy_launch_overlay.set_visible(False)
+        is_running = bool(self._scrcpy_proc and self._scrcpy_proc.poll() is None)
+        self._set_scrcpy_running(is_running)
+        self.scrcpy_btn.set_sensitive(self.status.connected or is_running)
+        return False
+
+    def _cancel_scrcpy_launch(self) -> None:
+        self._scrcpy_launch_gen += 1
+        if self._scrcpy_launching_is_dash:
+            self._scrcpy_user_stopped = True
+        if self._scrcpy_cancel_ev is not None:
+            self._scrcpy_cancel_ev.set()
+        proc = self._scrcpy_launching_proc
+        if proc and proc.poll() is None:
+            try:
+                proc.terminate()
+            except Exception:
+                pass
+        self._hide_scrcpy_launch_overlay()
+        self._log("Pembukaan Scrcpy dibatalkan oleh pengguna.")
+        self._toast("Pembukaan Scrcpy dibatalkan.")
+
     def _on_scrcpy_clicked(self, *_) -> None:
+        if self._scrcpy_launching:
+            return
         if self._scrcpy_proc and self._scrcpy_proc.poll() is None:
             self._scrcpy_user_stopped = True
             self._scrcpy_proc.terminate()
@@ -7073,42 +7595,94 @@ class RifStbControlWindow(Adw.ApplicationWindow):
             return
 
         self._scrcpy_user_stopped = False
+        self._scrcpy_launch_gen += 1
+        my_gen = self._scrcpy_launch_gen
+        self._scrcpy_dash_gen = my_gen
+        cancel_ev = threading.Event()
+        self._scrcpy_cancel_ev = cancel_ev
+        self._scrcpy_launching_proc = None
+        self._scrcpy_launching_is_dash = True
         need_wake = not self.status.screen_awake
+        init_stage = "Membangunkan layar TV STB..." if need_wake else "Menghubungkan ke STB..."
+        self._show_scrcpy_launch_overlay(f"Membuka Layar {dev.name}...", init_stage, plan.summary_short(), gen=my_gen)
         if need_wake:
-            self._toast(f"{dev.name} sedang Sleep — membangunkan layar lalu membuka Scrcpy ({plan.mode_label})...")
             self._log(f"{dev.name} terdeteksi Sleep — mengirim KEYCODE_WAKEUP sebelum membuka Scrcpy...")
-        else:
-            self._toast(f"Membuka Scrcpy ({plan.mode_label}) untuk {dev.name}...")
         self._log(f"Scrcpy Pintar ke {dev.name} ({serial}): {plan.summary_short()}")
 
         st_snapshot = self.status
+        osd_key = f"{serial}|{st_snapshot.boot_since_str}"
 
         def run_scrcpy() -> None:
             if need_wake:
                 send_keyevent(serial, "KEYCODE_WAKEUP")
-                time.sleep(0.7)
+                cancel_ev.wait(0.7)
+            if cancel_ev.is_set() or self._scrcpy_dash_gen != my_gen:
+                GLib.idle_add(self._hide_scrcpy_launch_overlay, my_gen)
+                return
+
+            if (
+                st_snapshot.is_amlogic
+                and st_snapshot.is_rooted
+                and self.cfg.scrcpy_amlogic_osd_video
+                and st_snapshot.amlogic_osd_video_mode is not True
+            ):
+                GLib.idle_add(
+                    self._update_scrcpy_launch_stage,
+                    "Mengaktifkan Anti-Blank Live Video Amlogic...",
+                    "Mengalihkan decoder video ke mode OSD/ionvideo agar YouTube & IPTV tidak hitam",
+                    my_gen,
+                )
+                ok_osd, _ = set_amlogic_osd_video_mode(serial, True)
+                if ok_osd:
+                    self._amlogic_auto_osd_applied.add(osd_key)
+                    GLib.idle_add(setattr, self.status, "amlogic_osd_video_mode", True)
+                    GLib.idle_add(self._log, "Anti-Blank Live Video Amlogic aktif (media.omx.display_mode=0).")
+                if cancel_ev.is_set() or self._scrcpy_dash_gen != my_gen:
+                    GLib.idle_add(self._hide_scrcpy_launch_overlay, my_gen)
+                    return
 
             force_vp8 = False
             reconn_attempt = 0
             max_reconn = 3
-            GLib.idle_add(self._set_scrcpy_running, True)
             try:
-                while not getattr(self, "_scrcpy_user_stopped", False):
+                while not getattr(self, "_scrcpy_user_stopped", False) and not cancel_ev.is_set() and self._scrcpy_dash_gen == my_gen:
                     cur_plan = resolve_scrcpy_plan(self.cfg, st_snapshot, force_safe_vp8=force_vp8)
                     cur_cmd = build_scrcpy_command(
                         self.cfg, serial, dev.name, status=st_snapshot, force_safe_vp8=force_vp8
                     )
+                    GLib.idle_add(
+                        self._update_scrcpy_launch_stage,
+                        "Menjalankan Scrcpy & menyambung ke STB...",
+                        "Mengirim server Scrcpy lalu menunggu frame pertama tampil",
+                        my_gen,
+                    )
+
+                    def _on_proc(p: subprocess.Popen) -> None:
+                        if self._scrcpy_dash_gen == my_gen:
+                            self._scrcpy_proc = p
+                        if self._scrcpy_launch_gen == my_gen:
+                            self._scrcpy_launching_proc = p
+
+                    def _on_ready() -> None:
+                        GLib.idle_add(self._hide_scrcpy_launch_overlay, my_gen)
+                        if self._scrcpy_dash_gen == my_gen:
+                            GLib.idle_add(self._set_scrcpy_running, True)
+
                     try:
-                        proc = subprocess.Popen(cur_cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                        rc, err = start_scrcpy_monitored(
+                            cur_cmd,
+                            on_proc=_on_proc,
+                            on_stage=lambda t, d: GLib.idle_add(self._update_scrcpy_launch_stage, t, d, my_gen),
+                            on_window_ready=_on_ready,
+                            cancel_event=cancel_ev,
+                        )
                     except Exception as exc:
                         GLib.idle_add(self._toast, f"Gagal membuka Scrcpy: {exc}")
                         break
-                    self._scrcpy_proc = proc
-                    _, err = proc.communicate()
-                    rc = proc.returncode
-                    self._scrcpy_proc = None
+                    if self._scrcpy_dash_gen == my_gen:
+                        self._scrcpy_proc = None
 
-                    if getattr(self, "_scrcpy_user_stopped", False):
+                    if getattr(self, "_scrcpy_user_stopped", False) or cancel_ev.is_set() or self._scrcpy_dash_gen != my_gen:
                         GLib.idle_add(self._log, "Sesi Scrcpy dihentikan oleh pengguna.")
                         break
 
@@ -7120,14 +7694,17 @@ class RifStbControlWindow(Adw.ApplicationWindow):
                     if kind == "encoder_error" and not force_vp8:
                         force_vp8 = True
                         GLib.idle_add(
+                            self._show_scrcpy_launch_overlay,
+                            f"Beralih ke VP8 Aman ({dev.name})...",
+                            "Encoder STB gagal — otomatis pindah ke VP8 Aman...",
+                            "Fallback Aman VP8",
+                            my_gen,
+                        )
+                        GLib.idle_add(
                             self._log,
                             f"{reason} — otomatis fallback ke VP8 Aman (512p 12fps)...",
                         )
-                        GLib.idle_add(
-                            self._toast,
-                            "Encoder STB gagal — otomatis pindah ke mode VP8 Aman...",
-                        )
-                        time.sleep(0.8)
+                        cancel_ev.wait(0.8)
                         continue
 
                     if kind == "network_drop" and self.cfg.scrcpy_auto_reconnect and reconn_attempt < max_reconn:
@@ -7135,15 +7712,18 @@ class RifStbControlWindow(Adw.ApplicationWindow):
                         if reconn_attempt >= 2 and cur_plan.codec != "vp8":
                             force_vp8 = True
                         GLib.idle_add(
+                            self._show_scrcpy_launch_overlay,
+                            f"Menyambung Ulang {dev.name}...",
+                            f"Sinyal/ADB kedip — Auto-Reconnect ({reconn_attempt}/{max_reconn})...",
+                            cur_plan.summary_short(),
+                            my_gen,
+                        )
+                        GLib.idle_add(
                             self._log,
                             f"{reason} — Auto-Reconnect Scrcpy ({reconn_attempt}/{max_reconn})...",
                         )
-                        GLib.idle_add(
-                            self._toast,
-                            f"Sinyal/ADB kedip — menyambung ulang Scrcpy ({reconn_attempt}/{max_reconn})...",
-                        )
-                        time.sleep(1.8)
-                        if getattr(self, "_scrcpy_user_stopped", False):
+                        cancel_ev.wait(1.8)
+                        if getattr(self, "_scrcpy_user_stopped", False) or cancel_ev.is_set() or self._scrcpy_dash_gen != my_gen:
                             break
                         reconnect_adb_serial(serial)
                         continue
@@ -7152,8 +7732,10 @@ class RifStbControlWindow(Adw.ApplicationWindow):
                     GLib.idle_add(self._toast, f"Scrcpy berhenti: {reason}")
                     break
             finally:
-                self._scrcpy_proc = None
-                GLib.idle_add(self._set_scrcpy_running, False)
+                if self._scrcpy_dash_gen == my_gen:
+                    self._scrcpy_proc = None
+                    GLib.idle_add(self._set_scrcpy_running, False)
+                GLib.idle_add(self._hide_scrcpy_launch_overlay, my_gen)
 
         threading.Thread(target=run_scrcpy, daemon=True).start()
 
@@ -7162,10 +7744,13 @@ class RifStbControlWindow(Adw.ApplicationWindow):
             self.scrcpy_btn_lbl.set_label("Tutup Layar STB")
             self.scrcpy_btn.remove_css_class("btn-primary")
             self.scrcpy_btn.add_css_class("btn-danger-solid")
+            self.scrcpy_btn.set_sensitive(True)
         else:
-            self.scrcpy_btn_lbl.set_label("Akses Layar STB")
-            self.scrcpy_btn.remove_css_class("btn-danger-solid")
-            self.scrcpy_btn.add_css_class("btn-primary")
+            if not self._scrcpy_launching:
+                self.scrcpy_btn_lbl.set_label("Akses Layar STB")
+                self.scrcpy_btn.remove_css_class("btn-danger-solid")
+                self.scrcpy_btn.add_css_class("btn-primary")
+                self.scrcpy_btn.set_sensitive(self.status.connected)
 
     def _on_record_clicked(self, *_) -> None:
         if self._record_proc and self._record_proc.poll() is None:

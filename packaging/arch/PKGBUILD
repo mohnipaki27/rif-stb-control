@@ -1,6 +1,6 @@
 # Maintainer: Ruang Rifai
 pkgname=rif-stb-control
-pkgver=8.4.1
+pkgver=8.5.0
 pkgrel=1
 pkgdesc="Universal Multi-STB Android TV Fleet & Remote Control Center (Tailscale, Scrcpy, APK, Terminal) — Developed by Ruang Rifai"
 arch=('any')

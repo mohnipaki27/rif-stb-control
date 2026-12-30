@@ -2,6 +2,16 @@
 
 Catatan perubahan setiap rilis **RIF STB Control** (*Developed by Ruang Rifai*).
 
+## [8.5.0] — Fix Preview Wallpaper Live Streaming, Loading Modern "Akses Layar STB", & Anti-Blank Live Video Amlogic (YouTube / IPTV)
+- **Fix Preview Wallpaper Aktif Anti-Hitam & Anti-Timeout (`core/wallpaper.py`):**
+  - Mengganti `adb pull` yang macet di koneksi Tailscale lambat dengan streaming `adb exec-out` bertahap + progres persentase/KB langsung di dalam bingkai TV, validasi header gambar & pembersihan otomatis cache rusak, serta auto-recovery ADB 1× bila byte pertama macet.
+  - Menambahkan guard *generation token* agar memilih Preset HD, Foto PC, atau gambar `/sdcard/` saat preview masih berjalan tidak pernah tertimpa atau membuat spinner macet.
+- **Animasi Loading Modern Saat Membuka `Akses Layar STB` (Scrcpy):**
+  - Menampilkan overlay loading modern dengan progres 4 tahap akurat (*Menghubungkan ADB → Mengirim Server → Menyalakan Encoder → Membuka Jendela*), timer waktu nyata, tombol **Batal**, dan kunci anti-spam tombol.
+  - Overlay otomatis menghilang tepat saat frame pertama jendela Scrcpy benar-benar tampil (mendukung `scrcpy 5.2` VA-API/D3D11/Vulkan di Linux & `EnumWindows` PID di Windows), lengkap dengan perbaikan `diagnose_scrcpy_exit()` agar penutupan normal tidak memicu relaunch palsu.
+- **Anti-Blank Live Video Amlogic untuk YouTube & IPTV (`media.omx.display_mode=0`):**
+  - Pada STB Amlogic ber-root (seperti B860H V2.1 / HG680P), decoder hardware bawaan mengalihkan video ke plane `/dev/amvideo` sehingga tampil hitam di Scrcpy. Kini tersedia mode otomatis **Anti-Blank Live Video Amlogic (OSD / `ionvideo`)** tanpa menyentuh `/system` dan 100% bisa dimatikan kembali di Pengaturan, plus tombol 1-klik **`Muat Ulang Live`** di kartu Dashboard agar video YouTube/IPTV yang sedang diputar langsung tampil live di Scrcpy!
+
 ## [8.4.1] — Fix Pindai Gambar Internal Storage `/sdcard/`, Preview Wallpaper 2-Tahap Anti-Timeout, & Klik Perbesar QRIS
 - **Pindai Penuh Internal Storage STB (`/sdcard/` — `.jpg`, `.jpeg`, `.png`, `.webp`):**
   - Memperbaiki pemindaian `list_stb_wallpapers()` agar menelusuri root internal storage `/sdcard/` beserta subfolder hingga kedalaman 4 (termasuk root `/sdcard/*.jpg`, `Pictures`, `DCIM`, `Download`, dll., melewati folder cache `Android/data`) + kotak pencarian instan.
