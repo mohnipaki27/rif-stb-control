@@ -526,10 +526,30 @@ def probe_device(
 
     shell_script = (
         static_part
-        + "TEMP=''; for z in /sys/class/thermal/thermal_zone*/temp; do "
-        "  if [ -r \"$z\" ]; then v=$(cat \"$z\" 2>/dev/null); "
-        "  case \"$v\" in ''|*[!0-9]*) ;; *) if [ \"$v\" -gt 1000 ]; then TEMP=$v; break; fi ;; esac; fi; done;"
-        "echo TEMP=$TEMP;"
+        + "_pick_temp() { "
+        "  for z in \"$@\"; do "
+        "    if [ -r \"$z\" ]; then "
+        "      v=$(cat \"$z\" 2>/dev/null | tr -d '\\r\\n '); "
+        "      case \"$v\" in ''|*[!0-9]*) ;; *) "
+        "        if { [ \"$v\" -ge 15 ] && [ \"$v\" -le 125 ]; } || "
+        "           { [ \"$v\" -ge 150 ] && [ \"$v\" -le 1250 ]; } || "
+        "           { [ \"$v\" -ge 15000 ] && [ \"$v\" -le 125000 ]; }; then "
+        "          TEMP=$v; return 0; "
+        "        fi ;; "
+        "      esac; "
+        "    fi; "
+        "  done; return 1; "
+        "}; "
+        "TEMP=''; "
+        "_pick_temp /sys/class/thermal/thermal_zone*/temp /sys/devices/virtual/thermal/thermal_zone*/temp /sys/class/hwmon/hwmon*/temp*_input; "
+        "[ -z \"$TEMP\" ] && TEMP=$(dumpsys thermalservice 2>/dev/null | grep -E 'Temperature\\{mValue=' | head -n 6 | tr '\\n' '|'); "
+        "[ -z \"$TEMP\" ] && TEMP=$(su -c 'for z in /sys/class/thermal/thermal_zone*/temp /sys/devices/virtual/thermal/thermal_zone*/temp /sys/class/hwmon/hwmon*/temp*_input; do "
+        "[ -r \"$z\" ] || continue; v=$(cat \"$z\" 2>/dev/null | tr -d \"\\r\\n \"); "
+        "case \"$v\" in \"\"|*[!0-9]*) ;; *) "
+        "if [ \"$v\" -ge 15 ] && [ \"$v\" -le 125 ]; then echo \"$v\"; break; "
+        "elif [ \"$v\" -ge 150 ] && [ \"$v\" -le 1250 ]; then echo \"$v\"; break; "
+        "elif [ \"$v\" -ge 15000 ] && [ \"$v\" -le 125000 ]; then echo \"$v\"; break; fi ;; esac; done' 2>/dev/null); "
+        "echo \"TEMP=$TEMP\";"
         "echo FREQ=$(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq 2>/dev/null);"
         "echo GOV=$(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null);"
         "echo MEM=$(awk '/MemTotal|MemAvailable|MemFree|Buffers|^Cached:/{printf \"%s=%s \",$1,$2}' /proc/meminfo 2>/dev/null);"
@@ -537,17 +557,22 @@ def probe_device(
         "echo UPSEC=$(cut -d' ' -f1 /proc/uptime 2>/dev/null);"
         "echo UP=$(uptime 2>/dev/null);"
         "PWR=$(dumpsys power 2>/dev/null | grep -E 'mWakefulness=|Display Power:' | head -n 3 | tr '\\n' '|');"
-        "echo PWR=$PWR;"
+        "echo \"PWR=$PWR\";"
         "case \"$PWR\" in "
         "  *Asleep*|*asleep*|*state=OFF*) "
         "    echo KG=; echo FOCUS=; echo RECENTS= ;; "
         "  *) "
         "    echo KG=$(dumpsys window policy 2>/dev/null | grep -E 'mShowingLockscreen=|mDreamingLockscreen=|isStatusBarKeyguard=' | head -n 3 | tr '\\n' '|');"
-        "    echo FOCUS=$(dumpsys window windows 2>/dev/null | grep -E 'mCurrentFocus|mFocusedApp' | head -n 3 | tr '\\n' '|');"
-        "    echo RECENTS=$(dumpsys activity recents 2>/dev/null | grep -E 'realActivity=' | head -n 6 | tr '\\n' '|') ;; "
+        "    FOCUS=$(dumpsys window displays 2>/dev/null | grep -E 'mCurrentFocus|mFocusedApp' | grep '/' | head -n 4 | tr '\\n' '|');"
+        "    [ -z \"$FOCUS\" ] && FOCUS=$(dumpsys activity activities 2>/dev/null | grep -E 'topResumedActivity=' | grep '/' | head -n 1);"
+        "    [ -z \"$FOCUS\" ] && FOCUS=$(dumpsys activity activities 2>/dev/null | grep -E 'mResumedActivity:|ResumedActivity:' | grep '/' | head -n 3 | tr '\\n' '|');"
+        "    [ -z \"$FOCUS\" ] && FOCUS=$(dumpsys window windows 2>/dev/null | grep -E 'mCurrentFocus|mFocusedApp' | grep '/' | head -n 4 | tr '\\n' '|');"
+        "    echo \"FOCUS=$FOCUS\";"
+        "    RECENTS=$(dumpsys activity recents 2>/dev/null | grep -E 'realActivity=|mActivityComponent=|origActivity=|cmp=|A=[0-9]+:[a-zA-Z]' | head -n 12 | tr '\\n' '|');"
+        "    echo \"RECENTS=$RECENTS\" ;; "
         "esac"
     )
-    rc, out, _ = _run([adb, "-s", serial, "shell", shell_script], timeout=6.0)
+    rc, out, _ = _run([adb, "-s", serial, "shell", shell_script], timeout=8.0)
     if rc != 0:
         if use_light:
             # Connection may have dropped mid-session; retry once with full connect
@@ -576,11 +601,8 @@ def probe_device(
         st.abi = kv.get("ABI", "")
         st.is_rooted = kv.get("ROOT") == "1"
 
-    # Temperature
-    raw_t = kv.get("TEMP", "")
-    if raw_t.isdigit():
-        t_val = int(raw_t)
-        st.cpu_temp_c = (t_val / 1000.0) if t_val > 200 else float(t_val)
+    # Temperature (supports milli-°C, deci-°C, plain °C, & Android 10–14 thermalservice HAL)
+    st.cpu_temp_c = _parse_temp_c(kv.get("TEMP", ""))
 
     raw_f = kv.get("FREQ", "")
     if raw_f.isdigit():
@@ -648,25 +670,104 @@ def probe_device(
         st.screen_awake = True
         st.screen_state = "ON"
 
-    # Foreground App
-    focus_raw = kv.get("FOCUS", "")
-    m_foc = re.search(r"([a-zA-Z0-9_]+\.[a-zA-Z0-9_.]+)/([a-zA-Z0-9_.$]+)", focus_raw)
-    if m_foc:
-        st.foreground_pkg = m_foc.group(1)
-        st.foreground_activity = m_foc.group(2).split(".")[-1]
+    # Foreground App (Android 7–14 compatible)
+    fg_pkg, fg_act = _parse_foreground_focus(kv.get("FOCUS", ""))
+    if fg_pkg:
+        st.foreground_pkg = fg_pkg
+        st.foreground_activity = fg_act
         st.foreground_name, st.foreground_is_video = friendly_app_info(st.foreground_pkg)
     else:
         st.foreground_name = "Home / Launcher"
 
-    # Recent Apps
-    recents: list[str] = []
-    for m_rec in re.finditer(r"realActivity=([a-zA-Z0-9_]+\.[a-zA-Z0-9_.]+)/", kv.get("RECENTS", "")):
-        pkg = m_rec.group(1)
-        if pkg not in recents:
-            recents.append(pkg)
-    st.recent_apps = recents[:4]
+    # Recent Apps (Android 7–14 compatible)
+    st.recent_apps = _parse_recent_apps(kv.get("RECENTS", ""), limit=4)
 
     return st
+
+
+def _parse_temp_c(raw: str) -> Optional[float]:
+    """
+    Parses CPU temperature across Android 7–14 kernels & HALs:
+    - milli-°C (e.g. 54000 -> 54.0°C)
+    - deci-°C  (e.g. 545   -> 54.5°C)
+    - plain °C (e.g. 54 / 56.5 -> 54.0°C / 56.5°C)
+    - Android 10–14 `dumpsys thermalservice` lines (`Temperature{mValue=56.5, mType=0, mName=soc_thermal, ...}`)
+    """
+    s = (raw or "").strip()
+    if not s:
+        return None
+
+    def _norm(val: float) -> Optional[float]:
+        if val <= 0:
+            return None
+        if val > 1000.0:
+            val /= 1000.0
+        elif val > 150.0:
+            val /= 10.0
+        if 10.0 <= val <= 130.0:
+            return round(val, 1)
+        return None
+
+    # Direct numeric value from /sys/class/thermal or hwmon
+    try:
+        v = _norm(float(s))
+        if v is not None:
+            return v
+    except ValueError:
+        pass
+
+    # Fallback: Android 10–14 `dumpsys thermalservice` output (prefer CPU/SoC type 0)
+    best_fallback: Optional[float] = None
+    for m in re.finditer(r"Temperature\{mValue=([0-9.]+),\s*mType=(\d+),\s*mName=([^,}]+)", s):
+        try:
+            v = _norm(float(m.group(1)))
+        except ValueError:
+            continue
+        if v is None:
+            continue
+        m_type = m.group(2)
+        m_name = m.group(3).lower()
+        if m_type == "0" or any(k in m_name for k in ("cpu", "soc", "tsens", "ap", "cluster")):
+            return v
+        if best_fallback is None:
+            best_fallback = v
+    return best_fallback
+
+
+def _parse_foreground_focus(focus_raw: str) -> tuple[str, str]:
+    """
+    Extracts `(package_name, short_activity)` from Android 7–14 focus/resumed activity strings
+    (`dumpsys window displays`, `dumpsys activity activities`, or `dumpsys window windows`).
+    Prefers real app packages over transient SystemUI / IME overlays when both appear.
+    """
+    matches = list(re.finditer(r"([a-zA-Z0-9_]+\.[a-zA-Z0-9_.]+)/([a-zA-Z0-9_.$]+)", focus_raw or ""))
+    if not matches:
+        return "", ""
+    overlay_skip = ("com.android.systemui", "inputmethod", "latinime", "leanback.ime")
+    chosen = matches[0]
+    for m in matches:
+        pkg_low = m.group(1).lower()
+        if not any(sk in pkg_low for sk in overlay_skip):
+            chosen = m
+            break
+    pkg = chosen.group(1)
+    act = chosen.group(2).split(".")[-1]
+    return pkg, act
+
+
+def _parse_recent_apps(recents_raw: str, limit: int = 4) -> list[str]:
+    """Extracts up to `limit` unique recent app package names across Android 7–14 `dumpsys activity recents` formats."""
+    recents: list[str] = []
+    for m in re.finditer(
+        r"(?:realActivity=|mActivityComponent=|origActivity=|cmp=|A=\d+:)([a-zA-Z0-9_]+\.[a-zA-Z0-9_.]+)",
+        recents_raw or "",
+    ):
+        pkg = m.group(1)
+        if pkg not in recents and pkg != "com.android.systemui":
+            recents.append(pkg)
+            if len(recents) >= limit:
+                break
+    return recents
 
 
 def normalize_scrcpy_bitrate(raw: str) -> str:

@@ -755,7 +755,9 @@ for _p in com.android.htmlviewer com.phlox.tvwebbrowser; do
 done
 
 while [ -f "$LOCK_DIR/billing_banner" ] && [ -f "$HTML" ]; do
-  TOP="$(dumpsys window windows 2>/dev/null | grep -E 'mCurrentFocus|mFocusedApp' | head -n 2)"
+  TOP="$(dumpsys window displays 2>/dev/null | grep -E 'mCurrentFocus|mFocusedApp' | head -n 2)"
+  [ -z "$TOP" ] && TOP="$(dumpsys activity activities 2>/dev/null | grep -E 'topResumedActivity=|mResumedActivity:|ResumedActivity:' | head -n 2)"
+  [ -z "$TOP" ] && TOP="$(dumpsys window windows 2>/dev/null | grep -E 'mCurrentFocus|mFocusedApp' | head -n 2)"
   case "$TOP" in
     *htmlviewer*|*tvwebbrowser*) ;;
     *)

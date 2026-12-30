@@ -2,6 +2,14 @@
 
 Catatan perubahan setiap rilis **RIF STB Control** (*Developed by Ruang Rifai*).
 
+## [8.3.2] — Fix Deteksi Aplikasi Aktif, Terakhir Dibuka, & Suhu CPU di STB Android 11–14 (HG680FJ / B860H V5)
+- **Fix Bug `Aktif di Layar TV` Selalu Tampil `Home / Launcher` di Android 11–14 (SDK 30–34):**
+  - Pada Android 11–14 (termasuk `HG680_FJ` Android 12 SDK 31), `dumpsys window windows` tidak lagi menampilkan `mCurrentFocus` / `mFocusedApp` sehingga aplikasi streaming yang sedang diputar gagal terdeteksi.
+  - Kini deteksi aplikasi aktif memakai jalur berjenjang Android 7–14 (`dumpsys window displays` → `dumpsys activity activities` `topResumedActivity=` / `ResumedActivity:` → `dumpsys window windows`) serta menyaring overlay `SystemUI`/`IME` agar aplikasi yang sedang dibuka di TV selalu tampil akurat (termasuk pada `guard_script` Banner Jatuh Tempo di `locker.py`).
+  - Memperluas parser *Terakhir Dibuka* (`dumpsys activity recents`) untuk format `realActivity=`, `mActivityComponent=`, `origActivity=`, `cmp=`, dan `A=<uid>:<pkg>` agar riwayat aplikasi juga tampil normal di Android 11–14.
+- **Fix Bug `Suhu CPU N/A` di STB Android 11–14 (`HG680_FJ` / Sensor °C Langsung / SELinux):**
+  - Menghapus filter lama `[ "$v" -gt 1000 ]` yang membuang sensor suhu berformat °C langsung (`54`) maupun deci-°C (`545`); kini mendukung milli-°C (`54000`), deci-°C (`545`), plain °C (`54`), `hwmon`, layanan resmi Android 10–14 `dumpsys thermalservice` (`Temperature{mValue=...}`), serta fallback root otomatis hanya ketika SELinux memblokir akses `shell` ke `/sys/class/thermal/`.
+
 ## [8.3.1] — Hardening Pesan TV & Foto QRIS (Auto-Compress Foto Besar, Android 11–14, & QRIS di Pengingat)
 - **Auto-Resize & Auto-Compress Foto QRIS / Lampiran Besar (Linux & Windows):**
   - Foto QRIS kecil (`<= 650 KB`) tetap dikirim *lossless* 100% tajam tanpa kompresi; foto kamera HP besar (`1–20+ MB`) kini otomatis di-resize (maks `1080px`, *EXIF auto-rotate*, latar putih aman untuk PNG transparan) dan dikompres ringan menggunakan library native bawaan (Pillow / PySide6 `QImage` / GTK `GdkPixbuf`) agar cepat dikirim lewat Tailscale Relay dan tidak lagi diam-diam hilang bila > 4.5 MB.
