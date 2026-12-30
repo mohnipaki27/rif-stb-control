@@ -42,39 +42,17 @@ jobs:
           name: rif-stb-control-windows
           path: release_out/*
 
+      - name: Generate Release Notes from CHANGELOG.md
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: python scripts/generate_release_notes.py "${{ github.ref_name }}" "release_out/release_notes.md"
+
       - name: Publish GitHub Release (on tag push)
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           name: "RIF STB Control ${{ github.ref_name }} (Windows .exe & Linux)"
-          body: |
-            ## 🚀 RIF STB Control ${{ github.ref_name }} — Windows (.exe) & Linux
-            *Developed by **Ruang Rifai***
-
-            ### 🪟 Windows 10 / 11 (64-bit) — Langsung Pakai!
-            - **`RIF-STB-Control-v8.5.0-Windows-Setup.exe`** — Installer modern (sudah **include Python, `adb.exe`, `scrcpy.exe`, dan installer resmi Tailscale + Tailscale CLI Windows** — aman langsung timpa versi lama tanpa pop-up `adb.exe` nyangkut).
-            - **`RIF-STB-Control-v8.5.0-Windows-Portable.zip`** — Versi portable tanpa install.
-            - **`SHA256SUMS.txt`** — Checksum SHA-256 resmi untuk verifikasi keaslian file.
-
-            ### 🐧 Linux (Arch/CachyOS, Ubuntu/Debian/Mint, Fedora, openSUSE)
-            ```bash
-            git clone https://github.com/mohnipaki27/rif-stb-control.git
-            cd rif-stb-control
-            ./install.sh
-            ```
-
-            ### 🔒 Keamanan & Transparansi Build
-            - File `.exe` dan `.zip` ini dibangun **100% otomatis dari source code publik** oleh server GitHub Actions (bukan di-compile di komputer pribadi) dan dilengkapi **GitHub Build Provenance Attestation** serta **`SHA256SUMS.txt`**.
-            - Jika Windows SmartScreen muncul saat pertama kali menjalankan `.exe` (*karena proyek open-source indie belum memakai sertifikat komersial berbayar*), klik **More info → Run anyway** — atau verifikasi hash-nya dulu di PowerShell:
-              ```powershell
-              Get-FileHash RIF-STB-Control-v8.5.0-Windows-Setup.exe -Algorithm SHA256
-              ```
-
-            ### ✨ Yang Baru di v8.5.0 (Anti-Blank Live Video Amlogic, Loading Modern Scrcpy, & Fix Streaming Preview Wallpaper)
-            - **Anti-Blank Live Video Amlogic (YouTube & IPTV di Scrcpy):** Mengaktifkan jalur video OSD `ionvideo` (`media.omx.display_mode=0`, nol sentuh `/system`, 100% bisa dimatikan di Pengaturan) + tombol 1-klik **`Muat Ulang Live`** di Dashboard agar video YouTube & IPTV pada STB Amlogic ber-root tampil live di Scrcpy (bukan layar hitam `/dev/amvideo`).
-            - **Loading Modern `Akses Layar STB` (Anti-Spam Tombol):** Overlay loading 4-tahap + timer + tombol **Batal** yang otomatis hilang tepat saat jendela Scrcpy muncul dan menerima frame pertama.
-            - **Fix Preview Wallpaper Live Streaming Anti-Hitam:** Streaming `adb exec-out` dengan indikator progres langsung di dalam bingkai TV, validasi cache anti-corrupt, & auto-recovery ADB pada koneksi Tailscale lambat.
-            - **Termasuk Seluruh Fitur v8.4.0–v8.4.1:** Menu Wallpaper Studio (pindai penuh `/sdcard/`, terapkan `< 1 detik`, 6 preset HD, upload PC, backup awal), pop-up dukungan *Traktir Kopi* (klik perbesar QRIS), dan perbaikan deteksi Android 11–14.
+          body_path: release_out/release_notes.md
           files: |
             release_out/*.exe
             release_out/*.zip
