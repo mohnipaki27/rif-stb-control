@@ -2,6 +2,17 @@
 
 Catatan perubahan setiap rilis **RIF STB Control** (*Developed by Ruang Rifai*).
 
+## [8.7.0] — Fix Suhu STB Adem & Stabil (Mode `/dev/amvideo` + Thermal Guard Scrcpy) & Fix Pesan + Foto TV Anti-Crash
+- **Fix Suhu STB Amlogic Lebih Adem & Stabil (`media.omx.display_mode=1` Default + Auto-Restore):**
+  - Menghapus aktivasi permanen `media.omx.display_mode=0` (`ionvideo` / GPU compositing) saat Dashboard tersambung — sebelumnya mode ini membuat Mali-450 GPU mentok 500 MHz + `surfaceflinger` naik tinggi saat menonton YouTube/IPTV di STB tanpa kipas (`B860H V2.1` / `S905X`).
+  - Kini STB otomatis berjalan di **Mode Adem Pabrik (`/dev/amvideo`)**. Opsi *Anti-Blank Live Video* menjadi **sementara hanya saat Scrcpy dibuka** dan otomatis dikembalikan ke **Mode Adem** tepat saat jendela Scrcpy ditutup, lengkap dengan tombol 1-klik **`Mode Adem`** di Dashboard + migrasi otomatis konfigurasi pengguna `v8.5`/`v8.6`.
+- **Scrcpy Thermal Guard & Profil VP8 Lebih Dingin (`core/adb_engine.py`):**
+  - Menurunkan beban CPU software encoder `VP8` default (`640p 15fps` di Direct/LAN & `576p 12fps` di Relay — hemat beban CPU hingga 35%–55% sambil tetap tajam).
+  - Menambahkan **Thermal Guard otomatis**: jika suhu STB sudah `>= 78°C` saat membuka Scrcpy VP8, aplikasi otomatis turun ke **`Pintar • Mode Adem` (`512p 650K 10fps`)** agar STB tidak *overheat* atau *thermal throttling*.
+- **Fix Pesan TV + Foto & Banner Tagihan/QRIS Anti-Gagal di ROM RRDroid/Custom (`core/locker.py`):**
+  - Memperbaiki kasus pesan + foto tidak muncul di TV (meski log mencatat `OK`) akibat `HTMLViewer.apk` stub 16 KB tanpa `classes.dex` yang langsung crash `ClassNotFoundException`.
+  - Kini otomatis mendeteksi `HTMLViewer` rusak/stub, menyajikan halaman pesan + foto/QRIS lewat micro-server lokal 0% CPU (`busybox httpd` di `127.0.0.1:18923`) ke **TV Bro / Chrome / BrowseHere / Firefox TV** via `http://127.0.0.1`, melakukan **verifikasi nyata pasca-buka** (`dumpsys` + `pidof`) sehingga nol laporan sukses palsu, serta membersihkan viewer & micro-server otomatis saat timer pesan habis.
+
 ## [8.6.0] — Tata Letak Responsif Penuh di Semua Ukuran Layar (Linux & Windows) + Collapsible Sidebar
 - **Anti Terpotong di Laptop Layar Kecil (1366×768, 1280×720, DPI 125%–150%, & Half-Screen Tiling):**
   - Menghapus batasan lebar minimum berlebih (`ScrollBarAlwaysOff` pada Dashboard Qt6, `QComboBox` tanpa batas minimum, dan `hhomogeneous` pada `Gtk.Stack`) sehingga lebar minimum jendela kini hanya `~620–640 px` (sebelumnya `~1.400 px` yang keluar batas layar laptop Windows).

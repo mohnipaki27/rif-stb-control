@@ -12,7 +12,7 @@
 [![UI](https://img.shields.io/badge/UI-GTK4_%7C_Qt6_PySide6-2563eb?style=for-the-badge&logo=qt&logoColor=white)](#️-tech-stack--arsitektur)
 [![Android](https://img.shields.io/badge/STB_Target-Android_7_–_14-10b981?style=for-the-badge&logo=android&logoColor=white)](#-kompatibilitas-stb--android)
 [![Tailscale](https://img.shields.io/badge/Remote-Tailscale_P2P-14b8a6?style=for-the-badge&logo=tailscale&logoColor=white)](#-panduan-setup-tailscale-pemula--teknisi-100-stb)
-[![Release](https://img.shields.io/badge/Release-v8.6.0-f59e0b?style=for-the-badge&logo=github&logoColor=white)](https://github.com/mohnipaki27/rif-stb-control/releases/latest)
+[![Release](https://img.shields.io/badge/Release-v8.7.0-f59e0b?style=for-the-badge&logo=github&logoColor=white)](https://github.com/mohnipaki27/rif-stb-control/releases/latest)
 [![License](https://img.shields.io/badge/License-MIT-64748b?style=for-the-badge)](LICENSE)
 
 [🪟 Download Windows (.exe)](https://github.com/mohnipaki27/rif-stb-control/releases/latest) •
@@ -27,12 +27,12 @@
 ---
 
 > [!IMPORTANT]
-> **🎉 Rilis Terbaru `v8.6.0` — Linux & Windows (`.exe`) 100% Gratis & Open-Source!**
+> **🎉 Rilis Terbaru `v8.7.0` — Linux & Windows (`.exe`) 100% Gratis & Open-Source!**
+> - **STB Lebih Adem & Stabil + Scrcpy Thermal Guard:** Mode *Anti-Blank Live Video Amlogic* kini **sementara hanya saat Scrcpy dibuka** dan otomatis kembali ke **Mode Adem Pabrik (`/dev/amvideo`)** saat ditutup, ditambah *Thermal Guard* otomatis bila suhu STB `>= 78°C`.
+> - **Fix Pesan TV + Foto & Banner QRIS di Semua ROM (Android 7–14):** Otomatis mendeteksi `HTMLViewer` bawaan ROM yang rusak/stub lalu menayangkan pesan + foto/QRIS lewat micro-server lokal `127.0.0.1` ke **TV Bro / Chrome / BrowseHere** dengan verifikasi tampilan nyata.
 > - **Tampilan Responsif Penuh di Semua Ukuran Layar (Linux & Windows):** Rapi tanpa terpotong di laptop layar kecil (`1366×768`, `1280×720`, skala DPI `125%–150%`, maupun *half-screen tiling*) hingga monitor 4K — lengkap dengan tombol **`☰` Toggle Sidebar** otomatis & grid/tombol adaptif di seluruh 12 halaman.
-> - **Anti-Blank Live Video Amlogic (YouTube & IPTV di Scrcpy):** Video YouTube/IPTV pada STB Amlogic ber-root (`B860H V2.1`, `HG680P`, dll.) kini tampil live di Scrcpy lewat mode OSD `ionvideo` (`media.omx.display_mode=0`, nol sentuh `/system`) + tombol **`Muat Ulang Live`**.
-> - **Loading Modern `Akses Layar STB`:** Overlay progres 4-tahap + timer + tombol **Batal** yang otomatis hilang saat jendela Scrcpy benar-benar terbuka.
-> - **Menu Baru `Wallpaper STB`:** Preview wallpaper aktif TV, 6 koleksi Studio Full HD `1920×1080`, pindai penuh gambar di internal storage `/sdcard/` (terapkan `< 1 detik`), upload foto PC, & 1-klik kembalikan awal (anti-bootloop Android 7–14).
-> - **All-in-One Windows `.exe`:** Unduh **`RIF-STB-Control-v8.6.0-Windows-Setup.exe`** di **[GitHub Releases](https://github.com/mohnipaki27/rif-stb-control/releases/latest)** — sudah termasuk Python, `adb.exe`, `scrcpy.exe`, serta installer resmi **Tailscale + Tailscale CLI**.
+> - **Menu `Wallpaper STB` & Loading Modern `Akses Layar STB`:** Preview live streaming anti-hitam, 6 koleksi Studio HD, pindai penuh `/sdcard/`, upload foto PC, serta overlay loading 4-tahap Scrcpy.
+> - **All-in-One Windows `.exe`:** Unduh **`RIF-STB-Control-v8.7.0-Windows-Setup.exe`** di **[GitHub Releases](https://github.com/mohnipaki27/rif-stb-control/releases/latest)** — sudah termasuk Python, `adb.exe`, `scrcpy.exe`, serta installer resmi **Tailscale + Tailscale CLI**.
 
 ---
 
@@ -87,7 +87,7 @@ Mengelola satu atau puluhan STB Android TV untuk keluarga maupun klien sewa bias
 ### 🪟 Windows 10 / 11 (64-bit) — Installer All-in-One (`.exe`)
 Tidak perlu install **Python**, **ADB**, maupun **Scrcpy** secara terpisah — semua sudah dibungkus siap pakai.
 
-1. Unduh **`RIF-STB-Control-v8.6.0-Windows-Setup.exe`** di halaman **[GitHub Releases](https://github.com/mohnipaki27/rif-stb-control/releases/latest)** *(tersedia juga versi `Windows-Portable.zip` tanpa install)*.
+1. Unduh **`RIF-STB-Control-v8.7.0-Windows-Setup.exe`** di halaman **[GitHub Releases](https://github.com/mohnipaki27/rif-stb-control/releases/latest)** *(tersedia juga versi `Windows-Portable.zip` tanpa install)*.
 2. Jalankan installer → **Next → Install → Finish** *(saat update dari versi lama, installer otomatis menutup `adb.exe` latar belakang dan seluruh daftar STB tetap aman)*.
 3. **Satu jaringan Wi-Fi / LAN:** Langsung pakai, nol alat tambahan.
 4. **Remote lintas kota / beda Wi-Fi:** Centang **"Pasang Tailscale Windows"** di layar akhir installer (atau klik **Pasang Tailscale** di sidebar aplikasi), lalu klik **`Login Tailscale PC (CLI)`**.
@@ -202,7 +202,7 @@ Seluruh file rilis Windows (`.exe` & `.zip`) dibangun **100% otomatis dari sourc
 
 Verifikasi checksum di PowerShell sebelum memasang:
 ```powershell
-Get-FileHash RIF-STB-Control-v8.6.0-Windows-Setup.exe -Algorithm SHA256
+Get-FileHash RIF-STB-Control-v8.7.0-Windows-Setup.exe -Algorithm SHA256
 ```
 
 > [!NOTE]
@@ -240,6 +240,7 @@ Get-FileHash RIF-STB-Control-v8.6.0-Windows-Setup.exe -Algorithm SHA256
 
 Catatan lengkap seluruh versi tersedia di **[`CHANGELOG.md`](CHANGELOG.md)**.
 
+- **`v8.7.0`** — **Mode Adem STB Amlogic** (auto-restore `/dev/amvideo` saat Scrcpy tutup + **Thermal Guard** Scrcpy `>= 78°C` + profil VP8 lebih ringan) & **Fix Pesan TV + Foto / Banner QRIS** anti-crash `HTMLViewer` stub (auto-fallback `busybox httpd` loopback ke TV Bro/Chrome + verifikasi nyata).
 - **`v8.6.0`** — Tata letak **Responsif Penuh** untuk Linux & Windows (rapi tanpa terpotong di laptop layar kecil `1366×768` / `1280×720` / DPI 125%–150% hingga 4K), tombol **sembunyikan/tampilkan Sidebar (`☰`)**, serta auto-wrap tombol & grid adaptif di seluruh 12 halaman.
 - **`v8.5.0`** — Anti-Blank Live Video Amlogic (`media.omx.display_mode=0` + `Muat Ulang Live`), overlay loading modern 4-tahap `Akses Layar STB`, & fix streaming preview wallpaper anti-hitam.
 - **`v8.4.0` – `v8.4.1`** — Menu **Wallpaper STB** (preview aktif, 6 preset Studio HD, pindai penuh `/sdcard/`, terapkan `< 1 detik`, backup awal anti-bootloop), pop-up dukungan *Traktir Kopi* (klik perbesar QRIS), & tombol **`Akses Layar STB`**.

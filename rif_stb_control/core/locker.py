@@ -18,6 +18,22 @@ SCHEDULE_SCRIPT = "/data/adb/service.d/rif-schedule.sh"
 BANNER_BOOT_SCRIPT = "/data/adb/service.d/99-rif-billing-banner.sh"
 BANNER_HTML_PATH = "/sdcard/rif_billing_banner.html"
 NOTICE_HTML_PATH = "/sdcard/rif_tv_notice.html"
+WEB_SERVE_DIR = "/data/local/tmp/rif_web"
+HTTPD_PID_FILE = "/data/local/tmp/_rif_httpd.pid"
+NOTICE_VIEWER_FILE = "/data/local/tmp/_rif_notice_pkg"
+BANNER_VIEWER_FILE = "/data/local/tmp/_rif_banner_pkg"
+WEB_PORT = 18923
+
+TV_BROWSER_PACKAGES = (
+    "com.phlox.tvwebbrowser",
+    "com.tcl.browser",
+    "com.android.chrome",
+    "org.mozilla.tv.firefox",
+    "org.mozilla.firefox",
+    "com.cloudmosa.puffinTV",
+    "com.brave.browser",
+    "com.opera.browser",
+)
 
 # Packages that MUST NEVER be disabled when locking an STB (guarantees remote unlock, banner viewer & zero bootloop!)
 PROTECTED_KEYWORDS = (
@@ -39,6 +55,7 @@ PROTECTED_KEYWORDS = (
     "webview",
     "htmlviewer",
     "tvwebbrowser",
+    "tcl.browser",
 )
 
 
@@ -443,46 +460,114 @@ def render_tv_notice_html(
 """
 
 
-def _launch_html_on_tv_cmd(remote_html_path: str) -> str:
+def _launch_html_on_tv_cmd(remote_html_path: str, viewer_record_file: str = NOTICE_VIEWER_FILE) -> str:
     """
-    Builds a safe shell command to display an HTML banner fullscreen on Android TV (Android 7–14):
-    - Grants READ_EXTERNAL_STORAGE + Android 11+ appops (MANAGE_EXTERNAL_STORAGE / LEGACY_STORAGE)
-    - Inspects `am start` output for actual errors instead of trusting exit code 0 alone
-    - Automatically falls through HTMLViewer -> TVBro -> generic VIEW intent
+    Builds a self-verifying shell command to display an HTML notice/QRIS banner fullscreen on Android TV (Android 7–14):
+    - Detects stripped/stub `com.android.htmlviewer` APKs (e.g. 16 KB RRDroid stub without `classes.dex` or `oat/`)
+      so we NEVER false-positive on a viewer that crashes with ClassNotFoundException!
+    - Serves HTML via a 0%-CPU loopback `busybox httpd` (`127.0.0.1:18923`) for TV Bro / Chrome / BrowseHere / Firefox
+      so `http://` works cleanly on Android 7–14 without `file://` FileUriExposedException or Scoped Storage blocks.
+    - Verifies post-launch (~1.1s) via `dumpsys` / `pidof` that the viewer ACTUALLY stayed alive on screen before reporting `VIEW_OK:<pkg>`.
     """
     q_path = shlex.quote(remote_html_path)
+    fname = Path(remote_html_path).name or "rif_tv_notice.html"
+    q_fname = shlex.quote(fname)
+    q_web_dir = shlex.quote(WEB_SERVE_DIR)
+    q_web_file = shlex.quote(f"{WEB_SERVE_DIR}/{fname}")
+    q_pid_file = shlex.quote(HTTPD_PID_FILE)
+    q_rec_file = shlex.quote(viewer_record_file)
     uri = shlex.quote(f"file://{remote_html_path}")
+    ts = int(datetime.now().timestamp())
+    http_url = shlex.quote(f"http://127.0.0.1:{WEB_PORT}/{fname}?t={ts}")
+    browsers_str = " ".join(TV_BROWSER_PACKAGES)
     return (
         f"chmod 644 {q_path} 2>/dev/null; "
-        f"for _p in com.android.htmlviewer com.phlox.tvwebbrowser; do "
+        f"mkdir -p {q_web_dir} 2>/dev/null && chmod 755 {q_web_dir} 2>/dev/null; "
+        f"cp -f {q_path} {q_web_file} 2>/dev/null && chmod 644 {q_web_file} 2>/dev/null; "
+        f"for _p in com.android.htmlviewer {browsers_str}; do "
         f"  pm grant \"$_p\" android.permission.READ_EXTERNAL_STORAGE >/dev/null 2>&1 || true; "
         f"  appops set \"$_p\" MANAGE_EXTERNAL_STORAGE allow >/dev/null 2>&1 || true; "
         f"  appops set \"$_p\" LEGACY_STORAGE allow >/dev/null 2>&1 || true; "
         f"done; "
         f"input keyevent KEYCODE_WAKEUP >/dev/null 2>&1; "
-        f"_LAST_ERR=''; _OK=''; "
+        f"_LAST_ERR=''; _OK_PKG=''; _HTTPD_UP=''; "
+        f"_htmlviewer_usable() {{ "
+        f"  _apk=$(pm path com.android.htmlviewer 2>/dev/null | head -n 1 | sed 's/^package://'); "
+        f"  [ -n \"$_apk\" ] && [ -f \"$_apk\" ] || return 1; "
+        f"  _dir=$(dirname \"$_apk\"); "
+        f"  if [ -d \"$_dir/oat\" ] && [ -n \"$(find \"$_dir/oat\" -name '*.odex' -o -name '*.vdex' 2>/dev/null | head -n 1)\" ]; then return 0; fi; "
+        f"  [ -f \"${{_apk%.apk}}.odex\" ] && return 0; "
+        f"  if command -v unzip >/dev/null 2>&1 && unzip -l \"$_apk\" 2>/dev/null | grep -q 'classes.*\\.dex'; then return 0; fi; "
+        f"  _sz=$(wc -c < \"$_apk\" 2>/dev/null || echo 0); "
+        f"  [ \"${{_sz:-0}}\" -ge 26000 ] && return 0; "
+        f"  return 1; "
+        f"}}; "
+        f"_start_httpd() {{ "
+        f"  [ -n \"$_HTTPD_UP\" ] && return 0; "
+        f"  _op=$(cat {q_pid_file} 2>/dev/null); "
+        f"  if [ -n \"$_op\" ] && kill -0 \"$_op\" 2>/dev/null; then _HTTPD_UP=1; return 0; fi; "
+        f"  _bb=''; "
+        f"  for _b in /system/bin/busybox /system/xbin/busybox /sbin/.magisk/busybox/busybox /data/adb/magisk/busybox /vendor/bin/busybox busybox; do "
+        f"    if \"$_b\" httpd --help >/dev/null 2>&1; then _bb=\"$_b\"; break; fi; "
+        f"  done; "
+        f"  [ -n \"$_bb\" ] || return 1; "
+        f"  rm -f {q_pid_file}; "
+        f"  nohup \"$_bb\" httpd -f -p 127.0.0.1:{WEB_PORT} -h {q_web_dir} </dev/null >/dev/null 2>&1 & "
+        f"  _hp=$!; echo \"$_hp\" > {q_pid_file}; sleep 0.25; "
+        f"  if kill -0 \"$_hp\" 2>/dev/null; then _HTTPD_UP=1; return 0; fi; "
+        f"  return 1; "
+        f"}}; "
         f"_try_view() {{ "
         f"  _o=\"$(\"$@\" 2>&1)\"; _r=$?; "
         f"  if [ \"$_r\" -eq 0 ] && ! printf '%s' \"$_o\" | grep -qiE '(^Error|Error type|Exception|unable to resolve|does not exist|Permission Denial)'; then return 0; fi; "
         f"  _LAST_ERR=\"$_o\"; return 1; "
         f"}}; "
-        f"if pm path com.android.htmlviewer >/dev/null 2>&1; then "
+        f"_verify_alive() {{ "
+        f"  _vp=\"$1\"; sleep 1.1; "
+        f"  _top=\"$(dumpsys window displays 2>/dev/null | grep -E 'mCurrentFocus|mFocusedApp' | head -n 4)\"; "
+        f"  [ -z \"$_top\" ] && _top=\"$(dumpsys activity activities 2>/dev/null | grep -E 'topResumedActivity=|mResumedActivity:|ResumedActivity:' | head -n 3)\"; "
+        f"  [ -z \"$_top\" ] && _top=\"$(dumpsys window windows 2>/dev/null | grep -E 'mCurrentFocus|mFocusedApp' | head -n 4)\"; "
+        f"  case \"$_top\" in *\"$_vp\"*) return 0 ;; esac; "
+        f"  pidof \"$_vp\" >/dev/null 2>&1 && return 0; "
+        f"  return 1; "
+        f"}}; "
+        f"if _htmlviewer_usable; then "
         f"  am force-stop com.android.htmlviewer >/dev/null 2>&1 || true; "
-        f"  if _try_view am start -n com.android.htmlviewer/.HTMLViewerActivity -a android.intent.action.VIEW -d {uri} -t text/html --activity-clear-top; then "
-        f"    _OK=VIEW_HTML_OK; "
+        f"  if _try_view am start -n com.android.htmlviewer/.HTMLViewerActivity -a android.intent.action.VIEW -d {uri} -t text/html --activity-clear-top && _verify_alive com.android.htmlviewer; then "
+        f"    _OK_PKG=com.android.htmlviewer; "
+        f"  else "
+        f"    _LAST_ERR='com.android.htmlviewer gagal tampil/crash saat dibuka'; "
+        f"  fi; "
+        f"else "
+        f"  _LAST_ERR='HTMLViewer bawaan ROM rusak (stub tanpa classes.dex)'; "
+        f"fi; "
+        f"if [ -z \"$_OK_PKG\" ] && _start_httpd; then "
+        f"  for _bp in {browsers_str}; do "
+        f"    pm path \"$_bp\" >/dev/null 2>&1 || continue; "
+        f"    am force-stop \"$_bp\" >/dev/null 2>&1 || true; "
+        f"    if _try_view am start -p \"$_bp\" -a android.intent.action.VIEW -d {http_url} --activity-clear-top && _verify_alive \"$_bp\"; then "
+        f"      _OK_PKG=\"$_bp\"; break; "
+        f"    fi; "
+        f"  done; "
+        f"  if [ -z \"$_OK_PKG\" ]; then "
+        f"    if _try_view am start -a android.intent.action.VIEW -d {http_url}; then "
+        f"      sleep 1.1; _OK_PKG=generic_http; "
+        f"    fi; "
         f"  fi; "
         f"fi; "
-        f"if [ -z \"$_OK\" ] && pm path com.phlox.tvwebbrowser >/dev/null 2>&1; then "
-        f"  if _try_view am start -p com.phlox.tvwebbrowser -a android.intent.action.VIEW -d {uri}; then "
-        f"    _OK=VIEW_BROWSER_OK; "
-        f"  fi; "
-        f"fi; "
-        f"if [ -z \"$_OK\" ]; then "
+        f"if [ -z \"$_OK_PKG\" ]; then "
         f"  if _try_view am start -a android.intent.action.VIEW -d {uri} -t text/html; then "
-        f"    _OK=VIEW_FALLBACK_OK; "
+        f"    sleep 1.1; "
+        f"    _top=\"$(dumpsys window displays 2>/dev/null | grep -E 'mCurrentFocus|mFocusedApp' | head -n 4)\"; "
+        f"    case \"$_top\" in *htmlviewer*|*browser*|*chrome*|*firefox*|*puffin*) _OK_PKG=generic_file ;; esac; "
         f"  fi; "
         f"fi; "
-        f"if [ -n \"$_OK\" ]; then echo \"$_OK\"; else echo \"VIEW_FAIL:${{_LAST_ERR:-viewer HTML tidak ditemukan}}\"; fi"
+        f"if [ -n \"$_OK_PKG\" ]; then "
+        f"  echo \"$_OK_PKG\" > {q_rec_file} 2>/dev/null || true; "
+        f"  echo \"VIEW_OK:$_OK_PKG\"; "
+        f"else "
+        f"  echo \"VIEW_FAIL:${{_LAST_ERR:-tidak ada viewer HTML atau browser TV yang berfungsi}}\"; "
+        f"fi"
     )
 
 
@@ -532,52 +617,78 @@ def show_tv_banner(
     finally:
         Path(local_html).unlink(missing_ok=True)
 
-    launch_sh = _launch_html_on_tv_cmd(remote_path)
-    rc, out, err = _run([adb, "-s", serial, "shell", f"su -c {shlex.quote(launch_sh)} 2>/dev/null || ({launch_sh})"], timeout=14.0)
-    if rc == 0 and any(tok in out for tok in ("VIEW_HTML_OK", "VIEW_BROWSER_OK", "VIEW_FALLBACK_OK")):
-        viewer_pkg = "com.phlox.tvwebbrowser" if "VIEW_BROWSER_OK" in out else "com.android.htmlviewer"
+    rec_file = BANNER_VIEWER_FILE if theme == "billing" else NOTICE_VIEWER_FILE
+    launch_sh = _launch_html_on_tv_cmd(remote_path, viewer_record_file=rec_file)
+    rc, out, err = _run([adb, "-s", serial, "shell", f"su -c {shlex.quote(launch_sh)} 2>/dev/null || ({launch_sh})"], timeout=20.0)
+    m_ok = re.search(r"VIEW_OK:([A-Za-z0-9_.-]+)", out or "")
+    if rc == 0 and m_ok:
+        viewer_pkg = m_ok.group(1)
+        stop_pkg = viewer_pkg if "." in viewer_pkg else "com.android.htmlviewer"
+        fname = Path(remote_path).name or "rif_tv_notice.html"
+        web_file = f"{WEB_SERVE_DIR}/{fname}"
         warn_suffix = f" (Catatan: {img_warn})" if img_warn else ""
         # Optional self-cleaning auto-dismiss timer running independently on STB (0% PC dependency)
         if dur > 0 and theme != "billing":
             q_rp = shlex.quote(remote_path)
+            q_wf = shlex.quote(web_file)
+            q_sp = shlex.quote(stop_pkg)
             timer_sh = (
                 "OLD=$(cat /data/local/tmp/_rif_notice.pid 2>/dev/null); "
                 "[ -n \"$OLD\" ] && kill \"$OLD\" 2>/dev/null || true; "
-                f"nohup sh -c 'sleep {dur}; am force-stop {viewer_pkg} >/dev/null 2>&1 || true; "
-                f"rm -f {q_rp} /data/local/tmp/_rif_notice.pid' </dev/null >/dev/null 2>&1 & "
+                f"nohup sh -c 'sleep {dur}; "
+                f"am force-stop {q_sp} >/dev/null 2>&1 || true; "
+                f"if [ ! -f {LOCK_DIR}/billing_banner ]; then "
+                f"  HP=$(cat {HTTPD_PID_FILE} 2>/dev/null); [ -n \"$HP\" ] && kill \"$HP\" 2>/dev/null || true; "
+                f"  rm -f {HTTPD_PID_FILE}; "
+                f"fi; "
+                f"rm -f {q_rp} {q_wf} /data/local/tmp/_rif_notice.pid {NOTICE_VIEWER_FILE}' "
+                "</dev/null >/dev/null 2>&1 & "
                 "echo $! > /data/local/tmp/_rif_notice.pid"
             )
             _run([adb, "-s", serial, "shell", f"su -c {shlex.quote(timer_sh)} 2>/dev/null || ({timer_sh})"], timeout=6.0)
             mins, secs = divmod(dur, 60)
             dur_lbl = f"{mins} menit {secs} detik" if (mins and secs) else (f"{mins} menit" if mins else f"{secs} detik")
             img_note = " + foto" if img_uri else ""
-            return True, f"Pesan{img_note} tampil di TV (otomatis hilang dalam {dur_lbl})!{warn_suffix}"
+            via_note = " via TV Bro" if viewer_pkg == "com.phlox.tvwebbrowser" else ""
+            return True, f"Pesan{img_note} tampil di TV{via_note} (otomatis hilang dalam {dur_lbl})!{warn_suffix}"
         img_note = " + gambar" if img_uri else ""
-        return True, f"Banner{img_note} berhasil ditampilkan di layar TV!{warn_suffix}"
+        via_note = " via TV Bro" if viewer_pkg == "com.phlox.tvwebbrowser" else ""
+        return True, f"Banner{img_note} berhasil ditampilkan di layar TV{via_note}!{warn_suffix}"
     fail_detail = ""
-    if "VIEW_FAIL:" in out:
+    if "VIEW_FAIL:" in (out or ""):
         fail_detail = out.split("VIEW_FAIL:", 1)[1].strip()
-    return False, fail_detail or err or out or "Gagal menampilkan banner di layar TV (viewer HTML tidak ditemukan)."
+    return False, (
+        fail_detail
+        or err
+        or out
+        or "Gagal menampilkan pesan di TV (HTMLViewer bawaan ROM rusak dan belum ada browser TV seperti TV Bro/Chrome)."
+    )
 
 
 def dismiss_tv_banner(serial: str) -> tuple[bool, str]:
-    """Closes any displayed TV notice/billing banner, cancels any notice timer, and returns the TV to Home."""
+    """Closes any displayed TV notice/billing banner, cancels any notice timer, stops local httpd, and returns TV cleanly."""
     adb = get_adb_bin()
     if not adb:
         return False, "ADB tidak ditemukan."
-    cmd = (
-        f"su -c '"
+    inner = (
         f"NPID=$(cat /data/local/tmp/_rif_notice.pid 2>/dev/null); [ -n \"$NPID\" ] && kill \"$NPID\" 2>/dev/null || true; "
         f"BPID=$(cat {LOCK_DIR}/banner.pid 2>/dev/null); [ -n \"$BPID\" ] && kill \"$BPID\" 2>/dev/null || true; "
+        f"HPID=$(cat {HTTPD_PID_FILE} 2>/dev/null); [ -n \"$HPID\" ] && kill \"$HPID\" 2>/dev/null || true; "
         f"pkill -f \"[9]9-rif-billing-banner\\.sh\" 2>/dev/null || true; "
-        f"rm -f {BANNER_BOOT_SCRIPT} {LOCK_DIR}/banner.pid {LOCK_DIR}/billing_banner {BANNER_HTML_PATH} {NOTICE_HTML_PATH} /data/local/tmp/_rif_notice.pid; "
-        f"svc power stayon false >/dev/null 2>&1 || true; "
+        f"for _vf in {NOTICE_VIEWER_FILE} {BANNER_VIEWER_FILE}; do "
+        f"  _vp=$(cat \"$_vf\" 2>/dev/null); "
+        f"  [ -n \"$_vp\" ] && am force-stop \"$_vp\" >/dev/null 2>&1 || true; "
+        f"done; "
         f"am force-stop com.android.htmlviewer >/dev/null 2>&1 || true; "
+        f"rm -f {BANNER_BOOT_SCRIPT} {LOCK_DIR}/banner.pid {LOCK_DIR}/billing_banner "
+        f"{BANNER_HTML_PATH} {NOTICE_HTML_PATH} {HTTPD_PID_FILE} {NOTICE_VIEWER_FILE} {BANNER_VIEWER_FILE} "
+        f"/data/local/tmp/_rif_notice.pid; "
+        f"rm -rf {WEB_SERVE_DIR} 2>/dev/null || true; "
+        f"svc power stayon false >/dev/null 2>&1 || true; "
         f"input keyevent KEYCODE_HOME >/dev/null 2>&1; "
-        f"echo DISMISS_OK' 2>/dev/null || "
-        f"(NPID=$(cat /data/local/tmp/_rif_notice.pid 2>/dev/null); [ -n \"$NPID\" ] && kill \"$NPID\" 2>/dev/null || true; "
-        f"am force-stop com.android.htmlviewer >/dev/null 2>&1; rm -f {NOTICE_HTML_PATH} {BANNER_HTML_PATH} /data/local/tmp/_rif_notice.pid; input keyevent KEYCODE_HOME; echo DISMISS_OK)"
+        f"echo DISMISS_OK"
     )
+    cmd = f"su -c {shlex.quote(inner)} 2>/dev/null || ({inner})"
     rc, out, err = _run([adb, "-s", serial, "shell", cmd], timeout=10.0)
     return (rc == 0 and "DISMISS_OK" in out, "Banner TV ditutup & kembali ke Home." if rc == 0 else (err or "Gagal menutup banner TV."))
 
@@ -735,10 +846,15 @@ def lock_stb(
             image_path=image_path,
         )
         # Install lightweight boot + foreground guard script so banner stays visible until admin unlocks
+        browsers_str = " ".join(TV_BROWSER_PACKAGES)
+        banner_fname = Path(BANNER_HTML_PATH).name
         guard_script = f"""#!/system/bin/sh
 # RIF STB Control — Billing Banner Lock Guard (auto-exits immediately on unlock)
 LOCK_DIR="{LOCK_DIR}"
 HTML="{BANNER_HTML_PATH}"
+WEB_DIR="{WEB_SERVE_DIR}"
+WEB_FILE="{WEB_SERVE_DIR}/{banner_fname}"
+HTTPD_PID="{HTTPD_PID_FILE}"
 
 i=0
 while [ "$(getprop sys.boot_completed)" != "1" ] && [ "$i" -lt 45 ]; do
@@ -748,28 +864,63 @@ done
 sleep 4
 
 svc power stayon true >/dev/null 2>&1 || true
-for _p in com.android.htmlviewer com.phlox.tvwebbrowser; do
+for _p in com.android.htmlviewer {browsers_str}; do
   pm grant "$_p" android.permission.READ_EXTERNAL_STORAGE >/dev/null 2>&1 || true
   appops set "$_p" MANAGE_EXTERNAL_STORAGE allow >/dev/null 2>&1 || true
   appops set "$_p" LEGACY_STORAGE allow >/dev/null 2>&1 || true
 done
+
+_htmlviewer_usable() {{
+  _apk=$(pm path com.android.htmlviewer 2>/dev/null | head -n 1 | sed 's/^package://')
+  [ -n "$_apk" ] && [ -f "$_apk" ] || return 1
+  _dir=$(dirname "$_apk")
+  if [ -d "$_dir/oat" ] && [ -n "$(find "$_dir/oat" -name '*.odex' -o -name '*.vdex' 2>/dev/null | head -n 1)" ]; then return 0; fi
+  [ -f "${{_apk%.apk}}.odex" ] && return 0
+  if command -v unzip >/dev/null 2>&1 && unzip -l "$_apk" 2>/dev/null | grep -q 'classes.*\\.dex'; then return 0; fi
+  _sz=$(wc -c < "$_apk" 2>/dev/null || echo 0)
+  [ "${{_sz:-0}}" -ge 26000 ] && return 0
+  return 1
+}}
+
+_ensure_httpd() {{
+  mkdir -p "$WEB_DIR" 2>/dev/null && chmod 755 "$WEB_DIR" 2>/dev/null
+  cp -f "$HTML" "$WEB_FILE" 2>/dev/null && chmod 644 "$WEB_FILE" 2>/dev/null
+  _op=$(cat "$HTTPD_PID" 2>/dev/null)
+  [ -n "$_op" ] && kill -0 "$_op" 2>/dev/null && return 0
+  _bb=""
+  for _b in /system/bin/busybox /system/xbin/busybox /sbin/.magisk/busybox/busybox /data/adb/magisk/busybox /vendor/bin/busybox busybox; do
+    if "$_b" httpd --help >/dev/null 2>&1; then _bb="$_b"; break; fi
+  done
+  [ -n "$_bb" ] || return 1
+  nohup "$_bb" httpd -f -p 127.0.0.1:{WEB_PORT} -h "$WEB_DIR" </dev/null >/dev/null 2>&1 &
+  echo $! > "$HTTPD_PID"
+  sleep 0.25
+  return 0
+}}
 
 while [ -f "$LOCK_DIR/billing_banner" ] && [ -f "$HTML" ]; do
   TOP="$(dumpsys window displays 2>/dev/null | grep -E 'mCurrentFocus|mFocusedApp' | head -n 2)"
   [ -z "$TOP" ] && TOP="$(dumpsys activity activities 2>/dev/null | grep -E 'topResumedActivity=|mResumedActivity:|ResumedActivity:' | head -n 2)"
   [ -z "$TOP" ] && TOP="$(dumpsys window windows 2>/dev/null | grep -E 'mCurrentFocus|mFocusedApp' | head -n 2)"
   case "$TOP" in
-    *htmlviewer*|*tvwebbrowser*) ;;
+    *htmlviewer*|*tvwebbrowser*|*tcl.browser*|*chrome*|*firefox*|*puffin*) ;;
     *)
       input keyevent KEYCODE_WAKEUP >/dev/null 2>&1
       _B_OK=""
-      if pm path com.android.htmlviewer >/dev/null 2>&1; then
+      if _htmlviewer_usable; then
         _BO="$(am start -n com.android.htmlviewer/.HTMLViewerActivity -a android.intent.action.VIEW -d "file://$HTML" -t "text/html" --activity-clear-top 2>&1)"
         printf '%s' "$_BO" | grep -qiE '(^Error|Error type|Exception|unable to resolve|does not exist|Permission Denial)' || _B_OK=1
       fi
-      if [ -z "$_B_OK" ] && pm path com.phlox.tvwebbrowser >/dev/null 2>&1; then
-        _BO="$(am start -p com.phlox.tvwebbrowser -a android.intent.action.VIEW -d "file://$HTML" 2>&1)"
-        printf '%s' "$_BO" | grep -qiE '(^Error|Error type|Exception|unable to resolve|does not exist|Permission Denial)' || _B_OK=1
+      if [ -z "$_B_OK" ] && _ensure_httpd; then
+        _URL="http://127.0.0.1:{WEB_PORT}/{banner_fname}"
+        for _bp in {browsers_str}; do
+          pm path "$_bp" >/dev/null 2>&1 || continue
+          _BO="$(am start -p "$_bp" -a android.intent.action.VIEW -d "$_URL" --activity-clear-top 2>&1)"
+          if ! printf '%s' "$_BO" | grep -qiE '(^Error|Error type|Exception|unable to resolve|does not exist|Permission Denial)'; then
+            echo "$_bp" > "{BANNER_VIEWER_FILE}" 2>/dev/null || true
+            _B_OK=1; break
+          fi
+        done
       fi
       if [ -z "$_B_OK" ]; then
         am start -a android.intent.action.VIEW -d "file://$HTML" -t "text/html" >/dev/null 2>&1 || true
@@ -822,8 +973,15 @@ def unlock_stb(serial: str, wake_screen: bool = True) -> tuple[bool, str]:
     unlock_cmd = (
         f"su -c '"
         f"BPID=$(cat {LOCK_DIR}/banner.pid 2>/dev/null); [ -n \"$BPID\" ] && kill \"$BPID\" 2>/dev/null || true; "
+        f"HPID=$(cat {HTTPD_PID_FILE} 2>/dev/null); [ -n \"$HPID\" ] && kill \"$HPID\" 2>/dev/null || true; "
         f"pkill -f \"[9]9-rif-billing-banner\\.sh\" 2>/dev/null || true; "
-        f"rm -f {BANNER_BOOT_SCRIPT} {LOCK_DIR}/banner.pid {LOCK_DIR}/billing_banner {BANNER_HTML_PATH}; "
+        f"for _vf in {BANNER_VIEWER_FILE} {NOTICE_VIEWER_FILE}; do "
+        f"  _vp=$(cat \"$_vf\" 2>/dev/null); "
+        f"  [ -n \"$_vp\" ] && am force-stop \"$_vp\" >/dev/null 2>&1 || true; "
+        f"done; "
+        f"rm -f {BANNER_BOOT_SCRIPT} {LOCK_DIR}/banner.pid {LOCK_DIR}/billing_banner {BANNER_HTML_PATH} "
+        f"{HTTPD_PID_FILE} {BANNER_VIEWER_FILE}; "
+        f"rm -rf {WEB_SERVE_DIR} 2>/dev/null || true; "
         f"svc power stayon false >/dev/null 2>&1 || true; "
         f"am force-stop com.android.htmlviewer >/dev/null 2>&1 || true; "
         f"CNT=0; "

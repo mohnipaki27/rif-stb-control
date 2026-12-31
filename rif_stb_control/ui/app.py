@@ -3945,6 +3945,7 @@ class RifStbControlWindow(Adw.ApplicationWindow):
 
         def runner() -> None:
             app_proc: Optional[subprocess.Popen] = None
+            osd_activated = False
             try:
                 if (
                     st_snap.is_amlogic
@@ -3954,13 +3955,13 @@ class RifStbControlWindow(Adw.ApplicationWindow):
                 ):
                     GLib.idle_add(
                         self._update_scrcpy_launch_stage,
-                        "Mengaktifkan Anti-Blank Live Video Amlogic...",
-                        "Mengalihkan decoder video ke mode OSD/ionvideo agar tidak hitam",
+                        "Mengaktifkan Anti-Blank Live Video (Sementara)...",
+                        "Mengalihkan decoder ke OSD/ionvideo selama Scrcpy aktif (otomatis adem saat ditutup)",
                         my_gen,
                     )
                     ok_osd, _ = set_amlogic_osd_video_mode(serial, True)
                     if ok_osd:
-                        self._amlogic_auto_osd_applied.add(osd_key)
+                        osd_activated = True
                         GLib.idle_add(setattr, self.status, "amlogic_osd_video_mode", True)
                 if cancel_ev.is_set():
                     return
@@ -3989,6 +3990,11 @@ class RifStbControlWindow(Adw.ApplicationWindow):
                 if app_proc is not None and self._scrcpy_launching_proc is app_proc:
                     self._scrcpy_launching_proc = None
                 self._scrcpy_app_procs = [x for x in self._scrcpy_app_procs if x.poll() is None]
+                if osd_activated and not self._has_active_scrcpy():
+                    ok_cool, _ = set_amlogic_osd_video_mode(serial, False)
+                    if ok_cool:
+                        GLib.idle_add(setattr, self.status, "amlogic_osd_video_mode", False)
+                        GLib.idle_add(self._log, "Mode Adem Amlogic (/dev/amvideo) dipulihkan otomatis setelah Scrcpy ditutup.")
                 GLib.idle_add(self._hide_scrcpy_launch_overlay, my_gen)
 
         threading.Thread(target=runner, daemon=True).start()
@@ -6593,8 +6599,8 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         scrcpy_group.add(self.auto_reconn_row)
 
         self.amlogic_osd_row = Adw.SwitchRow(
-            title="Anti-Blank Live Video Amlogic (YouTube / IPTV)",
-            subtitle="Alihkan decoder hardware Amlogic ke mode OSD (ionvideo) agar YouTube &amp; IPTV tampil live di Scrcpy/Screenshot, tidak blank hitam (butuh Root Magisk)",
+            title="Anti-Blank Live Video Amlogic saat Scrcpy (Sementara)",
+            subtitle="Aktifkan mode OSD/ionvideo hanya saat jendela Scrcpy terbuka agar YouTube &amp; IPTV tampil live, lalu otomatis kembali ke Mode Adem (/dev/amvideo) saat ditutup (Root Magisk)",
         )
         self.amlogic_osd_row.connect("notify::active", self._on_settings_changed)
         scrcpy_group.add(self.amlogic_osd_row)
@@ -6938,10 +6944,11 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         if prev_osd != self.cfg.scrcpy_amlogic_osd_video and self.status.connected and self.status.is_amlogic and self.status.is_rooted:
             serial = self._active_serial()
             want_osd = self.cfg.scrcpy_amlogic_osd_video
-            if serial:
+            # Only apply immediately when turning OFF (restore cool mode right away) or when Scrcpy is currently active
+            if serial and (not want_osd or self._has_active_scrcpy()):
                 self._run_bg(
                     lambda: set_amlogic_osd_video_mode(serial, want_osd),
-                    "Mengubah mode Live Video Amlogic...",
+                    "Mengembalikan Mode Adem Amlogic (/dev/amvideo)..." if not want_osd else "Mengaktifkan Mode Live Video Amlogic...",
                     on_done=lambda ok, _: self._schedule_deferred_refresh(700) if ok else None,
                 )
 
@@ -7137,28 +7144,36 @@ class RifStbControlWindow(Adw.ApplicationWindow):
                     self.now_icon_badge.add_css_class("ico-emerald")
                     self.now_mode_badge.set_label("Live Video • OSD")
                     self.now_mode_badge.add_css_class("badge-online")
-                    self.now_hint_box.set_visible(False)
+                    if st.is_rooted and not self._has_active_scrcpy():
+                        self.now_hint_lbl.set_label(
+                            "Mode OSD (ionvideo) aktif — menambah beban GPU/suhu STB saat tidak memakai Scrcpy. Klik 'Mode Adem' agar STB lebih dingin."
+                        )
+                        self.now_fix_video_btn.set_label("Mode Adem")
+                        self.now_fix_video_btn.set_visible(True)
+                        self.now_hint_box.set_visible(True)
+                    else:
+                        self.now_hint_box.set_visible(False)
                 else:
                     self.now_showcase.add_css_class("now-showcase-video")
                     self.now_icon_badge.add_css_class("ico-amber")
-                    self.now_mode_badge.set_label("Video Hardware")
+                    self.now_mode_badge.set_label("Video Hardware • Adem")
                     self.now_mode_badge.add_css_class("badge-amber")
                     if st.is_amlogic:
                         if st.is_rooted:
-                            if st.amlogic_osd_video_mode is True and st.amlogic_video_inuse:
+                            if st.amlogic_osd_video_mode is True:
                                 self.now_hint_lbl.set_label(
-                                    "Anti-Blank Live Video sudah aktif! Video ini mulai sebelum mode aktif — ganti channel/video atau klik 'Muat Ulang Live' agar tampil di Scrcpy."
+                                    "Mode OSD (ionvideo) masih aktif di STB. Klik 'Mode Adem' agar kembali ke jalur hardware dingin (/dev/amvideo)."
                                 )
-                                self.now_fix_video_btn.set_label("Muat Ulang Live")
+                                self.now_fix_video_btn.set_label("Mode Adem")
                             else:
                                 self.now_hint_lbl.set_label(
-                                    "Video Amlogic (/dev/amvideo) tampil hitam di Scrcpy. Klik 'Fix Live Video' untuk beralih ke mode OSD Hardware agar tampil live."
+                                    "Mode Adem (/dev/amvideo) aktif agar STB dingin & hemat CPU. Jika butuh video tampil live di Scrcpy, klik 'Live Sementara'."
                                 )
-                                self.now_fix_video_btn.set_label("Fix Live Video")
+                                self.now_fix_video_btn.set_label("Live Sementara")
                             self.now_fix_video_btn.set_visible(True)
                         else:
                             self.now_hint_lbl.set_label(
-                                "Video fullscreen Amlogic (/dev/amvideo) tampil hitam di Scrcpy (perlu Root Magisk untuk mode OSD Live Video)."
+                                "Video fullscreen Amlogic memakai jalur hardware (/dev/amvideo) yang dingin & hemat CPU (tampil hitam di Scrcpy)."
                             )
                         self.now_hint_box.set_visible(True)
                     else:
@@ -7175,27 +7190,28 @@ class RifStbControlWindow(Adw.ApplicationWindow):
                 self.now_mode_badge.add_css_class("badge-online")
                 self.now_hint_box.set_visible(False)
 
-            # Auto-enable Amlogic OSD video mode silently once per connected rooted STB boot when configured
-            osd_boot_key = f"{st.serial}|{st.boot_since_str}"
+            # Auto-restore cool Amlogic hardware plane (/dev/amvideo) if OSD mode was left ON while Scrcpy is closed
+            osd_boot_key = f"cool:{st.serial}|{st.boot_since_str}"
             if (
                 st.is_amlogic
                 and st.is_rooted
-                and self.cfg.scrcpy_amlogic_osd_video
-                and (st.amlogic_osd_video_mode is False or (st.amlogic_osd_video_mode is None and st.amlogic_video_inuse))
+                and not self.cfg.scrcpy_amlogic_osd_video
+                and st.amlogic_osd_video_mode is True
+                and not self._has_active_scrcpy()
                 and st.serial
                 and osd_boot_key not in self._amlogic_auto_osd_applied
             ):
                 self._amlogic_auto_osd_applied.add(osd_boot_key)
                 target_ser = st.serial
 
-                def _auto_osd() -> None:
-                    ok_osd, _ = set_amlogic_osd_video_mode(target_ser, True)
-                    if ok_osd:
-                        GLib.idle_add(setattr, self.status, "amlogic_osd_video_mode", True)
-                        GLib.idle_add(self._log, "Anti-Blank Live Video Amlogic (media.omx.display_mode=0) diaktifkan otomatis.")
+                def _auto_cool_osd() -> None:
+                    ok_cool, _ = set_amlogic_osd_video_mode(target_ser, False)
+                    if ok_cool:
+                        GLib.idle_add(setattr, self.status, "amlogic_osd_video_mode", False)
+                        GLib.idle_add(self._log, "Mode Adem Amlogic (/dev/amvideo) dipulihkan otomatis agar suhu STB stabil.")
                         GLib.idle_add(self._schedule_deferred_refresh, 600)
 
-                threading.Thread(target=_auto_osd, daemon=True).start()
+                threading.Thread(target=_auto_cool_osd, daemon=True).start()
 
             ch = self.recent_apps_flow.get_first_child()
             while ch is not None:
@@ -7846,24 +7862,37 @@ class RifStbControlWindow(Adw.ApplicationWindow):
     # ------------------------------------------------------------------
     # Scrcpy, Record, & Terminal
     # ------------------------------------------------------------------
+    def _has_active_scrcpy(self) -> bool:
+        if self._scrcpy_proc and self._scrcpy_proc.poll() is None:
+            return True
+        self._scrcpy_app_procs = [x for x in self._scrcpy_app_procs if x.poll() is None]
+        return bool(self._scrcpy_app_procs)
+
     def _on_fix_amlogic_live_video(self, *_) -> None:
         serial = self._require_connected()
         if not serial:
             return
+        if self.status.amlogic_osd_video_mode is True:
+            # Restore cool /dev/amvideo hardware plane immediately
+            self.cfg.scrcpy_amlogic_osd_video = False
+            self.cfg.save()
+            if hasattr(self, "amlogic_osd_row"):
+                self._loading_cfg = True
+                try:
+                    self.amlogic_osd_row.set_active(False)
+                finally:
+                    self._loading_cfg = False
+            self._run_bg(
+                lambda: set_amlogic_osd_video_mode(serial, False),
+                "Mengembalikan Mode Adem Amlogic (/dev/amvideo)...",
+                on_done=lambda ok, _: self._schedule_deferred_refresh(900) if ok else None,
+            )
+            return
         pkg = self.status.foreground_pkg or ""
         fname = self.status.foreground_name or pkg or "Aplikasi Video"
-        self.cfg.scrcpy_amlogic_osd_video = True
-        self.cfg.save()
-        if hasattr(self, "amlogic_osd_row"):
-            self._loading_cfg = True
-            try:
-                self.amlogic_osd_row.set_active(True)
-            finally:
-                self._loading_cfg = False
-        self._amlogic_auto_osd_applied.add(f"{serial}|{self.status.boot_since_str}")
         self._run_bg(
             lambda: reload_app_for_live_video(serial, pkg),
-            f"Mengaktifkan Anti-Blank Live Video & memuat ulang {fname}...",
+            f"Mengaktifkan Live Video sementara & memuat ulang {fname}...",
             on_done=lambda ok, _: self._schedule_deferred_refresh(1200) if ok else None,
         )
 
@@ -7981,6 +8010,7 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         osd_key = f"{serial}|{st_snapshot.boot_since_str}"
 
         def run_scrcpy() -> None:
+            osd_activated = False
             if need_wake:
                 send_keyevent(serial, "KEYCODE_WAKEUP")
                 cancel_ev.wait(0.7)
@@ -7996,16 +8026,19 @@ class RifStbControlWindow(Adw.ApplicationWindow):
             ):
                 GLib.idle_add(
                     self._update_scrcpy_launch_stage,
-                    "Mengaktifkan Anti-Blank Live Video Amlogic...",
-                    "Mengalihkan decoder video ke mode OSD/ionvideo agar YouTube & IPTV tidak hitam",
+                    "Mengaktifkan Anti-Blank Live Video (Sementara)...",
+                    "Mengalihkan decoder ke OSD/ionvideo selama Scrcpy aktif (otomatis adem saat ditutup)",
                     my_gen,
                 )
                 ok_osd, _ = set_amlogic_osd_video_mode(serial, True)
                 if ok_osd:
-                    self._amlogic_auto_osd_applied.add(osd_key)
+                    osd_activated = True
                     GLib.idle_add(setattr, self.status, "amlogic_osd_video_mode", True)
-                    GLib.idle_add(self._log, "Anti-Blank Live Video Amlogic aktif (media.omx.display_mode=0).")
+                    GLib.idle_add(self._log, "Anti-Blank Live Video Amlogic aktif sementara selama sesi Scrcpy.")
                 if cancel_ev.is_set() or self._scrcpy_dash_gen != my_gen:
+                    if osd_activated and not self._has_active_scrcpy():
+                        set_amlogic_osd_video_mode(serial, False)
+                        GLib.idle_add(setattr, self.status, "amlogic_osd_video_mode", False)
                     GLib.idle_add(self._hide_scrcpy_launch_overlay, my_gen)
                     return
 
@@ -8103,6 +8136,11 @@ class RifStbControlWindow(Adw.ApplicationWindow):
                 if self._scrcpy_dash_gen == my_gen:
                     self._scrcpy_proc = None
                     GLib.idle_add(self._set_scrcpy_running, False)
+                if osd_activated and not self._has_active_scrcpy():
+                    ok_cool, _ = set_amlogic_osd_video_mode(serial, False)
+                    if ok_cool:
+                        GLib.idle_add(setattr, self.status, "amlogic_osd_video_mode", False)
+                        GLib.idle_add(self._log, "Mode Adem Amlogic (/dev/amvideo) dipulihkan otomatis setelah Scrcpy ditutup.")
                 GLib.idle_add(self._hide_scrcpy_launch_overlay, my_gen)
 
         threading.Thread(target=run_scrcpy, daemon=True).start()

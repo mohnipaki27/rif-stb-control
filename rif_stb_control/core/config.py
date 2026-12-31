@@ -126,7 +126,8 @@ class AppConfig:
     scrcpy_fullscreen: bool = False
     scrcpy_stay_awake: bool = True
     scrcpy_auto_reconnect: bool = True
-    scrcpy_amlogic_osd_video: bool = True  # Switch Amlogic OMX to OSD/ionvideo so YouTube/IPTV show live in Scrcpy
+    scrcpy_amlogic_osd_video: bool = False  # Temporary OSD/ionvideo ONLY while Scrcpy is open (auto-restores cool /dev/amvideo on exit)
+    amlogic_thermal_policy_v87: bool = True
 
     # UI Performance
     hardware_accel: bool = True  # GPU hardware rendering (GTK4 NGL / Qt6 Direct3D11)
@@ -161,6 +162,11 @@ class AppConfig:
                     cfg.refresh_interval = 20
                     cfg.pause_when_unfocused = True
                     cfg.refresh_policy_v71 = True
+                    dirty = True
+                if not data.get("amlogic_thermal_policy_v87", False):
+                    # Migrate v8.5/v8.6 permanent OSD mode back to cool /dev/amvideo default
+                    cfg.scrcpy_amlogic_osd_video = False
+                    cfg.amlogic_thermal_policy_v87 = True
                     dirty = True
                 if dirty:
                     cfg.save()

@@ -866,11 +866,11 @@ def resolve_scrcpy_plan(
     if force_safe_vp8:
         return ScrcpyPlan(
             codec="vp8",
-            max_size="576" if is_very_slow else "640",
-            bitrate="850K" if is_very_slow else "1100K",
-            max_fps="12" if is_very_slow else "15",
-            video_buffer_ms=80 if is_very_slow else 60,
-            iframe_interval=2,
+            max_size="512" if is_very_slow else "576",
+            bitrate="650K" if is_very_slow else "850K",
+            max_fps="10" if is_very_slow else "12",
+            video_buffer_ms=90 if is_very_slow else 70,
+            iframe_interval=3,
             no_clipboard_autosync=True,
             mode_label="Fallback Aman VP8",
             is_relay=is_relay,
@@ -917,16 +917,17 @@ def resolve_scrcpy_plan(
         iframe = 4 if is_relay else 2
         mode_label = "Kustom"
     else:
-        # "fast" (Pintar Adaptif — default): sharp readable TV UI while staying light on STB & Relay
+        # "fast" (Pintar Adaptif — default): sharp readable TV UI while keeping fanless STBs cool
         if codec == "vp8":
+            # SW VP8 runs on STB CPU cores; keep resolution/FPS balanced so fanless S905X stays cool
             if is_very_slow:
-                max_size, bitrate, max_fps, buf_ms, iframe = "576", "850K", "12", 80, 3
+                max_size, bitrate, max_fps, buf_ms, iframe = "512", "650K", "10", 90, 4
                 mode_label = "Pintar • Relay Pelan"
             elif is_relay:
-                max_size, bitrate, max_fps, buf_ms, iframe = "640", "1200K", "15", 60, 2
+                max_size, bitrate, max_fps, buf_ms, iframe = "576", "850K", "12", 70, 3
                 mode_label = "Pintar • Relay"
             else:
-                max_size, bitrate, max_fps, buf_ms, iframe = "768", "1800K", "24", 20, 2
+                max_size, bitrate, max_fps, buf_ms, iframe = "640", "1100K", "15", 20, 3
                 mode_label = "Pintar • Direct/LAN"
         elif codec == "h264_amlogic":
             if is_very_slow:
@@ -948,6 +949,14 @@ def resolve_scrcpy_plan(
             else:
                 max_size, bitrate, max_fps, buf_ms, iframe = "720", "2500K", "30", 0, 2
                 mode_label = "Pintar • Direct/LAN"
+
+    # Thermal Guard: if STB is already hot (>= 78°C) and using CPU-bound SW VP8, step down to Cool Mode
+    temp_c = status.cpu_temp_c if status else None
+    if codec == "vp8" and preset != "custom" and temp_c is not None and temp_c >= 78.0:
+        max_size, bitrate, max_fps = "512", "650K", "10"
+        buf_ms = max(buf_ms, 80 if is_relay else 30)
+        iframe = max(iframe, 4)
+        mode_label = "Pintar • Mode Adem"
 
     max_size = _sanitize_scrcpy_size(max_size, codec)
     return ScrcpyPlan(
@@ -1452,7 +1461,6 @@ def build_scrcpy_app_command(
         "--video-bit-rate", plan.bitrate,
         "--max-fps", plan.max_fps,
         f"--video-buffer={plan.video_buffer_ms}",
-        "--no-mipmaps",
     ]
     if plan.no_clipboard_autosync:
         cmd.append("--no-clipboard-autosync")
