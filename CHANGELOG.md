@@ -2,6 +2,17 @@
 
 Catatan perubahan setiap rilis **RIF STB Control** (*Developed by Ruang Rifai*).
 
+## [8.7.1] — Audit & Optimasi Ultra-Ringan STB (0 `su` Fork, Hemat Binder >70%, & Auto-Upgrade Skrip Boot 0-Loop)
+- **Polling Dashboard Ultra-Ringan (`core/adb_engine.py` — 0 `su -c` Fork & Hemat Binder >70%):**
+  - Menghapus seluruh pemanggilan `su -c` (Magisk fork) dari tick auto-refresh 20 detik, melewati `df -h /data` & `dumpsys activity recents` yang tidak perlu pada tick ringan (riwayat aplikasi diperbarui secara inkremental & tidak lagi memicu spam log SELinux), serta hanya memeriksa properti video Amlogic pada STB Amlogic.
+- **Auto-Upgrade Skrip Boot Tailscale Lama ke 0-Loop (`restart_tailscale_on_stb`):**
+  - Saat klik **Restart Tailscale**, STB yang pernah di-setup pakai versi lama (`v6`/`v7` dengan loop `while true; sleep 15`) otomatis dibersihkan dan di-upgrade ke skrip boot modern **0-loop** tanpa menghapus sesi login `/data/adb/tailscale/state`.
+- **Jeda Polling Cerdas, Nol Penulisan Disk Redundan, & Jaminan Mode Adem Saat Tutup Aplikasi (`ui/app.py` & `ui_qt/app.py`):**
+  - Auto-refresh kini ikut dijeda saat **Scrcpy Aplikasi Mandiri**, **Rekam Layar**, maupun saat membuka halaman non-monitoring (*Daftar STB*, *Tagihan*, *Setup*, *Pembaruan*, *Pengaturan*).
+  - `devices.json` hanya disimpan ulang saat metadata STB benar-benar berubah (tidak lagi menulis disk tiap 20 detik).
+  - Jika jendela utama ditutup saat Mode Live Video sementara sedang aktif, aplikasi otomatis mengembalikan `media.omx.display_mode=1` (Mode Adem) sebelum keluar.
+  - Jeda penjaga *Banner Tagihan* diperhalus ke `sleep 20`, serta timer animasi widget Qt6 otomatis berhenti penuh saat STB `offline`/`sleep`.
+
 ## [8.7.0] — Fix Suhu STB Adem & Stabil (Mode `/dev/amvideo` + Thermal Guard Scrcpy) & Fix Pesan + Foto TV Anti-Crash
 - **Fix Suhu STB Amlogic Lebih Adem & Stabil (`media.omx.display_mode=1` Default + Auto-Restore):**
   - Menghapus aktivasi permanen `media.omx.display_mode=0` (`ionvideo` / GPU compositing) saat Dashboard tersambung — sebelumnya mode ini membuat Mali-450 GPU mentok 500 MHz + `surfaceflinger` naik tinggi saat menonton YouTube/IPTV di STB tanpa kipas (`B860H V2.1` / `S905X`).

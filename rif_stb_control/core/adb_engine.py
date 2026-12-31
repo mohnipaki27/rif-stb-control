@@ -10,6 +10,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from dataclasses import dataclass, field
@@ -528,6 +529,41 @@ def probe_device(
             "echo ROOT=$ROOT;"
         )
 
+    temp_su_part = (
+        ""
+        if use_light
+        else (
+            "[ -z \"$TEMP\" ] && TEMP=$(su -c 'for z in /sys/class/thermal/thermal_zone*/temp /sys/devices/virtual/thermal/thermal_zone*/temp /sys/class/hwmon/hwmon*/temp*_input; do "
+            "[ -r \"$z\" ] || continue; v=$(cat \"$z\" 2>/dev/null | tr -d \"\\r\\n \"); "
+            "case \"$v\" in \"\"|*[!0-9]*) ;; *) "
+            "if [ \"$v\" -ge 15 ] && [ \"$v\" -le 125 ]; then echo \"$v\"; break; "
+            "elif [ \"$v\" -ge 150 ] && [ \"$v\" -le 1250 ]; then echo \"$v\"; break; "
+            "elif [ \"$v\" -ge 15000 ] && [ \"$v\" -le 125000 ]; then echo \"$v\"; break; fi ;; esac; done' 2>/dev/null);"
+        )
+    )
+    need_disk = (not use_light) or (prev_status is None) or (not prev_status.storage_total)
+    disk_part = "echo DISK=$(df -h /data 2>/dev/null | tail -n 1);" if need_disk else ""
+    need_recents = (not use_light) or (prev_status is None) or (not prev_status.recent_apps)
+    recents_part = (
+        "RECENTS=$(dumpsys activity recents 2>/dev/null | grep -E 'realActivity=|mActivityComponent=|origActivity=|cmp=|A=[0-9]+:[a-zA-Z]' | head -n 12 | tr '\\n' '|');"
+        "echo \"RECENTS=$RECENTS\";"
+        if need_recents
+        else ""
+    )
+    need_amlogic = (not use_light) or st.is_amlogic
+    if need_amlogic:
+        vin_expr = (
+            "([ -r /sys/class/video/video_inuse ] && cat /sys/class/video/video_inuse 2>/dev/null) | tr -d '\\r\\n '"
+            if use_light
+            else "(cat /sys/class/video/video_inuse 2>/dev/null || ([ -e /sys/class/video/video_inuse ] && su -c 'cat /sys/class/video/video_inuse' 2>/dev/null)) | tr -d '\\r\\n '"
+        )
+        amlogic_part = (
+            "echo VDM=$(getprop media.omx.display_mode 2>/dev/null);"
+            f"echo VIN=$({vin_expr});"
+        )
+    else:
+        amlogic_part = ""
+
     shell_script = (
         static_part
         + "_pick_temp() { "
@@ -547,19 +583,14 @@ def probe_device(
         "TEMP=''; "
         "_pick_temp /sys/class/thermal/thermal_zone*/temp /sys/devices/virtual/thermal/thermal_zone*/temp /sys/class/hwmon/hwmon*/temp*_input; "
         "[ -z \"$TEMP\" ] && TEMP=$(dumpsys thermalservice 2>/dev/null | grep -E 'Temperature\\{mValue=' | head -n 6 | tr '\\n' '|'); "
-        "[ -z \"$TEMP\" ] && TEMP=$(su -c 'for z in /sys/class/thermal/thermal_zone*/temp /sys/devices/virtual/thermal/thermal_zone*/temp /sys/class/hwmon/hwmon*/temp*_input; do "
-        "[ -r \"$z\" ] || continue; v=$(cat \"$z\" 2>/dev/null | tr -d \"\\r\\n \"); "
-        "case \"$v\" in \"\"|*[!0-9]*) ;; *) "
-        "if [ \"$v\" -ge 15 ] && [ \"$v\" -le 125 ]; then echo \"$v\"; break; "
-        "elif [ \"$v\" -ge 150 ] && [ \"$v\" -le 1250 ]; then echo \"$v\"; break; "
-        "elif [ \"$v\" -ge 15000 ] && [ \"$v\" -le 125000 ]; then echo \"$v\"; break; fi ;; esac; done' 2>/dev/null); "
-        "echo \"TEMP=$TEMP\";"
+        + temp_su_part
+        + "echo \"TEMP=$TEMP\";"
         "echo FREQ=$(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq 2>/dev/null);"
         "echo GOV=$(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null);"
         "echo MEM=$(awk '/MemTotal|MemAvailable|MemFree|Buffers|^Cached:/{printf \"%s=%s \",$1,$2}' /proc/meminfo 2>/dev/null);"
-        "echo DISK=$(df -h /data 2>/dev/null | tail -n 1);"
-        "echo UPSEC=$(cut -d' ' -f1 /proc/uptime 2>/dev/null);"
-        "echo UP=$(uptime 2>/dev/null);"
+        + disk_part
+        + "UPSEC=$(cut -d' ' -f1 /proc/uptime 2>/dev/null); echo \"UPSEC=$UPSEC\";"
+        "[ -z \"$UPSEC\" ] && echo UP=$(uptime 2>/dev/null);"
         "PWR=$(dumpsys power 2>/dev/null | grep -E 'mWakefulness=|Display Power:' | head -n 3 | tr '\\n' '|');"
         "echo \"PWR=$PWR\";"
         "case \"$PWR\" in "
@@ -572,11 +603,10 @@ def probe_device(
         "    [ -z \"$FOCUS\" ] && FOCUS=$(dumpsys activity activities 2>/dev/null | grep -E 'mResumedActivity:|ResumedActivity:' | grep '/' | head -n 3 | tr '\\n' '|');"
         "    [ -z \"$FOCUS\" ] && FOCUS=$(dumpsys window windows 2>/dev/null | grep -E 'mCurrentFocus|mFocusedApp' | grep '/' | head -n 4 | tr '\\n' '|');"
         "    echo \"FOCUS=$FOCUS\";"
-        "    RECENTS=$(dumpsys activity recents 2>/dev/null | grep -E 'realActivity=|mActivityComponent=|origActivity=|cmp=|A=[0-9]+:[a-zA-Z]' | head -n 12 | tr '\\n' '|');"
-        "    echo \"RECENTS=$RECENTS\" ;; "
+        + recents_part
+        + " ;; "
         "esac; "
-        "echo VDM=$(getprop media.omx.display_mode 2>/dev/null);"
-        "echo VIN=$((cat /sys/class/video/video_inuse 2>/dev/null || su -c 'cat /sys/class/video/video_inuse' 2>/dev/null) | tr -d '\\r\\n ')"
+        + amlogic_part
     )
     rc, out, _ = _run([adb, "-s", serial, "shell", shell_script], timeout=8.0)
     if rc != 0:
@@ -629,7 +659,7 @@ def probe_device(
         st.ram_used_mb = used_kb // 1024
         st.ram_percent = min(1.0, max(0.0, used_kb / total_kb))
 
-    # Disk /data
+    # Disk /data (reused on lightweight ticks to avoid redundant df/SELinux audit spam)
     disk_parts = kv.get("DISK", "").split()
     if len(disk_parts) >= 5:
         st.storage_total = disk_parts[1]
@@ -637,6 +667,10 @@ def probe_device(
         pct = disk_parts[4].rstrip("%")
         if pct.isdigit():
             st.storage_percent = min(1.0, int(pct) / 100.0)
+    elif use_light and prev_status is not None:
+        st.storage_total = prev_status.storage_total
+        st.storage_used = prev_status.storage_used
+        st.storage_percent = prev_status.storage_percent
 
     # Exact Uptime from /proc/uptime (clean & unambiguous Indonesian format)
     upsec_raw = kv.get("UPSEC", "")
@@ -685,8 +719,16 @@ def probe_device(
     else:
         st.foreground_name = "Home / Launcher"
 
-    # Recent Apps (Android 7–14 compatible)
-    st.recent_apps = _parse_recent_apps(kv.get("RECENTS", ""), limit=4)
+    # Recent Apps (Android 7–14 compatible; reused & updated incrementally on lightweight ticks)
+    if need_recents or kv.get("RECENTS"):
+        st.recent_apps = _parse_recent_apps(kv.get("RECENTS", ""), limit=4)
+    elif use_light and prev_status is not None:
+        rec = list(prev_status.recent_apps)
+        if st.foreground_pkg and st.foreground_pkg != "com.android.systemui":
+            if st.foreground_pkg in rec:
+                rec.remove(st.foreground_pkg)
+            rec.insert(0, st.foreground_pkg)
+        st.recent_apps = rec[:4]
 
     # Amlogic OMX display_mode (0=OSD/ionvideo live in Scrcpy, 1/2=amvideo hardware plane)
     vdm = kv.get("VDM", "").strip()
@@ -2047,8 +2089,46 @@ def restart_tailscale_on_stb(serial: str) -> tuple[bool, str]:
     adb = get_adb_bin()
     if not adb:
         return False, "ADB tidak ditemukan."
+    # Upgrade legacy v6/v7 tailscale.sh (which had a `while true; sleep 15` loop) to modern zero-loop boot script
+    upgraded_note = ""
+    rc_chk, out_chk, _ = _run(
+        [adb, "-s", serial, "shell", "su -c 'grep -q \"while true\" /data/adb/service.d/tailscale.sh 2>/dev/null && echo LEGACY || echo OK'"],
+        timeout=6.0,
+    )
+    if rc_chk == 0 and "LEGACY" in (out_chk or ""):
+        try:
+            from .provisioner import _build_boot_script
+
+            rc_tun, out_tun, _ = _run(
+                [adb, "-s", serial, "shell", "su -c '[ -c /dev/net/tun ] || [ -c /dev/tun ] && echo 1 || echo 0'"],
+                timeout=5.0,
+            )
+            use_tun = rc_tun == 0 and "1" in (out_tun or "")
+            new_script = _build_boot_script(use_tun=use_tun)
+            with tempfile.NamedTemporaryFile("w", delete=False, encoding="utf-8", newline="\n") as tf:
+                tf.write(new_script)
+                local_sh = tf.name
+            try:
+                rc_p, _, _ = _run([adb, "-s", serial, "push", local_sh, "/data/local/tmp/_rif_ts_upgrade.sh"], timeout=10.0)
+                if rc_p == 0:
+                    _run(
+                        [
+                            adb, "-s", serial, "shell",
+                            "su -c 'pkill -f \"5240.*fwmark\" 2>/dev/null || true; "
+                            "mv /data/local/tmp/_rif_ts_upgrade.sh /data/adb/service.d/tailscale.sh && "
+                            "chmod 755 /data/adb/service.d/tailscale.sh'",
+                        ],
+                        timeout=8.0,
+                    )
+                    upgraded_note = " (skrip boot lama otomatis di-upgrade ke versi 0-loop!)"
+            finally:
+                Path(local_sh).unlink(missing_ok=True)
+        except Exception:
+            pass
+
     cmd = (
         "su -c 'if [ -x /data/adb/service.d/tailscale.sh ]; then "
+        "pkill -f \"5240.*fwmark\" 2>/dev/null || true; "
         "for pid in $(pidof tailscaled 2>/dev/null); do kill \"$pid\" 2>/dev/null || true; done; sleep 1; "
         "for pid in $(pidof tailscaled 2>/dev/null); do kill -9 \"$pid\" 2>/dev/null || true; done; "
         "nohup sh /data/adb/service.d/tailscale.sh </dev/null >/dev/null 2>&1 & echo RESTARTED; "
@@ -2056,7 +2136,7 @@ def restart_tailscale_on_stb(serial: str) -> tuple[bool, str]:
     )
     rc, out, err = _run([adb, "-s", serial, "shell", cmd], timeout=12.0)
     if "RESTARTED" in out:
-        return True, "Tailscale daemon di STB sedang di-restart."
+        return True, f"Tailscale daemon di STB sedang di-restart{upgraded_note}."
     if "NOT_FOUND" in out:
         return False, "Script Tailscale STB belum terpasang. Gunakan menu 'Setup STB Baru'."
     return False, err or out or "Gagal restart Tailscale."

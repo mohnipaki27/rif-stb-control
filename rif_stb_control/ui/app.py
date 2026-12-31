@@ -481,6 +481,13 @@ class RifStbControlWindow(Adw.ApplicationWindow):
                     proc.terminate()
                 except Exception:
                     pass
+        temp_osd_ser = getattr(self, "_temp_osd_serial", "")
+        if temp_osd_ser:
+            self._temp_osd_serial = ""
+            try:
+                set_amlogic_osd_video_mode(temp_osd_ser, False)
+            except Exception:
+                pass
         return False
 
     def _active_device(self) -> Optional[StbDevice]:
@@ -3962,6 +3969,7 @@ class RifStbControlWindow(Adw.ApplicationWindow):
                     ok_osd, _ = set_amlogic_osd_video_mode(serial, True)
                     if ok_osd:
                         osd_activated = True
+                        self._temp_osd_serial = serial
                         GLib.idle_add(setattr, self.status, "amlogic_osd_video_mode", True)
                 if cancel_ev.is_set():
                     return
@@ -3991,6 +3999,7 @@ class RifStbControlWindow(Adw.ApplicationWindow):
                     self._scrcpy_launching_proc = None
                 self._scrcpy_app_procs = [x for x in self._scrcpy_app_procs if x.poll() is None]
                 if osd_activated and not self._has_active_scrcpy():
+                    self._temp_osd_serial = ""
                     ok_cool, _ = set_amlogic_osd_video_mode(serial, False)
                     if ok_cool:
                         GLib.idle_add(setattr, self.status, "amlogic_osd_video_mode", False)
@@ -6970,8 +6979,13 @@ class RifStbControlWindow(Adw.ApplicationWindow):
             return False
         if self.cfg.pause_when_unfocused and not self.is_active():
             return True
-        # Pause background probes while Scrcpy or Wallpaper streaming is active so ADB gets 100% priority
-        if (self._scrcpy_proc and self._scrcpy_proc.poll() is None) or self._scrcpy_launching or self._wp_active_fetches > 0:
+        # Pause background probes while Scrcpy (main or per-app), recording, or Wallpaper streaming is active
+        rec_active = bool(self._record_proc and self._record_proc.poll() is None)
+        if self._has_active_scrcpy() or rec_active or self._scrcpy_launching or self._wp_active_fetches > 0:
+            return True
+        # Pause active STB polling when viewing non-monitoring pages (0% unnecessary STB wakeups)
+        cur_page = self.page_stack.get_visible_child_name() if hasattr(self, "page_stack") else "dashboard"
+        if cur_page in ("fleet", "billing", "provision", "updates", "settings"):
             return True
         # Extra power-saving backoff when STB is Asleep/Offline: probe every 3rd tick (~60s)
         if not self.status.connected or not self.status.screen_awake:
@@ -7041,12 +7055,20 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         self.hero_title.set_label(dev.name)
 
         if st.connected:
-            dev.last_model = st.model
-            dev.last_android = st.android_ver
-            dev.last_sdk = st.sdk_int
-            dev.last_abi = st.abi
-            dev.last_rooted = st.is_rooted
-            self.fleet.save()
+            meta_changed = (
+                dev.last_model != st.model
+                or dev.last_android != st.android_ver
+                or dev.last_sdk != st.sdk_int
+                or dev.last_abi != st.abi
+                or dev.last_rooted != st.is_rooted
+            )
+            if meta_changed:
+                dev.last_model = st.model
+                dev.last_android = st.android_ver
+                dev.last_sdk = st.sdk_int
+                dev.last_abi = st.abi
+                dev.last_rooted = st.is_rooted
+                self.fleet.save()
 
             is_asleep = not st.screen_awake
             is_lockscr = st.screen_state == "LOCKSCREEN"
@@ -8033,10 +8055,12 @@ class RifStbControlWindow(Adw.ApplicationWindow):
                 ok_osd, _ = set_amlogic_osd_video_mode(serial, True)
                 if ok_osd:
                     osd_activated = True
+                    self._temp_osd_serial = serial
                     GLib.idle_add(setattr, self.status, "amlogic_osd_video_mode", True)
                     GLib.idle_add(self._log, "Anti-Blank Live Video Amlogic aktif sementara selama sesi Scrcpy.")
                 if cancel_ev.is_set() or self._scrcpy_dash_gen != my_gen:
                     if osd_activated and not self._has_active_scrcpy():
+                        self._temp_osd_serial = ""
                         set_amlogic_osd_video_mode(serial, False)
                         GLib.idle_add(setattr, self.status, "amlogic_osd_video_mode", False)
                     GLib.idle_add(self._hide_scrcpy_launch_overlay, my_gen)
@@ -8137,6 +8161,7 @@ class RifStbControlWindow(Adw.ApplicationWindow):
                     self._scrcpy_proc = None
                     GLib.idle_add(self._set_scrcpy_running, False)
                 if osd_activated and not self._has_active_scrcpy():
+                    self._temp_osd_serial = ""
                     ok_cool, _ = set_amlogic_osd_video_mode(serial, False)
                     if ok_cool:
                         GLib.idle_add(setattr, self.status, "amlogic_osd_video_mode", False)

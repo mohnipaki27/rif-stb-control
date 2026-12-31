@@ -482,11 +482,16 @@ class LiveActivityBarsWidget(QWidget):
 
     def set_mode(self, mode: str) -> None:
         self._mode = mode
+        if mode == "offline":
+            self._timer.stop()
+        elif self.isVisible() and not self._timer.isActive():
+            self._timer.start()
         self.update()
 
     def showEvent(self, ev) -> None:
         super().showEvent(ev)
-        self._timer.start()
+        if self._mode != "offline":
+            self._timer.start()
 
     def hideEvent(self, ev) -> None:
         super().hideEvent(ev)
@@ -915,7 +920,8 @@ class AnimatedAppIconWidget(QWidget):
 
     def showEvent(self, ev) -> None:
         super().showEvent(ev)
-        self._timer.start()
+        if self._mode in ("ui", "video"):
+            self._timer.start()
 
     def hideEvent(self, ev) -> None:
         super().hideEvent(ev)
@@ -923,6 +929,11 @@ class AnimatedAppIconWidget(QWidget):
 
     def set_mode(self, mode: str) -> None:
         self._mode = mode
+        if mode in ("ui", "video"):
+            if self.isVisible() and not self._timer.isActive():
+                self._timer.start()
+        else:
+            self._timer.stop()
         self.update()
 
     def set_app(self, monogram: str, bg_hex: str, icon_path: str = "") -> None:

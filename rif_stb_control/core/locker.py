@@ -927,7 +927,7 @@ while [ -f "$LOCK_DIR/billing_banner" ] && [ -f "$HTML" ]; do
       fi
       ;;
   esac
-  sleep 12
+  sleep 20
 done
 """
         with tempfile.NamedTemporaryFile("w", delete=False, encoding="utf-8", newline="\n") as tfb:
