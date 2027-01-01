@@ -552,14 +552,23 @@ def probe_device(
     )
     need_amlogic = (not use_light) or st.is_amlogic
     if need_amlogic:
-        vin_expr = (
-            "([ -r /sys/class/video/video_inuse ] && cat /sys/class/video/video_inuse 2>/dev/null) | tr -d '\\r\\n '"
+        # CRITICAL AMLOGIC KERNEL RULE: NEVER `cat /sys/class/video/video_inuse`!
+        # In Amlogic's video_sink driver (`video_inuse_show`), merely READING `video_inuse`
+        # executes an atomic test-and-set (`video_inuse return 0,set 1`) that permanently
+        # locks `/dev/amvideo` and breaks ALL hardware video players (YouTube/IPTV Error 0x80001000)!
+        # Always use the 100% read-only `/sys/class/vdec/vdec_status` instead.
+        heal_inuse = (
+            ""
             if use_light
-            else "(cat /sys/class/video/video_inuse 2>/dev/null || ([ -e /sys/class/video/video_inuse ] && su -c 'cat /sys/class/video/video_inuse' 2>/dev/null)) | tr -d '\\r\\n '"
+            else (
+                "if grep -q 'No vdec' /sys/class/vdec/vdec_status 2>/dev/null && [ -w /sys/class/video/video_inuse ]; then "
+                "echo 0 > /sys/class/video/video_inuse 2>/dev/null || true; fi;"
+            )
         )
         amlogic_part = (
-            "echo VDM=$(getprop media.omx.display_mode 2>/dev/null);"
-            f"echo VIN=$({vin_expr});"
+            heal_inuse
+            + "echo VDM=$(getprop media.omx.display_mode 2>/dev/null);"
+            "echo VIN=$(grep -q 'vdec channel' /sys/class/vdec/vdec_status 2>/dev/null && echo 1 || echo 0);"
         )
     else:
         amlogic_part = ""

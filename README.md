@@ -12,7 +12,7 @@
 [![UI](https://img.shields.io/badge/UI-GTK4_%7C_Qt6_PySide6-2563eb?style=for-the-badge&logo=qt&logoColor=white)](#️-tech-stack--arsitektur)
 [![Android](https://img.shields.io/badge/STB_Target-Android_7_–_14-10b981?style=for-the-badge&logo=android&logoColor=white)](#-kompatibilitas-stb--android)
 [![Tailscale](https://img.shields.io/badge/Remote-Tailscale_P2P-14b8a6?style=for-the-badge&logo=tailscale&logoColor=white)](#-panduan-setup-tailscale-pemula--teknisi-100-stb)
-[![Release](https://img.shields.io/badge/Release-v8.7.2-f59e0b?style=for-the-badge&logo=github&logoColor=white)](https://github.com/mohnipaki27/rif-stb-control/releases/latest)
+[![Release](https://img.shields.io/badge/Release-v8.7.3-f59e0b?style=for-the-badge&logo=github&logoColor=white)](https://github.com/mohnipaki27/rif-stb-control/releases/latest)
 [![License](https://img.shields.io/badge/License-MIT-64748b?style=for-the-badge)](LICENSE)
 
 [🪟 Download Windows (.exe)](https://github.com/mohnipaki27/rif-stb-control/releases/latest) •
@@ -27,12 +27,12 @@
 ---
 
 > [!IMPORTANT]
-> **🎉 Rilis Terbaru `v8.7.2` — Linux & Windows (`.exe`) 100% Gratis & Open-Source!**
+> **🎉 Rilis Terbaru `v8.7.3` — Linux & Windows (`.exe`) 100% Gratis & Open-Source!**
 > - **Ultra-Ringan & Nol Beban STB (`v8.7.0`–`v8.7.1`):** Polling 20 detik kini **0 `su` fork** & hemat Binder >70%, auto-jeda di halaman non-monitoring & semua sesi Scrcpy/Rekam, **Mode Adem Pabrik (`/dev/amvideo`)** otomatis dipulihkan saat Scrcpy/aplikasi tutup, **Scrcpy Thermal Guard (`>= 78°C`)**, serta auto-upgrade skrip boot Tailscale lama ke **0-loop**.
 > - **Fix Pesan TV + Foto & Banner QRIS di Semua ROM (Android 7–14):** Otomatis mendeteksi `HTMLViewer` bawaan ROM yang rusak/stub lalu menayangkan pesan + foto/QRIS lewat micro-server lokal `127.0.0.1` ke **TV Bro / Chrome / BrowseHere** dengan verifikasi tampilan nyata.
 > - **Tampilan Responsif Penuh di Semua Ukuran Layar (Linux & Windows):** Rapi tanpa terpotong di laptop layar kecil (`1366×768`, `1280×720`, skala DPI `125%–150%`, maupun *half-screen tiling*) hingga monitor 4K — lengkap dengan tombol **`☰` Toggle Sidebar** otomatis & grid/tombol adaptif di seluruh 12 halaman.
 > - **Menu `Wallpaper STB` & Loading Modern `Akses Layar STB`:** Preview live streaming anti-hitam, 6 koleksi Studio HD, pindai penuh `/sdcard/`, upload foto PC, serta overlay loading 4-tahap Scrcpy.
-> - **All-in-One Windows `.exe`:** Unduh **`RIF-STB-Control-v8.7.2-Windows-Setup.exe`** di **[GitHub Releases](https://github.com/mohnipaki27/rif-stb-control/releases/latest)** — sudah termasuk Python, `adb.exe`, `scrcpy.exe`, serta installer resmi **Tailscale + Tailscale CLI**.
+> - **All-in-One Windows `.exe`:** Unduh **`RIF-STB-Control-v8.7.3-Windows-Setup.exe`** di **[GitHub Releases](https://github.com/mohnipaki27/rif-stb-control/releases/latest)** — sudah termasuk Python, `adb.exe`, `scrcpy.exe`, serta installer resmi **Tailscale + Tailscale CLI**.
 
 ---
 
@@ -87,7 +87,7 @@ Mengelola satu atau puluhan STB Android TV untuk keluarga maupun klien sewa bias
 ### 🪟 Windows 10 / 11 (64-bit) — Installer All-in-One (`.exe`)
 Tidak perlu install **Python**, **ADB**, maupun **Scrcpy** secara terpisah — semua sudah dibungkus siap pakai.
 
-1. Unduh **`RIF-STB-Control-v8.7.2-Windows-Setup.exe`** di halaman **[GitHub Releases](https://github.com/mohnipaki27/rif-stb-control/releases/latest)** *(tersedia juga versi `Windows-Portable.zip` tanpa install)*.
+1. Unduh **`RIF-STB-Control-v8.7.3-Windows-Setup.exe`** di halaman **[GitHub Releases](https://github.com/mohnipaki27/rif-stb-control/releases/latest)** *(tersedia juga versi `Windows-Portable.zip` tanpa install)*.
 2. Jalankan installer → **Next → Install → Finish** *(saat update dari versi lama, installer otomatis menutup `adb.exe` latar belakang dan seluruh daftar STB tetap aman)*.
 3. **Satu jaringan Wi-Fi / LAN:** Langsung pakai, nol alat tambahan.
 4. **Remote lintas kota / beda Wi-Fi:** Centang **"Pasang Tailscale Windows"** di layar akhir installer (atau klik **Pasang Tailscale** di sidebar aplikasi), lalu klik **`Login Tailscale PC (CLI)`**.
@@ -202,7 +202,7 @@ Seluruh file rilis Windows (`.exe` & `.zip`) dibangun **100% otomatis dari sourc
 
 Verifikasi checksum di PowerShell sebelum memasang:
 ```powershell
-Get-FileHash RIF-STB-Control-v8.7.2-Windows-Setup.exe -Algorithm SHA256
+Get-FileHash RIF-STB-Control-v8.7.3-Windows-Setup.exe -Algorithm SHA256
 ```
 
 > [!NOTE]
@@ -240,6 +240,7 @@ Get-FileHash RIF-STB-Control-v8.7.2-Windows-Setup.exe -Algorithm SHA256
 
 Catatan lengkap seluruh versi tersedia di **[`CHANGELOG.md`](CHANGELOG.md)**.
 
+- **`v8.7.3`** — **Fix Kritis Kernel Amlogic:** menghapus pembacaan `/sys/class/video/video_inuse` (yang bersifat *test-and-set* di driver Amlogic dan mengunci decoder YouTube/IPTV `Error 0x80001000`), beralih ke `/sys/class/vdec/vdec_status` murni *read-only* + *auto-heal* tanpa reboot.
 - **`v8.7.2`** — Fix `ERROR: Terminated` di **Restart Tailscale** (aman remote jarak jauh via `nohup` + auto-upgrade skrip 0-loop) & fix *self-kill* `pkill -f` pada terapkan/kembalikan **Wallpaper STB**.
 - **`v8.7.1`** — **Audit & Optimasi Ultra-Ringan STB:** polling 20 detik 0 `su` fork & hemat Binder >70%, jeda polling cerdas di tab non-monitoring & semua sesi Scrcpy/Rekam, nol tulis disk redundan, auto-restore Mode Adem saat tutup aplikasi, serta auto-upgrade skrip boot Tailscale lama ke **0-loop**.
 - **`v8.7.0`** — **Mode Adem STB Amlogic** (auto-restore `/dev/amvideo` saat Scrcpy tutup + **Thermal Guard** Scrcpy `>= 78°C` + profil VP8 lebih ringan) & **Fix Pesan TV + Foto / Banner QRIS** anti-crash `HTMLViewer` stub (auto-fallback `busybox httpd` loopback ke TV Bro/Chrome + verifikasi nyata).

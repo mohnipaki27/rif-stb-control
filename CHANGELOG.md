@@ -2,6 +2,11 @@
 
 Catatan perubahan setiap rilis **RIF STB Control** (*Developed by Ruang Rifai*).
 
+## [8.7.3] — Fix Kritis Kernel Amlogic: Hapus Pembacaan `/sys/class/video/video_inuse` (Penyebab IPTV & YouTube Gagal Putar `Error 0x80001000`)
+- **Fix Kritis Decoder Video Amlogic Terkunci (`core/adb_engine.py`):**
+  - Di driver kernel Amlogic (`video_inuse_show`), sekadar **membaca** `/sys/class/video/video_inuse` dengan `cat` ternyata bersifat *atomic test-and-set* (`video_inuse return 0,set 1`) yang langsung mengunci decoder hardware `/dev/amvideo` sehingga seluruh aplikasi video (**YouTube/MeeTube**, **IPTV/AuraStream/DopamineTV**) gagal memutar dengan `Decoder failed: OMX.amlogic.avc.decoder.awesome` (`ERROR 0x80001000`).
+  - Kini seluruh pembacaan `cat /sys/class/video/video_inuse` **dihapus 100%** dan diganti pembacaan murni *read-only* `/sys/class/vdec/vdec_status`, dilengkapi *auto-heal* `echo 0 > /sys/class/video/video_inuse` otomatis saat pertama tersambung ketika tidak ada video aktif (`No vdec`) untuk memulihkan STB yang sempat terkunci versi sebelumnya tanpa perlu reboot.
+
 ## [8.7.2] — Fix `ERROR: Terminated` Restart Tailscale & Audit Seluruh `pkill -f` Self-Kill (Wallpaper & Tailscale)
 - **Fix `Restart Tailscale` (`ERROR: Terminated`) & Aman Remote Jarak Jauh (`core/adb_engine.py`):**
   - Menghapus jebakan *self-kill* `pkill -f "5240.*fwmark"` (diganti pola aman `[5]240.*fwmark` + deteksi `PPID` watchdog lama via `/proc`) serta memperbaiki argumen `_build_boot_script(has_tun=...)` agar upgrade skrip boot lama ke versi **0-loop** benar-benar berjalan.
