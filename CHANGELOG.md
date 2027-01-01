@@ -2,6 +2,13 @@
 
 Catatan perubahan setiap rilis **RIF STB Control** (*Developed by Ruang Rifai*).
 
+## [8.7.2] — Fix `ERROR: Terminated` Restart Tailscale & Audit Seluruh `pkill -f` Self-Kill (Wallpaper & Tailscale)
+- **Fix `Restart Tailscale` (`ERROR: Terminated`) & Aman Remote Jarak Jauh (`core/adb_engine.py`):**
+  - Menghapus jebakan *self-kill* `pkill -f "5240.*fwmark"` (diganti pola aman `[5]240.*fwmark` + deteksi `PPID` watchdog lama via `/proc`) serta memperbaiki argumen `_build_boot_script(has_tun=...)` agar upgrade skrip boot lama ke versi **0-loop** benar-benar berjalan.
+  - Memisahkan proses restart ke dalam `nohup sh -c 'sleep 1; ...'` agar respon `RESTARTED` kembali ke PC sebelum `tailscaled` direstart — 100% aman dijalankan jarak jauh lewat Tailscale tanpa risiko terputus di tengah jalan.
+- **Fix Jebakan `pkill -f` Self-Kill di Menu Wallpaper (`core/wallpaper.py`):**
+  - Mengganti `pkill -f com.android.systemui` di `_apply_pushed_wallpaper_on_stb()` dan `restore_original_wallpaper()` dengan `pidof com.android.systemui` + `kill` per PID agar proses terapkan & kembalikan wallpaper awal pada STB ber-root tidak lagi mematikan subshell `su -c`-nya sendiri.
+
 ## [8.7.1] — Audit & Optimasi Ultra-Ringan STB (0 `su` Fork, Hemat Binder >70%, & Auto-Upgrade Skrip Boot 0-Loop)
 - **Polling Dashboard Ultra-Ringan (`core/adb_engine.py` — 0 `su -c` Fork & Hemat Binder >70%):**
   - Menghapus seluruh pemanggilan `su -c` (Magisk fork) dari tick auto-refresh 20 detik, melewati `df -h /data` & `dumpsys activity recents` yang tidak perlu pada tick ringan (riwayat aplikasi diperbarui secara inkremental & tidak lagi memicu spam log SELinux), serta hanya memeriksa properti video Amlogic pada STB Amlogic.

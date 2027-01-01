@@ -1105,7 +1105,7 @@ def _apply_pushed_wallpaper_on_stb(serial: str, remote_path: str, *, target: str
         f"(restorecon {SYSTEM_WP_ORIG} 2>/dev/null || true); "
         f"{lock_block}"
         f"am broadcast -a android.intent.action.WALLPAPER_CHANGED >/dev/null 2>&1 || true; "
-        f"(pkill -f com.android.systemui >/dev/null 2>&1 || killall com.android.systemui >/dev/null 2>&1 || true); "
+        f"for _sp in $(pidof com.android.systemui 2>/dev/null); do kill \"$_sp\" 2>/dev/null || true; done; "
         f"echo WP_ROOT_OK"
     )
 
@@ -1224,7 +1224,7 @@ def restore_original_wallpaper(serial: str) -> tuple[bool, str]:
         f"mv -f {SYSTEM_WP_ORIG}.rif_tmp {SYSTEM_WP_ORIG} && "
         f"(restorecon {SYSTEM_WP_ORIG} 2>/dev/null || true); "
         f"am broadcast -a android.intent.action.WALLPAPER_CHANGED >/dev/null 2>&1 || true; "
-        f"(pkill -f com.android.systemui >/dev/null 2>&1 || killall com.android.systemui >/dev/null 2>&1 || true); "
+        f"for _sp in $(pidof com.android.systemui 2>/dev/null); do kill \"$_sp\" 2>/dev/null || true; done; "
         f"echo WP_RESTORE_OK"
     )
     rc, out, err = _run([adb, "-s", serial, "shell", _su_cmd(restore_inner)], timeout=16.0)

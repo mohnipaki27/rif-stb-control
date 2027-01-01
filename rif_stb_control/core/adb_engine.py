@@ -2104,40 +2104,52 @@ def restart_tailscale_on_stb(serial: str) -> tuple[bool, str]:
                 timeout=5.0,
             )
             use_tun = rc_tun == 0 and "1" in (out_tun or "")
-            new_script = _build_boot_script(use_tun=use_tun)
+            new_script = _build_boot_script(has_tun=use_tun)
             with tempfile.NamedTemporaryFile("w", delete=False, encoding="utf-8", newline="\n") as tf:
                 tf.write(new_script)
                 local_sh = tf.name
             try:
                 rc_p, _, _ = _run([adb, "-s", serial, "push", local_sh, "/data/local/tmp/_rif_ts_upgrade.sh"], timeout=10.0)
                 if rc_p == 0:
-                    _run(
+                    rc_mv, out_mv, _ = _run(
                         [
                             adb, "-s", serial, "shell",
-                            "su -c 'pkill -f \"5240.*fwmark\" 2>/dev/null || true; "
-                            "mv /data/local/tmp/_rif_ts_upgrade.sh /data/adb/service.d/tailscale.sh && "
-                            "chmod 755 /data/adb/service.d/tailscale.sh'",
+                            "su -c 'mv /data/local/tmp/_rif_ts_upgrade.sh /data/adb/service.d/tailscale.sh && "
+                            "chmod 755 /data/adb/service.d/tailscale.sh && echo UPGRADED'",
                         ],
                         timeout=8.0,
                     )
-                    upgraded_note = " (skrip boot lama otomatis di-upgrade ke versi 0-loop!)"
+                    if rc_mv == 0 and "UPGRADED" in (out_mv or ""):
+                        upgraded_note = " (skrip boot lama otomatis di-upgrade ke versi 0-loop!)"
             finally:
                 Path(local_sh).unlink(missing_ok=True)
         except Exception:
             pass
 
-    cmd = (
-        "su -c 'if [ -x /data/adb/service.d/tailscale.sh ]; then "
-        "pkill -f \"5240.*fwmark\" 2>/dev/null || true; "
-        "for pid in $(pidof tailscaled 2>/dev/null); do kill \"$pid\" 2>/dev/null || true; done; sleep 1; "
-        "for pid in $(pidof tailscaled 2>/dev/null); do kill -9 \"$pid\" 2>/dev/null || true; done; "
-        "nohup sh /data/adb/service.d/tailscale.sh </dev/null >/dev/null 2>&1 & echo RESTARTED; "
-        "else echo NOT_FOUND; fi'"
+    # Detach the restart fully via nohup with a 1s delay so:
+    # 1. `echo RESTARTED` returns cleanly BEFORE tailscaled restarts (safe over remote Tailscale ADB!)
+    # 2. `[5]240.*fwmark` + PPID check kills any legacy v6/v7 loops without ever matching/killing its own shell!
+    restart_worker = (
+        "sleep 1; "
+        "pkill -f \"[5]240.*fwmark\" 2>/dev/null || true; "
+        "for _tp in $(pidof tailscaled 2>/dev/null); do "
+        "  _pp=$(awk '/^PPid:/{print $2}' \"/proc/$_tp/status\" 2>/dev/null); "
+        "  if [ -n \"$_pp\" ] && [ \"$_pp\" != \"1\" ] && [ \"$_pp\" != \"$$\" ]; then "
+        "    tr '\\0' ' ' < \"/proc/$_pp/cmdline\" 2>/dev/null | grep -q 'while true' && kill \"$_pp\" 2>/dev/null || true; "
+        "  fi; "
+        "done; "
+        "sh /data/adb/service.d/tailscale.sh"
     )
-    rc, out, err = _run([adb, "-s", serial, "shell", cmd], timeout=12.0)
-    if "RESTARTED" in out:
-        return True, f"Tailscale daemon di STB sedang di-restart{upgraded_note}."
-    if "NOT_FOUND" in out:
+    inner = (
+        "if [ -x /data/adb/service.d/tailscale.sh ]; then "
+        f"nohup sh -c {shlex.quote(restart_worker)} </dev/null >/dev/null 2>&1 & "
+        "echo RESTARTED; "
+        "else echo NOT_FOUND; fi"
+    )
+    rc, out, err = _run([adb, "-s", serial, "shell", _su_cmd(inner)], timeout=12.0)
+    if "RESTARTED" in (out or ""):
+        return True, f"Tailscale daemon di STB sedang di-restart{upgraded_note} (koneksi pulih otomatis dalam ~5 detik)."
+    if "NOT_FOUND" in (out or ""):
         return False, "Script Tailscale STB belum terpasang. Gunakan menu 'Setup STB Baru'."
     return False, err or out or "Gagal restart Tailscale."
 
