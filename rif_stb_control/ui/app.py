@@ -704,7 +704,7 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         dash_mid_vert = cw < 840
         gauge_sz = 128 if cw >= 1040 else (106 if cw >= 840 else 96)
         fleet_tb_vert = cw < 760
-        fleet_row_vert = cw < 820
+        fleet_row_vert = cw < 900
         bill_row_vert = cw < 900
         apps_hdr_vert = cw < 780
         apps_tb_vert = cw < 760
@@ -1617,7 +1617,7 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         self.fleet_count_badge.set_label(f"{len(devs)} STB • {online_cnt} Online")
 
         self._fleet_row_splits = []
-        fleet_vert = self._content_width() < 820
+        fleet_vert = self._content_width() < 900
         for dev in devs:
             st = self._fleet_statuses.get(dev.id)
             row = Gtk.Box(
@@ -1694,6 +1694,11 @@ class RifStbControlWindow(Adw.ApplicationWindow):
             acts = self._make_wrap_box(6, 5)
             acts.set_valign(Gtk.Align.CENTER)
             acts.set_hexpand(False)
+
+            b_sc = self._make_btn("Scrcpy", "computer-symbolic", emerald=True)
+            b_sc.set_tooltip_text(f"Langsung buka layar Scrcpy untuk {dev.name}")
+            b_sc.connect("clicked", lambda _, d=dev: self._launch_scrcpy_for_fleet_device(d))
+            acts.append(b_sc)
 
             b_ctrl = self._make_btn(
                 "Kontrol" if dev.id != active_id else "Aktif",
@@ -7176,29 +7181,23 @@ class RifStbControlWindow(Adw.ApplicationWindow):
                     else:
                         self.now_hint_box.set_visible(False)
                 else:
-                    self.now_showcase.add_css_class("now-showcase-video")
-                    self.now_icon_badge.add_css_class("ico-amber")
-                    self.now_mode_badge.set_label("Video Hardware • Adem")
-                    self.now_mode_badge.add_css_class("badge-amber")
-                    if st.is_amlogic:
-                        if st.is_rooted:
-                            if st.amlogic_osd_video_mode is True:
-                                self.now_hint_lbl.set_label(
-                                    "Mode OSD (ionvideo) masih aktif di STB. Klik 'Mode Adem' agar kembali ke jalur hardware dingin (/dev/amvideo)."
-                                )
-                                self.now_fix_video_btn.set_label("Mode Adem")
-                            else:
-                                self.now_hint_lbl.set_label(
-                                    "Mode Adem (/dev/amvideo) aktif agar STB dingin & hemat CPU. Jika butuh video tampil live di Scrcpy, klik 'Live Sementara'."
-                                )
-                                self.now_fix_video_btn.set_label("Live Sementara")
-                            self.now_fix_video_btn.set_visible(True)
-                        else:
-                            self.now_hint_lbl.set_label(
-                                "Video fullscreen Amlogic memakai jalur hardware (/dev/amvideo) yang dingin & hemat CPU (tampil hitam di Scrcpy)."
-                            )
+                    if st.is_amlogic and st.is_rooted and st.amlogic_osd_video_mode is True:
+                        self.now_showcase.add_css_class("now-showcase-video")
+                        self.now_icon_badge.add_css_class("ico-amber")
+                        self.now_mode_badge.set_label("Mode OSD • Hangat")
+                        self.now_mode_badge.add_css_class("badge-amber")
+                        self.now_hint_lbl.set_label(
+                            "Mode OSD (ionvideo) masih aktif di STB. Klik 'Mode Adem' agar kembali ke jalur hardware dingin (/dev/amvideo)."
+                        )
+                        self.now_fix_video_btn.set_label("Mode Adem")
+                        self.now_fix_video_btn.set_visible(True)
                         self.now_hint_box.set_visible(True)
                     else:
+                        self.now_showcase.add_css_class("now-showcase-ui")
+                        self.now_icon_badge.add_css_class("ico-emerald")
+                        self.now_mode_badge.set_label("Video Hardware • Adem")
+                        self.now_mode_badge.add_css_class("badge-online")
+                        self.now_fix_video_btn.set_visible(False)
                         self.now_hint_box.set_visible(False)
             else:
                 self.now_app_lbl.set_label(st.foreground_name or "Home / Launcher")
@@ -7992,6 +7991,101 @@ class RifStbControlWindow(Adw.ApplicationWindow):
         self._hide_scrcpy_launch_overlay()
         self._log("Pembukaan Scrcpy dibatalkan oleh pengguna.")
         self._toast("Pembukaan Scrcpy dibatalkan.")
+
+    def _launch_scrcpy_for_fleet_device(self, dev: StbDevice) -> None:
+        """Directly launches Scrcpy for any STB listed in Daftar Armada STB."""
+        if self._scrcpy_launching:
+            return
+        if dev.id == self.cfg.active_device_id and self.status.connected:
+            self._on_scrcpy_clicked()
+            return
+        self._scrcpy_launch_gen += 1
+        my_gen = self._scrcpy_launch_gen
+        cancel_ev = threading.Event()
+        self._scrcpy_cancel_ev = cancel_ev
+        self._scrcpy_launching_proc = None
+        self._scrcpy_launching_is_dash = False
+        self._show_scrcpy_launch_overlay(
+            f"Membuka Layar {dev.name}...",
+            "Menghubungkan ADB ke STB...",
+            dev.preferred_ip() or "Auto",
+            gen=my_gen,
+        )
+
+        def runner() -> None:
+            proc_ref: Optional[subprocess.Popen] = None
+            osd_activated = False
+            serial = ""
+            try:
+                cached = self._fleet_statuses.get(dev.id)
+                st = cached if (cached and cached.connected and cached.serial) else probe_device(dev)
+                if cancel_ev.is_set() or self._scrcpy_launch_gen != my_gen:
+                    return
+                if not st.connected or not st.serial:
+                    GLib.idle_add(self._toast, f"{dev.name} sedang offline ({st.error or 'tidak terjangkau'}).")
+                    return
+                self._fleet_statuses[dev.id] = st
+                serial = st.serial
+                plan = resolve_scrcpy_plan(self.cfg, st)
+                cmd = build_scrcpy_command(self.cfg, serial, dev.name, status=st)
+                if not st.screen_awake:
+                    GLib.idle_add(self._update_scrcpy_launch_stage, "Membangunkan layar TV STB...", "Mengirim KEYCODE_WAKEUP...", my_gen)
+                    send_keyevent(serial, "KEYCODE_WAKEUP")
+                    cancel_ev.wait(0.7)
+                if cancel_ev.is_set() or self._scrcpy_launch_gen != my_gen:
+                    return
+                if st.is_amlogic and st.is_rooted and self.cfg.scrcpy_amlogic_osd_video and st.amlogic_osd_video_mode is not True:
+                    GLib.idle_add(
+                        self._update_scrcpy_launch_stage,
+                        "Mengaktifkan Anti-Blank Live Video (Sementara)...",
+                        "Mengalihkan decoder ke OSD/ionvideo selama Scrcpy aktif (otomatis adem saat ditutup)",
+                        my_gen,
+                    )
+                    ok_osd, _ = set_amlogic_osd_video_mode(serial, True)
+                    if ok_osd:
+                        osd_activated = True
+                        self._temp_osd_serial = serial
+                if cancel_ev.is_set() or self._scrcpy_launch_gen != my_gen:
+                    return
+                GLib.idle_add(self._log, f"Scrcpy Langsung ke {dev.name} ({serial}): {plan.summary_short()}")
+                GLib.idle_add(
+                    self._update_scrcpy_launch_stage,
+                    "Menjalankan Scrcpy & menyambung ke STB...",
+                    f"{plan.summary_short()} — menunggu frame pertama tampil",
+                    my_gen,
+                )
+
+                def _on_proc(p: subprocess.Popen) -> None:
+                    nonlocal proc_ref
+                    proc_ref = p
+                    if self._scrcpy_launch_gen == my_gen:
+                        self._scrcpy_launching_proc = p
+                    self._scrcpy_app_procs = [x for x in self._scrcpy_app_procs if x.poll() is None]
+                    self._scrcpy_app_procs.append(p)
+
+                rc, out_txt = start_scrcpy_monitored(
+                    cmd,
+                    on_proc=_on_proc,
+                    on_stage=lambda t, d: GLib.idle_add(self._update_scrcpy_launch_stage, t, d, my_gen),
+                    on_window_ready=lambda: GLib.idle_add(self._hide_scrcpy_launch_overlay, my_gen),
+                    cancel_event=cancel_ev,
+                )
+                if not cancel_ev.is_set() and rc not in (0, -15, 143):
+                    kind, reason = diagnose_scrcpy_exit(rc, out_txt or "")
+                    if kind != "user_closed":
+                        GLib.idle_add(self._toast, f"Scrcpy ({dev.name}): {reason}")
+            except Exception as exc:
+                GLib.idle_add(self._toast, f"Gagal membuka Scrcpy {dev.name}: {exc}")
+            finally:
+                if proc_ref is not None and self._scrcpy_launching_proc is proc_ref:
+                    self._scrcpy_launching_proc = None
+                self._scrcpy_app_procs = [x for x in self._scrcpy_app_procs if x.poll() is None]
+                if osd_activated and serial and not self._has_active_scrcpy():
+                    self._temp_osd_serial = ""
+                    set_amlogic_osd_video_mode(serial, False)
+                GLib.idle_add(self._hide_scrcpy_launch_overlay, my_gen)
+
+        threading.Thread(target=runner, daemon=True).start()
 
     def _on_scrcpy_clicked(self, *_) -> None:
         if self._scrcpy_launching:

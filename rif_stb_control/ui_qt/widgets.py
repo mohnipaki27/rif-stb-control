@@ -89,7 +89,25 @@ class FlowLayout(QLayout):
         self._do_layout(rect, test_only=False)
 
     def sizeHint(self) -> QSize:
-        return self.minimumSize()
+        # Report natural single-row horizontal width so sibling QHBoxLayouts give enough room
+        # for buttons/chips to sit side-by-side instead of collapsing into a 1-column vertical tower.
+        # minimumSize() stays compact so small windows still shrink & wrap smoothly.
+        total_w = 0
+        max_h = 0
+        h_sp = max(0, self.horizontalSpacing())
+        visible = 0
+        for item in self._items:
+            w = item.widget()
+            if w is not None and w.isHidden():
+                continue
+            sz = item.sizeHint()
+            if visible > 0:
+                total_w += h_sp
+            total_w += sz.width()
+            max_h = max(max_h, sz.height())
+            visible += 1
+        m = self.contentsMargins()
+        return QSize(total_w + m.left() + m.right(), max_h + m.top() + m.bottom())
 
     def minimumSize(self) -> QSize:
         # Never force parent wider than the widest single item (clamped gently for tiny windows)
@@ -99,7 +117,7 @@ class FlowLayout(QLayout):
             if w is not None and w.isHidden():
                 continue
             isz = item.minimumSize()
-            size = size.expandedTo(QSize(min(isz.width(), 220), isz.height()))
+            size = size.expandedTo(QSize(min(isz.width(), 200), isz.height()))
         m = self.contentsMargins()
         size += QSize(m.left() + m.right(), m.top() + m.bottom())
         return size
@@ -120,6 +138,8 @@ class FlowLayout(QLayout):
         line_h = 0
         h_sp = self.horizontalSpacing()
         v_sp = self.verticalSpacing()
+        lines: list[tuple[int, int, list[tuple[object, int, int, int]]]] = []
+        cur_line: list[tuple[object, int, int, int]] = []
 
         for item in self._items:
             wid = item.widget()
@@ -144,14 +164,23 @@ class FlowLayout(QLayout):
             item_h = sz.height()
             next_x = x + item_w + sp_x
             if next_x - sp_x > eff.right() + 1 and line_h > 0:
+                lines.append((y, line_h, cur_line))
+                cur_line = []
                 x = eff.x()
                 y = y + line_h + sp_y
                 next_x = x + item_w + sp_x
                 line_h = 0
-            if not test_only:
-                item.setGeometry(QRect(QPoint(x, y), QSize(item_w, item_h)))
+            cur_line.append((item, x, item_w, item_h))
             x = next_x
             line_h = max(line_h, item_h)
+        if cur_line:
+            lines.append((y, line_h, cur_line))
+
+        if not test_only:
+            for ly, lh, entries in lines:
+                for item, ix, iw, ih in entries:
+                    iy = ly + max(0, (lh - ih) // 2)
+                    item.setGeometry(QRect(QPoint(ix, iy), QSize(iw, ih)))
         return y + line_h - rect.y() + m.bottom()
 
 

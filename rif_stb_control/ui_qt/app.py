@@ -884,7 +884,7 @@ class RifStbControlWindow(QMainWindow):
         if self._sidebar_scroll.isVisible() != should_show_sb:
             self._sidebar_scroll.setVisible(should_show_sb)
 
-        sb_w = 212 if win_w < 1180 else 228
+        sb_w = 218 if win_w < 1180 else 234
         if hasattr(self, "_sidebar_frame"):
             self._sidebar_frame.setFixedWidth(sb_w - 2)
         self._sidebar_scroll.setFixedWidth(sb_w)
@@ -897,10 +897,10 @@ class RifStbControlWindow(QMainWindow):
         hero_vert = cw < 860
         gauge_sz = 108 if cw >= 1020 else (94 if cw >= 840 else 96)
         kpi_cols = 4 if cw >= 840 else 2
-        fleet_tb_vert = cw < 740
+        fleet_tb_vert = cw < 760
         apps_tb_vert = cw < 760
         apps_row_vert = cw < 1080
-        fleet_row_vert = cw < 820
+        fleet_row_vert = cw < 900
         bill_row_vert = cw < 900
         prov_cols = 2 if cw >= 680 else 1
         remote_vert = cw < 800
@@ -1195,13 +1195,14 @@ class RifStbControlWindow(QMainWindow):
         add_nav("provision", "Setup STB Baru (1-Klik)")
 
         ctrl_hdr = QHBoxLayout()
-        ctrl_hdr.setContentsMargins(0, 8, 4, 2)
+        ctrl_hdr.setContentsMargins(0, 8, 2, 2)
         ctrl_hdr.setSpacing(6)
-        ctrl_sec_lbl = QLabel("KONTROL STB AKTIF")
+        ctrl_sec_lbl = QLabel("KONTROL STB")
         ctrl_sec_lbl.setObjectName("SectionLabel")
         ctrl_sec_lbl.setStyleSheet("padding-top: 0px;")
         self.sidebar_ctrl_pill = QLabel("● Cek...")
         self.sidebar_ctrl_pill.setProperty("navPill", "checking")
+        self.sidebar_ctrl_pill.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         ctrl_hdr.addWidget(ctrl_sec_lbl, 1)
         ctrl_hdr.addWidget(self.sidebar_ctrl_pill)
         lay.addLayout(ctrl_hdr)
@@ -1507,6 +1508,9 @@ class RifStbControlWindow(QMainWindow):
                 if active and d.id == active.id:
                     active_idx = i
             self.device_switcher.setCurrentIndex(active_idx)
+            le = self.device_switcher.lineEdit()
+            if le is not None:
+                le.setCursorPosition(0)
         finally:
             self.device_switcher.blockSignals(False)
             self._updating_switcher = False
@@ -1597,6 +1601,7 @@ class RifStbControlWindow(QMainWindow):
         tb_right.addWidget(b_exp)
         tb_right.addWidget(b_imp)
         self._fleet_tb_lay.addLayout(tb_right)
+        self._fleet_tb_lay.setAlignment(tb_right, Qt.AlignmentFlag.AlignVCenter)
         root.addWidget(tb)
 
         # Batch Bar (wraps cleanly so 7 batch buttons never overflow narrow laptops)
@@ -1718,7 +1723,7 @@ class RifStbControlWindow(QMainWindow):
             return
 
         self._fleet_row_splits = []
-        fleet_vert = self._content_width() < 820
+        fleet_vert = self._content_width() < 900
         for dev in devs:
             st = self._fleet_statuses.get(dev.id)
             row = QFrame()
@@ -1728,22 +1733,23 @@ class RifStbControlWindow(QMainWindow):
                 QBoxLayout.Direction.TopToBottom if fleet_vert else QBoxLayout.Direction.LeftToRight,
                 row,
             )
-            rl.setContentsMargins(12, 9, 12, 9)
-            rl.setSpacing(8)
+            rl.setContentsMargins(12, 10, 12, 10)
+            rl.setSpacing(10)
             self._fleet_row_splits.append(rl)
 
             info_top = QHBoxLayout()
             info_top.setSpacing(10)
+            info_top.setAlignment(Qt.AlignmentFlag.AlignVCenter)
             chk = QCheckBox()
             chk.setChecked(dev.id in self._fleet_selected_ids)
             chk.toggled.connect(lambda checked, did=dev.id: self._on_fleet_row_checked(did, checked))
-            info_top.addWidget(chk)
+            info_top.addWidget(chk, 0, Qt.AlignmentFlag.AlignVCenter)
 
             tone = "emerald" if (st and st.connected) else ("coral" if st else "sky")
-            info_top.addWidget(IconBadge("tv", tone))
+            info_top.addWidget(IconBadge("tv", tone), 0, Qt.AlignmentFlag.AlignVCenter)
 
             col = QVBoxLayout()
-            col.setSpacing(3)
+            col.setSpacing(4)
             l1 = FlowLayout(h_spacing=6, v_spacing=4)
             nl = QLabel(dev.name)
             nl.setProperty("role", "cardTitle")
@@ -1787,6 +1793,9 @@ class RifStbControlWindow(QMainWindow):
             rl.addLayout(info_top, 1)
 
             acts = FlowLayout(h_spacing=6, v_spacing=5)
+            b_sc = _make_btn("Scrcpy", "emerald")
+            b_sc.setToolTip(f"Langsung buka layar Scrcpy untuk {dev.name}")
+            b_sc.clicked.connect(lambda _=False, d=dev: self._launch_scrcpy_for_fleet_device(d))
             b_ctrl = _make_btn("Aktif" if dev.id == active_id else "Kontrol", "primary" if dev.id == active_id else "secondary")
             b_ctrl.clicked.connect(lambda _=False, did=dev.id: self._select_active_device(did, open_dashboard=True))
             b_ren = _make_btn("Rename", "secondary")
@@ -1795,9 +1804,10 @@ class RifStbControlWindow(QMainWindow):
             b_edit.clicked.connect(lambda _=False, d=dev: self._open_device_editor(d))
             b_del = _make_btn("Hapus", "danger")
             b_del.clicked.connect(lambda _=False, d=dev: self._confirm_delete_device(d))
-            for ab in (b_ctrl, b_ren, b_edit, b_del):
+            for ab in (b_sc, b_ctrl, b_ren, b_edit, b_del):
                 acts.addWidget(ab)
             rl.addLayout(acts)
+            rl.setAlignment(acts, Qt.AlignmentFlag.AlignVCenter)
             self.fleet_list_lay.addWidget(row)
 
         self.fleet_list_lay.addStretch(1)
@@ -2303,8 +2313,9 @@ class RifStbControlWindow(QMainWindow):
 
             info_top = QHBoxLayout()
             info_top.setSpacing(10)
+            info_top.setAlignment(Qt.AlignmentFlag.AlignVCenter)
             tone = "coral" if ev.is_overdue else ("amber" if ev.is_due_soon else ("emerald" if ev.status == "active" else "sky"))
-            info_top.addWidget(IconBadge("key", tone, small=True))
+            info_top.addWidget(IconBadge("key", tone, small=True), 0, Qt.AlignmentFlag.AlignVCenter)
 
             col = QVBoxLayout()
             col.setSpacing(3)
@@ -2371,6 +2382,7 @@ class RifStbControlWindow(QMainWindow):
             b_priv.clicked.connect(lambda _=False, d=dev: self._toggle_device_billing_exclude(d))
             acts.addWidget(b_priv)
             rl.addLayout(acts)
+            rl.setAlignment(acts, Qt.AlignmentFlag.AlignVCenter)
 
             self.billing_list_lay.addWidget(row)
         self.billing_list_lay.addStretch(1)
@@ -3782,7 +3794,8 @@ class RifStbControlWindow(QMainWindow):
 
             info_top = QHBoxLayout()
             info_top.setSpacing(10)
-            info_top.addWidget(self._make_app_icon_slot(app))
+            info_top.setAlignment(Qt.AlignmentFlag.AlignVCenter)
+            info_top.addWidget(self._make_app_icon_slot(app), 0, Qt.AlignmentFlag.AlignVCenter)
 
             col = QVBoxLayout()
             col.setSpacing(2)
@@ -3840,6 +3853,7 @@ class RifStbControlWindow(QMainWindow):
                 lk.setProperty("badge", "system")
                 acts.addWidget(lk)
             rl.addLayout(acts)
+            rl.setAlignment(acts, Qt.AlignmentFlag.AlignVCenter)
             self.apps_list_lay.addWidget(row)
         self.apps_list_lay.addStretch(1)
 
@@ -6451,29 +6465,23 @@ class RifStbControlWindow(QMainWindow):
                     else:
                         self.now_hint_box.hide()
                 else:
-                    self.now_showcase.setProperty("card", "nowShowcaseVideo")
-                    self.now_icon_badge.set_tone("amber")
-                    self.now_mode_badge.setText("Video Hardware • Adem")
-                    self.now_mode_badge.setProperty("badge", "amber")
-                    if st.is_amlogic:
-                        if st.is_rooted:
-                            if st.amlogic_osd_video_mode is True:
-                                self.now_hint_lbl.setText(
-                                    "Mode OSD (ionvideo) masih aktif di STB. Klik 'Mode Adem' agar kembali ke jalur hardware dingin (/dev/amvideo)."
-                                )
-                                self.now_fix_video_btn.setText("Mode Adem")
-                            else:
-                                self.now_hint_lbl.setText(
-                                    "Mode Adem (/dev/amvideo) aktif agar STB dingin & hemat CPU. Jika butuh video tampil live di Scrcpy, klik 'Live Sementara'."
-                                )
-                                self.now_fix_video_btn.setText("Live Sementara")
-                            self.now_fix_video_btn.show()
-                        else:
-                            self.now_hint_lbl.setText(
-                                "Video fullscreen Amlogic memakai jalur hardware (/dev/amvideo) yang dingin & hemat CPU (tampil hitam di Scrcpy)."
-                            )
+                    if st.is_amlogic and st.is_rooted and st.amlogic_osd_video_mode is True:
+                        self.now_showcase.setProperty("card", "nowShowcaseVideo")
+                        self.now_icon_badge.set_tone("amber")
+                        self.now_mode_badge.setText("Mode OSD • Hangat")
+                        self.now_mode_badge.setProperty("badge", "amber")
+                        self.now_hint_lbl.setText(
+                            "Mode OSD (ionvideo) masih aktif di STB. Klik 'Mode Adem' agar kembali ke jalur hardware dingin (/dev/amvideo)."
+                        )
+                        self.now_fix_video_btn.setText("Mode Adem")
+                        self.now_fix_video_btn.show()
                         self.now_hint_box.show()
                     else:
+                        self.now_showcase.setProperty("card", "nowShowcaseUi")
+                        self.now_icon_badge.set_tone("emerald")
+                        self.now_mode_badge.setText("Video Hardware • Adem")
+                        self.now_mode_badge.setProperty("badge", "online")
+                        self.now_fix_video_btn.hide()
                         self.now_hint_box.hide()
             else:
                 self.now_app_lbl.setText(st.foreground_name or "Home / Launcher")
@@ -7072,6 +7080,99 @@ class RifStbControlWindow(QMainWindow):
         self._log("Pembukaan Scrcpy dibatalkan oleh pengguna.")
         self._toast("Pembukaan Scrcpy dibatalkan.")
 
+    def _launch_scrcpy_for_fleet_device(self, dev: StbDevice) -> None:
+        """Directly launches Scrcpy for any STB listed in Daftar Armada STB."""
+        if self._scrcpy_launching:
+            return
+        if dev.id == self.cfg.active_device_id and self.status.connected:
+            self._on_scrcpy_clicked()
+            return
+        self._scrcpy_launch_gen += 1
+        my_gen = self._scrcpy_launch_gen
+        cancel_ev = threading.Event()
+        self._scrcpy_cancel_ev = cancel_ev
+        self._scrcpy_launching_proc = None
+        self._scrcpy_launching_is_dash = False
+        self._show_scrcpy_launch_overlay(
+            f"Membuka Layar {dev.name}...",
+            "Menghubungkan ADB ke STB...",
+            dev.preferred_ip() or "Auto",
+            gen=my_gen,
+        )
+
+        def runner() -> None:
+            proc_ref: Optional[subprocess.Popen] = None
+            osd_activated = False
+            serial = ""
+            try:
+                cached = self._fleet_statuses.get(dev.id)
+                st = cached if (cached and cached.connected and cached.serial) else probe_device(dev)
+                if cancel_ev.is_set() or self._scrcpy_launch_gen != my_gen:
+                    return
+                if not st.connected or not st.serial:
+                    self.bridge.toast.emit(f"{dev.name} sedang offline ({st.error or 'tidak terjangkau'}).")
+                    return
+                self._fleet_statuses[dev.id] = st
+                serial = st.serial
+                plan = resolve_scrcpy_plan(self.cfg, st)
+                cmd = build_scrcpy_command(self.cfg, serial, dev.name, status=st)
+                if not st.screen_awake:
+                    self.bridge.scrcpy_launch_stage.emit("Membangunkan layar TV STB...", "Mengirim KEYCODE_WAKEUP...", my_gen)
+                    send_keyevent(serial, "KEYCODE_WAKEUP")
+                    cancel_ev.wait(0.7)
+                if cancel_ev.is_set() or self._scrcpy_launch_gen != my_gen:
+                    return
+                if st.is_amlogic and st.is_rooted and self.cfg.scrcpy_amlogic_osd_video and st.amlogic_osd_video_mode is not True:
+                    self.bridge.scrcpy_launch_stage.emit(
+                        "Mengaktifkan Anti-Blank Live Video (Sementara)...",
+                        "Mengalihkan decoder ke OSD/ionvideo selama Scrcpy aktif (otomatis adem saat ditutup)",
+                        my_gen,
+                    )
+                    ok_osd, _ = set_amlogic_osd_video_mode(serial, True)
+                    if ok_osd:
+                        osd_activated = True
+                        self._temp_osd_serial = serial
+                if cancel_ev.is_set() or self._scrcpy_launch_gen != my_gen:
+                    return
+                self.bridge.log.emit(f"Scrcpy Langsung ke {dev.name} ({serial}): {plan.summary_short()}")
+                self.bridge.scrcpy_launch_stage.emit(
+                    "Menjalankan Scrcpy & menyambung ke STB...",
+                    f"{plan.summary_short()} — menunggu frame pertama tampil",
+                    my_gen,
+                )
+
+                def _on_proc(p: subprocess.Popen) -> None:
+                    nonlocal proc_ref
+                    proc_ref = p
+                    if self._scrcpy_launch_gen == my_gen:
+                        self._scrcpy_launching_proc = p
+                    self._scrcpy_app_procs = [x for x in self._scrcpy_app_procs if x.poll() is None]
+                    self._scrcpy_app_procs.append(p)
+
+                rc, out_txt = start_scrcpy_monitored(
+                    cmd,
+                    on_proc=_on_proc,
+                    on_stage=lambda t, d: self.bridge.scrcpy_launch_stage.emit(t, d, my_gen),
+                    on_window_ready=lambda: self.bridge.scrcpy_launch_hide.emit(my_gen),
+                    cancel_event=cancel_ev,
+                )
+                if not cancel_ev.is_set() and rc not in (0, -15, 143):
+                    kind, reason = diagnose_scrcpy_exit(rc, out_txt or "")
+                    if kind != "user_closed":
+                        self.bridge.toast.emit(f"Scrcpy ({dev.name}): {reason}")
+            except Exception as exc:
+                self.bridge.toast.emit(f"Gagal membuka Scrcpy {dev.name}: {exc}")
+            finally:
+                if proc_ref is not None and self._scrcpy_launching_proc is proc_ref:
+                    self._scrcpy_launching_proc = None
+                self._scrcpy_app_procs = [x for x in self._scrcpy_app_procs if x.poll() is None]
+                if osd_activated and serial and not self._has_active_scrcpy():
+                    self._temp_osd_serial = ""
+                    set_amlogic_osd_video_mode(serial, False)
+                self.bridge.scrcpy_launch_hide.emit(my_gen)
+
+        threading.Thread(target=runner, daemon=True).start()
+
     def _on_scrcpy_clicked(self) -> None:
         if self._scrcpy_launching:
             return
@@ -7623,12 +7724,19 @@ def main() -> int:
             app.processEvents()
         min_w = win.minimumSizeHint().width()
         actual_w = win.width()
-        if min_w > 680 or actual_w > 680:
-            print(f"WINDOWS_SMOKE_TEST_FAIL: min_w={min_w} actual_w={actual_w}")
+        # Verify FlowLayout reports natural horizontal width (not collapsed into 1-column vertical tower)
+        fl = FlowLayout(h_spacing=6, v_spacing=6)
+        probe_host = QWidget()
+        probe_host.setLayout(fl)
+        for lbl in ("Scrcpy", "Kontrol", "Rename", "Edit", "Hapus"):
+            fl.addWidget(_make_btn(lbl, "secondary"))
+        fl_w = fl.sizeHint().width()
+        if min_w > 680 or actual_w > 680 or fl_w < 240:
+            print(f"WINDOWS_SMOKE_TEST_FAIL: min_w={min_w} actual_w={actual_w} flow_w={fl_w}")
             return 2
         QTimer.singleShot(350, app.quit)
         rc = app.exec()
-        print(f"WINDOWS_SMOKE_TEST_OK min_w={min_w} actual_w={actual_w}")
+        print(f"WINDOWS_SMOKE_TEST_OK min_w={min_w} actual_w={actual_w} flow_w={fl_w}")
         return rc
     win.showMaximized()
     return app.exec()

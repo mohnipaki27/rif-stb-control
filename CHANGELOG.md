@@ -2,6 +2,16 @@
 
 Catatan perubahan setiap rilis **RIF STB Control** (*Developed by Ruang Rifai*).
 
+## [8.8.0] — Fix Layout Windows Rapi Total (`FlowLayout`), Tombol Scrcpy Langsung di Daftar Armada STB, & Dashboard Mode Adem Lebih Bersih
+- **Fix Tata Letak Windows Qt6 di Seluruh 12 Halaman (`ui_qt/widgets.py` & `ui_qt/app.py`):**
+  - Memperbaiki bug kritis `FlowLayout.sizeHint()` yang sebelumnya mengembalikan lebar 1 tombol saja (`minimumSize()`) sehingga seluruh bar tombol aksi di Windows (*Daftar Armada STB*, *Toolbar Filter/Export/Import*, *Tagihan*, *Aplikasi Terinstall*, *Wallpaper*, *Pembaruan*, dll.) terlipat paksa menjadi menara vertikal berantakan di sebelah kanan.
+  - Kini `FlowLayout` melaporkan lebar alami 1 baris + perataan tengah vertikal per baris, sementara `minimumSize()` tetap ringkas agar jendela kecil tetap muat tanpa terpotong.
+  - Merapikan sidebar Windows (`KONTROL STB` + pill status anti-terpotong, serta `setCursorPosition(0)` pada dropdown switcher STB agar nama STB tidak tergeser keluar kiri) dan perataan vertikal seluruh baris kartu.
+- **Tombol `Scrcpy` Langsung di Daftar Armada STB (Linux & Windows):**
+  - Menambahkan tombol **`Scrcpy`** langsung di setiap baris perangkat pada menu *Daftar Armada STB (Multi-STB)* — 1 klik langsung menyambungkan & membuka layar Scrcpy STB tersebut (otomatis *auto-wake* jika sedang Sleep + Thermal Guard + overlay loading 4-tahap).
+- **Kartu Dashboard `Aktif di Layar TV` Lebih Tenang & Bersih (Linux & Windows):**
+  - Menghilangkan kotak peringatan kuning yang terus muncul saat STB berjalan sehat di **Mode Adem (`/dev/amvideo`)**, menggantinya dengan pill hijau tenang **`Video Hardware • Adem`**. Peringatan kuning kini hanya tampil bila benar-benar diperlukan (misal mode OSD tertinggal aktif saat Scrcpy mati, atau STB sedang Sleep/Lockscreen).
+
 ## [8.7.3] — Fix Kritis Kernel Amlogic: Hapus Pembacaan `/sys/class/video/video_inuse` (Penyebab IPTV & YouTube Gagal Putar `Error 0x80001000`)
 - **Fix Kritis Decoder Video Amlogic Terkunci (`core/adb_engine.py`):**
   - Di driver kernel Amlogic (`video_inuse_show`), sekadar **membaca** `/sys/class/video/video_inuse` dengan `cat` ternyata bersifat *atomic test-and-set* (`video_inuse return 0,set 1`) yang langsung mengunci decoder hardware `/dev/amvideo` sehingga seluruh aplikasi video (**YouTube/MeeTube**, **IPTV/AuraStream/DopamineTV**) gagal memutar dengan `Decoder failed: OMX.amlogic.avc.decoder.awesome` (`ERROR 0x80001000`).
